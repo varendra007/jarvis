@@ -25,7 +25,7 @@ struct PairView<Camera: View>: View {
             .frame(height: 300)
             Panel(title: "On your Mac") {
                 Text("In Jarvis, type").mono(12).foregroundStyle(Color.ash)
-                Text("/phone pair").mono(18, .bold).foregroundStyle(Color.mint).glow(.mint, 6)
+                Text("/phone pair app").mono(18, .bold).foregroundStyle(Color.mint).glow(.mint, 6)
                 Text("then point this camera at the code it shows.").mono(12).foregroundStyle(Color.ash)
             }
             if !problem.isEmpty {

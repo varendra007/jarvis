@@ -52,8 +52,14 @@ enum Link {
     }
 }
 
+/// Something a paired phone is on the other end of.
+protocol Peer: AnyObject {
+    func send(_ message: [String: Any])
+    func close()
+}
+
 /// One connection. Everything is called on the queue it was started with.
-final class Channel {
+final class Channel: Peer {
     let connection: NWConnection
     var onReady: (() -> Void)?
     var onMessage: (([String: Any]) -> Void)?

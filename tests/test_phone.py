@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 import socket
@@ -9,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from jarvis import phone
+from jarvis import mac, phone
 from jarvis.engines import Approval, Questions
 
 from support import FakeSession, arguments, folder
@@ -30,6 +31,111 @@ class Pairing(unittest.TestCase):
     def test_the_processes_an_agent_starts_count_as_its_own(self):
         table = {10: (1, 5.0, 2048), 11: (10, 7.0, 1024), 12: (11, 1.0, 1024), 20: (1, 90.0, 9999)}
         self.assertEqual(phone.usage_of(table, 10), (13, 4))
+
+
+class Tailscale:
+    """Stands in for the tailscale command."""
+
+    def __init__(self, *, running=True, certificates=True, serving=None, funnel=False):
+        self.running, self.certificates, self.serving, self.funnel = running, certificates, serving, funnel
+        self.calls = []
+
+    def __call__(self, *arguments, timeout=10):
+        self.calls.append(arguments)
+        if arguments[:1] == ("status",):
+            return json.dumps({"BackendState": "Running" if self.running else "Stopped",
+                               "Self": {"DNSName": "mac.example.ts.net."},
+                               "CertDomains": ["mac.example.ts.net"] if self.certificates else None})
+        if arguments[:2] == ("serve", "status"):
+            site = "mac.example.ts.net:8443"
+            config = {"TCP": {"443": {"HTTPS": True}},
+                      "Web": {"mac.example.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3000"}}}}}
+            if self.serving:
+                config["TCP"]["8443"] = {"HTTPS": True}
+                config["Web"][site] = {"Handlers": {"/": {"Proxy": self.serving}}}
+            if self.funnel:
+                config["AllowFunnel"] = {site: True}
+            return json.dumps(config)
+        return ""
+
+    def changes(self):
+        return [call for call in self.calls if call[:1] == ("serve",) and call[1] != "status"]
+
+
+class Web(unittest.TestCase):
+    OURS = "http://127.0.0.1:47621"
+
+    def tailscale(self, **state):
+        stand_in = Tailscale(**state)
+        patch = mock.patch.object(phone, "tailscale", stand_in)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return stand_in
+
+    def test_the_page_is_offered_only_to_your_own_devices(self):
+        tailscale = self.tailscale()
+        self.assertEqual(phone.publish(), "https://mac.example.ts.net:8443")
+        self.assertEqual(tailscale.changes(), [("serve", "--bg", "--https=8443", self.OURS)])
+        self.assertNotIn("funnel", str(tailscale.calls))
+
+    def test_it_is_not_set_up_twice(self):
+        tailscale = self.tailscale(serving=self.OURS)
+        phone.publish()
+        self.assertEqual(tailscale.changes(), [])
+
+    def test_it_says_what_is_missing_and_changes_nothing(self):
+        for state, words in (({"running": False}, "not running"), ({"certificates": False}, "HTTPS certificates"),
+                             ({"serving": "http://127.0.0.1:9999"}, "something else"),
+                             ({"serving": self.OURS, "funnel": True}, "whole internet")):
+            with self.subTest(words):
+                tailscale = self.tailscale(**state)
+                with self.assertRaisesRegex(mac.MacError, words):
+                    phone.publish()
+                self.assertEqual(tailscale.changes(), [])
+
+    def test_the_code_is_kept_only_as_a_salted_hash(self):
+        home = folder(self)
+        phone.device_file(home).write_text('{"key": "old"}')
+        code = phone.pair_web(home, "https://mac.example.ts.net:8443", "Mac")
+        self.assertRegex(code, r"^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$")
+        path = phone.pairing_file(home)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        saved = json.loads(path.read_text())
+        typed = code.replace("-", "")
+        self.assertNotIn(typed, path.read_text())
+        self.assertEqual(base64.b64decode(saved["code"]),
+                         hashlib.sha256(base64.b64decode(saved["salt"]) + typed.encode()).digest())
+        self.assertEqual((saved["kind"], saved["port"]), ("web", 47621))
+        self.assertLessEqual(saved["expires"], time.time() + 300)
+        self.assertFalse(phone.device_file(home).exists(), "a phone paired before is cut off")
+
+    def test_forgetting_takes_down_our_page_and_nothing_else(self):
+        for serving, changes in ((self.OURS, [("serve", "--https=8443", "off")]), ("http://127.0.0.1:9999", [])):
+            with self.subTest(serving):
+                tailscale = self.tailscale(serving=serving)
+                home = folder(self)
+                phone.pair_web(home, "https://mac.example.ts.net:8443", "Mac")
+                phone.device_file(home).write_text('{"key": "x"}')
+                self.assertTrue(phone.forget(home))
+                self.assertFalse(phone.pairing_file(home).exists() or phone.device_file(home).exists())
+                self.assertEqual(tailscale.changes(), changes)
+                self.assertFalse(phone.forget(home))
+
+    def test_the_command_publishes_the_page_and_shows_the_code(self):
+        self.tailscale()
+        home = folder(self)
+        session = FakeSession(arguments(cwd=folder(self), home=folder(self)))
+        self.addCleanup(session.close)
+        shown = []
+        session.phone.show_code = shown.append
+        with mock.patch.object(phone, "local_name", return_value="mac"):
+            session.phone.pair_page(home)
+        session.update()
+        self.assertEqual(shown[0]["url"], "https://mac.example.ts.net:8443")
+        self.assertEqual(phone.pairing_kind(home), "web")
+        logged = " ".join(str(line) for line in session.fleet.primary.notes)
+        self.assertIn("Add the page to your Home Screen", logged)
+        self.assertNotIn(shown[0]["code"], logged, "the code is only in the window")
 
 
 class Remote(unittest.TestCase):
@@ -125,6 +231,15 @@ class Remote(unittest.TestCase):
         self.assertEqual(answers, [])
         self.assertTrue(any("No agents" in line for line in self.voiced))
         self.assertNotIn("yes or no", " ".join(self.voiced))
+
+    def test_saying_the_name_first_changes_nothing(self):
+        _request, answers = self.ask()
+        self.voiced.clear()
+        self.say("Jarvis, what is everyone doing?")
+        self.assertEqual(answers, [])
+        self.assertTrue(any("No agents" in line for line in self.voiced), self.voiced)
+        self.say("Jarvis, yes")
+        self.assertEqual(answers, [True])
 
     def test_the_phone_is_given_one_request_at_a_time(self):
         self.say("hello")

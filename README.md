@@ -212,18 +212,29 @@ The app is signed only for this Mac and opens Jarvis from the folder it was buil
 
 ### Your iPhone
 
-Talk to Jarvis from your iPhone while the app is open: tap to talk, tap again to send, and the reply plays on the phone. It shows your agents, what each one is doing and using, what is waiting for you, and how the Mac is doing. Nothing runs on the phone.
+Talk to Jarvis from your iPhone: tap to talk, tap again to send, and the reply plays on the phone. It shows your agents, what each one is doing and using, what is waiting for you, and how the Mac is doing. It is a web page that your Mac serves and you add to the Home Screen, so it needs no Apple account or Developer Mode. It works only while it is on screen, and nothing runs on the phone.
 
-1. `./setup-wake`, once, then restart Jarvis.
-2. `./setup-phone` installs the app on a connected iPhone (it needs Xcode, an Apple developer signing identity and Developer Mode on the phone). `./setup-phone simulator` tries it in the iPhone Simulator instead.
-3. In Jarvis, `/phone pair` shows a code; scan it in the app. `/phone` says whether the phone is connected, and `/phone forget` cuts it off.
-4. For use away from home, install Tailscale on the phone and sign in with the same account as the Mac.
+Once:
 
-- **The link lives in Jarvis Wake** (run `./setup-wake` again to get it), so the phone can reach the Mac and start Jarvis when it is not running. A start from the phone does not open the Mac's microphone window.
-- **The key.** The code carries a random key, kept in `~/.jarvis/phone.json` and in the phone's Keychain. The connection is TLS with that key, which is never sent. There is no forward secrecy of its own: away from home, use Tailscale, which adds its own encryption. Pairing again replaces the key.
+1. Install [Tailscale](https://tailscale.com) on the Mac and the iPhone, signed in to the same account. It connects your own devices, from anywhere.
+2. In Tailscale's admin console, turn on [HTTPS certificates](https://login.tailscale.com/admin/dns). The Mac's Tailscale name then appears in a public certificate log, so rename the Mac there first if the name says more than you like.
+3. `./setup-wake`, then restart Jarvis.
+
+To pair:
+
+1. In Jarvis, `/phone pair` shows a window with a square code and an eight-character one.
+2. With Tailscale on, scan the square with the iPhone's camera, then **Share → Add to Home Screen**.
+3. Open Jarvis from the Home Screen and type the eight characters. They work once, for five minutes.
+
+`/phone` says whether the phone is connected, and `/phone forget` cuts it off and takes the page down.
+
+- **Who can reach it.** Jarvis Wake serves the page on the Mac's loopback address only, and `tailscale serve` offers it over HTTPS to your own devices. It never uses Funnel, which would open it to the internet.
+- **The key.** The phone makes its own key pair. The private half cannot be read out of the browser, and the Mac keeps only the public half, in `~/.jarvis/phone-device.json`. A program on the Mac therefore cannot pose as the phone by reading a file. Pairing again replaces it.
 - **What the phone may do.** What you say there goes the way speech does: it runs no `/` command. It can answer ordinary approvals and questions. What destroys work, and your keyboard and mouse, can only be turned down from the phone.
-- **Sound.** While your last request came from the phone, replies are spoken there and not on the Mac.
-- **Limits.** The Mac must be on and logged in. On charger Jarvis Wake keeps a paired Mac from idling to sleep; a sleeping Mac or a closed lid cannot be reached. Any program running as you can read the key, so Jarvis Wake refuses connections from the Mac itself and Jarvis listens only to Jarvis Wake.
+- **Sound.** While your last request came from the phone, replies are spoken there and not on the Mac. The iPhone may ask for the microphone again after the page has been closed.
+- **Limits.** The Mac must be on, logged in and on Tailscale. On charger Jarvis Wake keeps a paired Mac from idling to sleep; a sleeping Mac or a closed lid cannot be reached. It sends no notifications.
+
+**The iPhone app** (`ios/`) is the same thing built natively. It needs Xcode, an Apple signing identity and Developer Mode: `./setup-phone` installs it on a connected iPhone (`./setup-phone simulator` in the Simulator), and `/phone pair app` pairs it. It connects over TLS with a shared key kept in `~/.jarvis/phone.json`, on the same network or over Tailscale. Only one of the two can be paired at a time.
 
 ### Glow visual
 
@@ -261,8 +272,8 @@ swiftc tests/native_speech_check.swift native/Transcription.swift -o .build/nati
 .build/native-speech-check
 swiftc -parse-as-library tests/native_wake_check.swift native/Transcription.swift native/wake/Detect.swift native/wake/Listener.swift -o .build/native-wake-check
 .build/native-wake-check
-swiftc -parse-as-library tests/native_link_check.swift native/link/Link.swift native/wake/PhoneServer.swift -o .build/native-link-check
-.build/native-link-check
+swiftc -parse-as-library tests/native_link_check.swift tests/native_check_support.swift native/link/Link.swift native/wake/PhoneServer.swift native/wake/WebServer.swift -o .build/native-link-check && .build/native-link-check
+swiftc -parse-as-library tests/native_web_check.swift tests/native_check_support.swift native/link/Link.swift native/wake/PhoneServer.swift native/wake/WebServer.swift -o .build/native-web-check && .build/native-web-check
 git --git-dir=.jarvis-git --work-tree=. log --oneline
 ```
 

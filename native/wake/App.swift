@@ -167,6 +167,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func linkPhone() {
         phone.log = { log($0) }
+        phone.webRoot = Bundle.main.resourceURL?.appendingPathComponent("web", isDirectory: true)
         phone.startJarvis = { [weak self] done in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { done(self?.startForPhone() ?? "Jarvis Wake is quitting.") }
@@ -510,7 +511,7 @@ private func removeTraces() {
         _ = output("/usr/bin/tccutil", ["reset", "All", bundle])
         UserDefaults.standard.removePersistentDomain(forName: bundle)
     }
-    for name in ["wake.json", "show", "fullscreen", "phone.json", "phone.sock"] {
+    for name in ["wake.json", "show", "fullscreen", "phone.json", "phone-device.json", "phone.sock"] {
         try? FileManager.default.removeItem(at: jarvisHome.appendingPathComponent(name))
     }
     try? FileManager.default.removeItem(at: logFile)

@@ -86,7 +86,7 @@ for device in json.load(open(sys.argv[1]))["result"]["devices"]:
         fi
         build -configuration Release -destination "generic/platform=iOS" -allowProvisioningUpdates DEVELOPMENT_TEAM="$team"
         xcrun devicectl device install app --device "$identifier" "$work/Build/Products/Release-iphoneos/Jarvis.app"
-        printf '%s\n' 'Installed. Open Jarvis on the phone, then type /phone pair in Jarvis on this Mac.' ;;
+        printf '%s\n' 'Installed. Open Jarvis on the phone, then type /phone pair app in Jarvis on this Mac.' ;;
     *)
         printf 'Usage: %s [simulator]\n' "$0" >&2
         exit 2 ;;

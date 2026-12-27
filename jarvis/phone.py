@@ -1,11 +1,13 @@
 """The paired iPhone: pairing, what it is shown, and what it says.
 
-Jarvis Wake holds the encrypted connection (native/wake/PhoneServer.swift) and passes messages here over a
-socket in the Jarvis home folder. What the phone says goes the way speech does, never the way typing does:
+The phone is either the web app (web/), which Jarvis Wake serves and Tailscale puts in front of your own devices,
+or the iPhone app (ios/). Either way Jarvis Wake holds the connection and passes messages here over a socket in
+the Jarvis home folder. What the phone says goes the way speech does, never the way typing does:
 it runs no slash command and allows nothing that has to be approved at the Mac.
 """
 
 import base64
+import hashlib
 import itertools
 import json
 import os
@@ -28,7 +30,12 @@ from .engines import Approval, Questions
 from .speech import plain
 from .usage import Count
 
-PORT = 47620
+PORT = 47620  # The iPhone app's link.
+WEB_PORT = 47621  # The web app's page, on this Mac's loopback address only.
+HTTPS_PORT = 8443  # Where Tailscale offers that page to your own devices.
+LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # No 0, O, 1 or I, which are easily mistaken when typed.
+CODE_TIME = 300  # Seconds a pairing code works for.
+CERTIFICATES = "https://login.tailscale.com/admin/dns"
 CODE_SOURCE = ROOT / "native" / "phone" / "PairCode.swift"
 WAKE_APP = "/Applications/Jarvis Wake.app/Contents/MacOS/JarvisWake"
 REFRESH = 0.7  # Seconds between snapshots.
@@ -43,13 +50,70 @@ def pairing_file(home):
     return home / "phone.json"
 
 
+def tailscale_program():
+    return shutil.which("tailscale") or "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+
+
+def tailscale(*arguments, timeout=10):
+    return mac.run([tailscale_program(), *arguments], timeout=timeout)
+
+
 def tailscale_address():
-    program = shutil.which("tailscale") or "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
     try:
-        found = mac.run([program, "ip", "-4"], timeout=5).split()
+        found = tailscale("ip", "-4", timeout=5).split()
     except (mac.MacError, OSError):
         return ""
     return found[0] if found else ""
+
+
+def tailscale_json(*arguments):
+    try:
+        value = json.loads(tailscale(*arguments, "--json") or "{}")
+    except (mac.MacError, OSError, ValueError) as error:
+        raise mac.MacError(f"Tailscale did not answer: {error}") from None
+    return value if isinstance(value, dict) else {}
+
+
+def served():
+    """What Tailscale already offers on our port, as the addresses it passes on to, and whether that is public."""
+    config = tailscale_json("serve", "status")
+    targets = [handler.get("Proxy") or handler.get("Path") or "text"
+               for address, site in (config.get("Web") or {}).items() if address.endswith(f":{HTTPS_PORT}")
+               for handler in (site.get("Handlers") or {}).values()]
+    if not targets and str(HTTPS_PORT) in (config.get("TCP") or {}):
+        targets = ["something"]
+    public = any(on for address, on in (config.get("AllowFunnel") or {}).items() if address.endswith(f":{HTTPS_PORT}"))
+    return targets, public
+
+
+def publish():
+    """Have Tailscale offer the page to your own devices, over HTTPS. Returns the address to open."""
+    status = tailscale_json("status")
+    name = str((status.get("Self") or {}).get("DNSName", "")).rstrip(".")
+    if status.get("BackendState") != "Running" or not name:
+        raise mac.MacError("Tailscale is not running on this Mac. Turn it on, then /phone pair again.")
+    if not status.get("CertDomains"):
+        raise mac.MacError(f"Turn on HTTPS certificates in Tailscale's admin console, {CERTIFICATES}, then /phone "
+                           f"pair again. This Mac's Tailscale name, {name}, then appears in a public log, so rename "
+                           "the Mac there first if you would rather it did not.")
+    ours = f"http://127.0.0.1:{WEB_PORT}"
+    targets, public = served()
+    if public:
+        raise mac.MacError(f"Tailscale Funnel is open on port {HTTPS_PORT}, which is the whole internet. "
+                           f"Turn it off (tailscale funnel --https={HTTPS_PORT} off), then /phone pair again.")
+    if any(target != ours for target in targets):
+        raise mac.MacError(f"Tailscale is already serving something else on port {HTTPS_PORT}.")
+    if not targets:
+        tailscale("serve", "--bg", f"--https={HTTPS_PORT}", ours, timeout=30)
+    return f"https://{name}:{HTTPS_PORT}"
+
+
+def unpublish():
+    """Take the page down, and nothing else that Tailscale serves."""
+    with suppress(mac.MacError, OSError):
+        targets, _public = served()
+        if targets == [f"http://127.0.0.1:{WEB_PORT}"]:
+            tailscale("serve", f"--https={HTTPS_PORT}", "off", timeout=30)
 
 
 def local_name():
@@ -59,30 +123,66 @@ def local_name():
         return ""
 
 
-def pair(home, hosts, name, *, local=False):
-    """Make a new key, which cuts off any phone paired before. Returns what the phone needs.
+def device_file(home):
+    return home / "phone-device.json"  # The web app's public key, written by Jarvis Wake.
 
-    ``local`` lets this Mac connect, which only the iPhone Simulator needs.
-    """
-    key = base64.b64encode(secrets.token_bytes(32)).decode()
+
+def save(home, value):
+    """Replace the pairing, which cuts off any phone paired before."""
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with suppress(FileNotFoundError):
+        device_file(home).unlink()
     path = pairing_file(home)
     staging = path.with_suffix(".new")
     with suppress(FileNotFoundError):
         staging.unlink()
     with os.fdopen(os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
-        json.dump({"key": key, "port": PORT, **({"local": True} if local else {})}, file)
+        json.dump(value, file)
     staging.replace(path)
+
+
+def pair(home, hosts, name, *, local=False):
+    """Make a new key for the iPhone app. Returns what the app needs.
+
+    ``local`` lets this Mac connect, which only the iPhone Simulator needs.
+    """
+    key = base64.b64encode(secrets.token_bytes(32)).decode()
+    save(home, {"key": key, "port": PORT, **({"local": True} if local else {})})
     return {"hosts": hosts, "port": PORT, "key": key, "name": name}
+
+
+def pair_web(home, origin, name):
+    """Make a one-time code for the web app served at ``origin``. Returns the code, to be typed on the phone.
+
+    Only a salted hash of it is kept. The phone answers with a public key, so nothing secret stays on the Mac.
+    """
+    code = "".join(secrets.choice(LETTERS) for _ in range(8))
+    salt = secrets.token_bytes(16)
+    save(home, {"kind": "web", "port": WEB_PORT, "origin": origin, "name": name,
+                "salt": base64.b64encode(salt).decode(),
+                "code": base64.b64encode(hashlib.sha256(salt + code.encode()).digest()).decode(),
+                "expires": time.time() + CODE_TIME})
+    return f"{code[:4]}-{code[4:]}"
+
+
+def pairing_kind(home):
+    """"web", "app" or "" when no phone is paired."""
+    try:
+        value = json.loads(pairing_file(home).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    return "web" if isinstance(value, dict) and value.get("kind") == "web" else "app"
 
 
 def forget(home):
     """True when there was a phone to forget."""
-    try:
-        pairing_file(home).unlink()
-    except FileNotFoundError:
-        return False
-    return True
+    kind = pairing_kind(home)
+    for path in (pairing_file(home), device_file(home)):
+        with suppress(FileNotFoundError):
+            path.unlink()
+    if kind == "web":
+        unpublish()
+    return bool(kind)
 
 
 def is_wake(connection):
@@ -421,6 +521,7 @@ class Phone:
         wake = WAKE.match(text)
         if wake:
             text = text[wake.end():].strip() or text
+        text = consent.addressed(text) or text  # You tapped to talk to Jarvis, so naming it adds nothing.
         if not text:
             return
         if text.startswith("/"):
@@ -432,7 +533,7 @@ class Phone:
         self.voice.hush()
         normalized = words(text)
         bare = ENGINE_PREFIX.sub("", normalized) if normalized.startswith("jarvis ") else normalized
-        if normalized in commands.STOP_ALL:
+        if normalized in commands.STOP_ALL or f"jarvis {normalized}" in commands.STOP_ALL:
             session.hands.release()
             session.conductor.interrupt_all()
             return
@@ -648,36 +749,56 @@ class Phone:
         if not home:
             session.log("System", "The iPhone link is not available in the demo.")
         elif argument == "pair":
+            session.log("System", "Setting up your phone…")
+            session.in_background(lambda: self.pair_page(home))
+        elif argument == "pair app":
             session.log("System", "Making a pairing code…")
-
-            def work():
-                address, name = tailscale_address(), local_name()
-                hosts = [host for host in (f"{name}.local" if name else "", address) if host]  # Nearest first.
-                if not hosts:
-                    self.later(lambda: session.log("System", "I couldn't find an address for this Mac."))
-                    return
-                try:
-                    payload = pair(home, hosts, name or "Mac")
-                    self.show_code(payload)
-                except (OSError, mac.MacError) as error:
-                    self.later(lambda error=error: session.log("System", f"Could not pair: {error}"))
-                    return
-                away = "" if address else (" Tailscale is not running, so the phone will only reach this Mac "
-                                           "on the same Wi-Fi.")
-                self.later(lambda: session.log(
-                    "System", "Scan the code in the window with the Jarvis app. It gives whoever scans it "
-                              "control of Jarvis, so close it afterwards." + away))
-
-            session.in_background(work)
+            session.in_background(lambda: self.pair_app(home))
         elif argument == "forget":
             self.close_code()
             session.log("System", "Your iPhone is forgotten and cut off." if forget(home)
                         else "No iPhone is paired.")
         elif not argument:
-            if not pairing_file(home).is_file():
+            kind = pairing_kind(home)
+            if not kind:
                 session.log("Jarvis", "No iPhone is paired. Use /phone pair.")
+            elif self.connected:
+                session.log("Jarvis", "Your iPhone is connected.")
+            elif kind == "web" and not device_file(home).is_file():
+                session.log("Jarvis", "The code has not been typed on a phone yet. /phone pair makes a new one.")
             else:
-                session.log("Jarvis", "Your iPhone is connected." if self.connected
-                            else "An iPhone is paired and not connected. /phone forget removes it.")
+                session.log("Jarvis", "An iPhone is paired and not connected. /phone forget removes it.")
         else:
             session.log("System", "Use /phone, /phone pair or /phone forget.")
+
+    def pair_page(self, home):
+        """Off the main thread: publish the web app and show how to open and pair it."""
+        session = self.session
+        try:
+            origin = publish()
+            code = pair_web(home, origin, local_name() or "Mac")
+            self.show_code({"url": origin, "code": code})
+        except (OSError, mac.MacError) as error:
+            self.later(lambda error=error: session.log("System", f"Could not pair: {error}"))
+            return
+        self.later(lambda: session.log(
+            "System", f"On your iPhone, with Tailscale on, scan the code in the window (or open {origin}). Add the "
+                      "page to your Home Screen, open it from there and type the code shown in the window. It works "
+                      f"once, for {CODE_TIME // 60} minutes."))
+
+    def pair_app(self, home):
+        session = self.session
+        address, name = tailscale_address(), local_name()
+        hosts = [host for host in (f"{name}.local" if name else "", address) if host]  # Nearest first.
+        if not hosts:
+            self.later(lambda: session.log("System", "I couldn't find an address for this Mac."))
+            return
+        try:
+            self.show_code(pair(home, hosts, name or "Mac"))
+        except (OSError, mac.MacError) as error:
+            self.later(lambda error=error: session.log("System", f"Could not pair: {error}"))
+            return
+        away = "" if address else " Tailscale is not running, so the phone will only reach this Mac on the same Wi-Fi."
+        self.later(lambda: session.log(
+            "System", "Scan the code in the window with the Jarvis app. It gives whoever scans it control of "
+                      "Jarvis, so close it afterwards." + away))

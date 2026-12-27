@@ -10,12 +10,14 @@ final class PhoneServer {
     var status: (@escaping ([String: Any]) -> Void) -> Void = { $0([:]) }
     var log: (String) -> Void = { _ in }
     var allowLocal = false // Only tests connect from the Mac itself.
+    var webRoot: URL? // The folder with the web app's page.
 
     private let home: URL
     private let queue = DispatchQueue(label: "jarvis.phone")
     private var listener: NWListener?
-    private var serving: (key: String, port: UInt16, local: Bool)?
-    private var phone: Channel?
+    private var serving = Data() // The pairing file as it was when the link was opened.
+    private var web: WebServer?
+    private var phone: Peer?
     private var pending: [ObjectIdentifier: Channel] = [:] // Connected but not yet through the handshake.
     private var jarvis: JarvisSocket?
     private var timer: DispatchSourceTimer?
@@ -25,6 +27,7 @@ final class PhoneServer {
     }
 
     var pairingFile: URL { home.appendingPathComponent("phone.json") }
+    var deviceFile: URL { home.appendingPathComponent("phone-device.json") } // The web app's public key.
 
     func start() {
         let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -44,20 +47,12 @@ final class PhoneServer {
 
     var isPaired: Bool { FileManager.default.fileExists(atPath: pairingFile.path) }
 
-    /// `local` lets the iPhone Simulator, which is this Mac, connect. ./setup-phone simulator writes it.
-    private func saved() -> (key: String, port: UInt16, local: Bool)? {
-        guard let data = try? Data(contentsOf: pairingFile),
-              let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let key = value["key"] as? String, Data(base64Encoded: key)?.count == 32,
-              let port = value["port"] as? Int, port > 0, port < 65536 else { return nil }
-        return (key, UInt16(port), value["local"] as? Bool == true)
-    }
-
     private func tick() {
-        let wanted = saved()
-        if wanted?.key != serving?.key || wanted?.port != serving?.port || (wanted != nil && listener == nil) {
+        let saved = (try? Data(contentsOf: pairingFile)) ?? Data()
+        if saved != serving || (!saved.isEmpty && listener == nil && web == nil) {
             unpair()
-            if let wanted = wanted { listen(wanted) }
+            serving = saved
+            open(saved)
         }
         guard let phone = phone else { return }
         connectJarvis()
@@ -76,21 +71,56 @@ final class PhoneServer {
     private func unpair() {
         listener?.cancel()
         listener = nil
-        serving = nil
+        web?.stop()
+        web = nil
+        serving = Data()
         pending.values.forEach { $0.close() }
         pending = [:]
         phone?.close()
         jarvis?.close()
     }
 
-    private func listen(_ pairing: (key: String, port: UInt16, local: Bool)) {
-        guard let secret = Data(base64Encoded: pairing.key),
-              let endpoint = NWEndpoint.Port(rawValue: pairing.port) else { return }
-        let parameters = Link.parameters(key: secret)
+    /// The pairing is either for the web app or for the iPhone app, never both.
+    private func open(_ saved: Data) {
+        guard let value = (try? JSONSerialization.jsonObject(with: saved)) as? [String: Any] else { return }
+        if let pairing = WebPairing(value) {
+            serve(pairing)
+        } else if let key = (value["key"] as? String).flatMap({ Data(base64Encoded: $0) }), key.count == 32,
+                  let port = value["port"] as? Int, port > 0, port < 65536 {
+            // `local` lets the iPhone Simulator, which is this Mac, connect. ./setup-phone simulator writes it.
+            listen(key: key, port: UInt16(port), local: value["local"] as? Bool == true)
+        }
+    }
+
+    private func serve(_ pairing: WebPairing) {
+        guard let root = webRoot else { return }
+        let web = WebServer(pairing: pairing, root: root, deviceFile: deviceFile, queue: queue)
+        web.log = { [weak self] in self?.log($0) }
+        web.onPeer = { [weak self] peer in self?.adopt(peer) }
+        web.onMessage = { [weak self] peer, message in
+            if self?.phone === peer { self?.received(message) }
+        }
+        web.onClose = { [weak self] peer in self?.lost(peer) }
+        web.onFailure = { [weak self, weak web] in
+            web?.stop()
+            if self?.web === web { self?.web = nil } // Tried again on the next tick.
+        }
+        do {
+            try web.start()
+            self.web = web
+            log("Phone page is on")
+        } catch {
+            log("Phone page could not start: \(error.localizedDescription)")
+        }
+    }
+
+    private func listen(key: Data, port: UInt16, local: Bool) {
+        guard let endpoint = NWEndpoint.Port(rawValue: port) else { return }
+        let parameters = Link.parameters(key: key)
         parameters.allowLocalEndpointReuse = true
         do {
             let listener = try NWListener(using: parameters, on: endpoint)
-            listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
+            listener.newConnectionHandler = { [weak self] connection in self?.accept(connection, local: local) }
             listener.stateUpdateHandler = { [weak self, weak listener] state in
                 if case .failed(let error) = state {
                     self?.log("Phone link stopped: \(error.localizedDescription)")
@@ -100,11 +130,27 @@ final class PhoneServer {
             }
             listener.start(queue: queue)
             self.listener = listener
-            serving = pairing
             log("Phone link is on")
         } catch {
             log("Phone link could not start: \(error.localizedDescription)")
         }
+    }
+
+    /// The newest connection wins: a phone that changed networks reconnects.
+    private func adopt(_ peer: Peer) {
+        if phone !== peer { phone?.close() }
+        phone = peer
+        log("Phone connected")
+        connectJarvis()
+        jarvis?.announce()
+        tick()
+    }
+
+    private func lost(_ peer: Peer) {
+        guard phone === peer else { return }
+        phone = nil
+        log("Phone disconnected")
+        jarvis?.close()
     }
 
     /// Whether the other end is this Mac. A phone never is, but a program here could read the key and pose as one.
@@ -137,8 +183,8 @@ final class PhoneServer {
         return found
     }
 
-    private func accept(_ connection: NWConnection) {
-        if (!allowLocal && serving?.local != true && isThisMac(connection.endpoint)) || pending.count >= 8 {
+    private func accept(_ connection: NWConnection, local: Bool) {
+        if (!allowLocal && !local && isThisMac(connection.endpoint)) || pending.count >= 8 {
             connection.cancel()
             return
         }
@@ -148,12 +194,7 @@ final class PhoneServer {
         channel.onReady = { [weak self, weak channel] in
             guard let self = self, let channel = channel else { return }
             self.pending[id] = nil
-            self.phone?.close() // The newest connection wins: a phone that changed networks reconnects.
-            self.phone = channel
-            self.log("Phone connected")
-            self.connectJarvis()
-            self.jarvis?.announce()
-            self.tick()
+            self.adopt(channel)
         }
         channel.onMessage = { [weak self, weak channel] message in
             guard let self = self, let channel = channel, self.phone === channel else { return }
@@ -162,11 +203,7 @@ final class PhoneServer {
         channel.onClose = { [weak self, weak channel] in
             guard let self = self else { return }
             self.pending[id] = nil
-            if let channel = channel, self.phone === channel {
-                self.phone = nil
-                self.log("Phone disconnected")
-                self.jarvis?.close()
-            }
+            if let channel = channel { self.lost(channel) }
         }
         channel.start(on: queue)
         queue.asyncAfter(deadline: .now() + 10) { [weak self] in self?.pending[id]?.close() }
