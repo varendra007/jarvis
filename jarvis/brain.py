@@ -50,7 +50,8 @@ def text(description, **extra):
 AGENT = text("Agent name, such as Atlas.")
 PAIR = {"type": "boolean", "description": "True to have a second model challenge the plan and review the result. "
         "Worth its extra tokens for design decisions, risky or wide changes, hard bugs and anything about security; "
-        "false for small or routine work, or when the user says to work alone."}
+        "It takes several times as long and as many tokens, so false for a single function, a small fix or routine "
+        "work, and when the user says to work alone."}
 
 TOOLS = [
     tool("list_workspaces", "List the project folders Jarvis knows by name."),

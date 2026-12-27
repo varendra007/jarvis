@@ -132,6 +132,17 @@ class Pairing(Base):
         self.assertNotIn("second engineer", jarvis)
         self.assertNotIn("do not edit", jarvis)
 
+    def test_the_report_is_the_last_thing_the_lead_said_and_reads_as_one_persons_work(self):
+        lead, partner = self.start()
+        self.plan(lead, partner)
+        self.assertIn("do not mention a reviewer", self.asked(lead)[-1])
+        (self.project / "app.py").write_text("value = 2\n")
+        self.session.on_engine("delta", "Running the tests.", lead)
+        self.session.on_engine("segment", None, lead)
+        self.reply(lead, "Raised the value; tests pass.")
+        self.reply(partner, "VERDICT: AGREE")
+        self.assertEqual(lead.report, "Raised the value; tests pass.")
+
     def test_a_report_is_not_relayed_into_paired_work(self):
         other = self.session.conductor.spawn(folder(self), "look around")
         self.reply(other, "Found it.")
