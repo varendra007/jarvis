@@ -49,5 +49,26 @@ class Usage(unittest.TestCase):
         self.assertIn("This run:", text)
 
 
+class Compaction(unittest.TestCase):
+    def setUp(self):
+        self.session = FakeSession(arguments(cwd=folder(self)))
+
+    def test_workers_are_compacted_earlier_than_the_clis_would(self):
+        claude = self.session.conductor.spawn(folder(self))
+        argv = claude.engine.arguments()
+        self.assertEqual(argv[argv.index("--autocompact") + 1], "150000")
+        codex = self.session.conductor.spawn(folder(self), engine="codex")
+        self.assertEqual(codex.engine.thread_request()[1]["config"], {"model_auto_compact_token_limit": 150000})
+
+    def test_the_limit_can_be_changed_or_switched_off(self):
+        self.session.config.write("config.json", {"compact_at": {"worker": 0, "brain": 50000}})
+        claude = self.session.conductor.spawn(folder(self))
+        self.assertNotIn("--autocompact", claude.engine.arguments())
+        self.assertEqual(self.session.compact_at("brain"), 50000)
+        options = self.session.brain.options()
+        self.addCleanup(self.session.brain.close)
+        self.assertEqual(options.compact_at, 50000)
+
+
 if __name__ == "__main__":
     unittest.main()

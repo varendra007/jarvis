@@ -91,6 +91,7 @@ class Options:
     prompts: str = "host"  # "none" denies anything that is not already allowed.
     permission_mode: str = "auto"  # Claude: "manual" asks before every action that is not allowed.
     env: Optional[dict] = None  # Extra environment variables.
+    compact_at: int = 0  # Compact the conversation at about this many tokens; 0 leaves the CLI's own limit.
 
 
 class Engine:
@@ -149,6 +150,8 @@ class Codex(Engine):
             params["model"] = self.options.model
         if self.options.instructions:
             params["developerInstructions"] = self.options.instructions
+        if self.options.compact_at:
+            params["config"] = {"model_auto_compact_token_limit": self.options.compact_at}
         if not self.options.resume:
             return "thread/start", params
         params["threadId"] = self.options.resume
@@ -376,6 +379,8 @@ class Claude(Engine):
             argv += ["--session-id", options.session_id]
         if options.model:
             argv += ["--model", options.model]
+        if options.compact_at:
+            argv += ["--autocompact", str(max(options.compact_at, 100_000))]  # Claude takes nothing lower.
         if options.instructions:
             argv += ["--append-system-prompt", options.instructions]
         if options.tools is not None:

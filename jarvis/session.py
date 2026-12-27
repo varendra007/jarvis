@@ -24,6 +24,8 @@ WAKE = re.compile(r"^(?:hey[ ,]+jarvis|hello[ ,]+jarvis|wake[ -]+up[ ,]+buddy)\b
 MUSIC_SWITCH = re.compile(
     r"(?:(?:hey|hello) )?(?:jarvis )?(?:(?:turn |switch )?(?:the )?music (?P<after>off|on)|"
     r"(?:turn|switch) (?P<before>off|on) (?:the )?music offer)")
+# Left alone, a conversation grows to hundreds of thousands of tokens, all read again at every step.
+COMPACT_AT = {"brain": 100_000, "worker": 150_000}
 # A reply that says the name, or something like it, is never listened through.
 SAYS_NAME = re.compile(r"\b(?:jarv|jerv|javi|java)", re.I)
 # How the recognizer writes "Javis", "Javas" and "Javi"; only a name right after a greeting counts.
@@ -225,6 +227,13 @@ class Session:
 
     def known_modes(self):
         return {"home", "work", *self.config.read("config.json", {}).get("modes", {})}
+
+    def compact_at(self, role):
+        """When a conversation is compacted. ``compact_at`` in config.json changes it; 0 switches it off."""
+        role = "brain" if role == "brain" else "worker"
+        value = self.config.read("config.json", {}).get("compact_at", {})
+        value = value.get(role, COMPACT_AT[role]) if isinstance(value, dict) else value
+        return value if isinstance(value, int) and value >= 0 else COMPACT_AT[role]
 
     def engine_environment(self, engine_key):
         """Extra variables for this mode, such as a separate account for work."""
@@ -517,7 +526,7 @@ class Session:
             self.on_engine("ready", None, agent)
             return True
         if agent.role != "secretary":  # Mail is read there, so it stays locked down.
-            agent.options = agent.options or Options()
+            agent.options = agent.options or Options(compact_at=self.compact_at(agent.role))
             agent.options.permission_mode = getattr(self.args, "permission_mode", "auto")
         engine = ENGINES[agent.engine_key][1](
             agent.cwd, lambda event, data: self.on_engine(event, data, agent), agent.options)

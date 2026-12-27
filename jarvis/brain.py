@@ -349,7 +349,7 @@ class Brain:
         return Options(
             resume=resume, instructions=PERSONA, model=getattr(self.session.args, "brain_model", ""),
             mcp_config=self.bridge.config(), strict_mcp=True, tools="Read,AskUserQuestion",
-            allowed=("mcp__jarvis",), setting_sources="",
+            allowed=("mcp__jarvis",), setting_sources="", compact_at=self.session.compact_at("brain"),
         )
 
     def context(self):

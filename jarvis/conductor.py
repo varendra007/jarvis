@@ -180,6 +180,7 @@ class Conductor:
         agent.mode = self.session.mode
         agent.options.instructions = self.memory.briefing_for(agent.workspace)
         agent.options.env = self.session.engine_environment(agent.engine_key)
+        agent.options.compact_at = self.session.compact_at(agent.role)
         agent.task = task or agent.task
         if task:
             agent.pending_prompts.append(task)  # Sent as soon as the engine is ready.
@@ -210,6 +211,7 @@ class Conductor:
         agent.mode = self.session.mode
         agent.options = secretary.options()
         agent.options.env = self.session.engine_environment("claude")
+        agent.options.compact_at = self.session.compact_at(agent.role)
         self.fleet.add(agent)
         if not self.session.launch(agent):
             self.fleet.remove(agent)
