@@ -56,11 +56,11 @@ class Fleet(unittest.TestCase):
         codex_command(self.atlas, "ls")
         codex_command(self.nova, "rm -r build")
         state.on_engine("done", None, self.atlas)  # Nova's request takes its place.
-        state.decide(True)
+        state.decide(True, written=True)  # F5: deleting files is approved in writing.
         self.assertEqual(self.decisions(self.nova), [])
         self.assertEqual(len(state.requests), 1)
         state.front_changed_at -= 1
-        state.decide(True)
+        state.decide(True, written=True)
         self.assertEqual(self.decisions(self.nova), ["accept"])
 
     def test_spoken_approval_names_the_agent_and_folder(self):

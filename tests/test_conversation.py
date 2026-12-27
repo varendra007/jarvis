@@ -177,7 +177,7 @@ class Conversation(unittest.TestCase):
         self.assertIn(command, state.requests[0].details)
         self.finish(prompt)
         state.approval_voice_at = 0
-        state.utterance("Jarvis, go ahead.", confidence=0.95)
+        state.utterance("Yes, go ahead.", confidence=0.95)
         self.assertEqual(replies, [{"id": 71, "result": {"decision": "accept"}}])
 
     def test_natural_typed_refusal_answers_just_the_pending_request(self):

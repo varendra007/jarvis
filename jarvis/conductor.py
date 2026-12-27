@@ -302,7 +302,7 @@ class Conductor:
         self.confirm(("merge", worktree.path), f"Merge {label} into {target}",
                      f"{worktree.repo}\n\n{summary}\n\nAnything uncommitted is committed on {worktree.branch} first. "
                      f"The copy is then removed and {label} is closed.",
-                     f"Can I merge {label}'s work into {target}?", perform, phrase=f"merge {label}")
+                     f"Can I merge {label}'s work into {target}?", perform, destructive=True)
 
     def discard(self, name):
         label, worktree, agent, record = self.copy_of(name)
@@ -317,7 +317,7 @@ class Conductor:
 
         self.confirm(("discard", worktree.path), f"Delete {label}'s copy",
                      f"{worktree.path}\nbranch {worktree.branch}\n\n{summary}\n\nThis work cannot be recovered from Jarvis.",
-                     f"Can I permanently delete {label}'s copy and its changes?", perform, phrase=f"discard {label}")
+                     f"Can I permanently delete {label}'s copy and its changes?", perform, destructive=True)
 
     def release(self, label, worktree, agent, record, *, force=False):
         if agent:
@@ -326,9 +326,9 @@ class Conductor:
         worktree.remove(force=force)
         self.memory.update_session(record, worktree=None)
 
-    def confirm(self, key, title, details, question, perform, *, phrase=""):
+    def confirm(self, key, title, details, question, perform, *, destructive=False):
         """Ask before something Jarvis itself would do. ``perform`` returns what to report.
-        ``phrase`` marks what cannot easily be undone: a spoken yes has to repeat it."""
+        ``destructive`` marks what deletes or overwrites work: it is approved in writing only."""
         def respond(allow):
             if not allow:
                 self.memory.journal(f"You declined: {title}")
@@ -342,7 +342,7 @@ class Conductor:
             self.session.log("Jarvis", outcome)
             self.session.announce(outcome.split("\n")[0])
 
-        self.session.enqueue_own(Approval(key, title, details, respond, question, confirm=phrase))
+        self.session.enqueue_own(Approval(key, title, details, respond, question, destructive=destructive))
 
     # Reporting and records ---------------------------------------------------
 

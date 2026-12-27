@@ -33,6 +33,9 @@ final class Audio {
     private var missingTranscripts = 0
     private var activity = SpeechActivity()
     private let barge = BargeIn()
+    private var otherAudio = false
+    private var chromeAudio = false
+    private var otherAudioChecked = -Double.infinity
     private var interruptible = false  // Whether this reply may be talked over.
     private var bargedAt: Double?
     private var bargeHandoff: Double?
@@ -389,8 +392,7 @@ final class Audio {
         case "engine":
             hints = ["Codex", "Use Codex", "OpenAI Codex", "Claude Code", "Use Claude Code", "Option one", "Option two"]
         case "approval":
-            hints = wake + project + ["Jarvis approve", "Jarvis go ahead", "Jarvis confirm discard",
-                                      "Jarvis confirm merge", "Jarvis confirm this action",
+            hints = wake + project + ["yes", "yeah", "okay", "go ahead", "approve", "do it",
                                       "no", "decline", "don't run it", "do not approve", "no thanks"]
         default:
             hints = wake + taskHints + project
@@ -837,7 +839,19 @@ final class Audio {
         playbackRequest = nil
     }
 
+    /// So that a call or a video in another application is not taken for your answer.
+    private func reportOtherAudio() {
+        guard clock - otherAudioChecked >= 1 else { return }
+        otherAudioChecked = clock
+        let (playing, chrome) = OtherAudio.playing()
+        guard playing != otherAudio || chrome != chromeAudio else { return }
+        otherAudio = playing
+        chromeAudio = chrome
+        emit(["event": "other_audio", "playing": playing, "chrome": chrome])
+    }
+
     func tick() {
+        reportOtherAudio()
         if clock > renderDeadline {
             if let renderFallback = renderFallback, renderer != nil {
                 renderer?.stop()

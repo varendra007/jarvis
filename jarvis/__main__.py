@@ -11,7 +11,7 @@ import threading
 from contextlib import suppress
 from pathlib import Path
 
-from . import __version__, audio, glow, handsfree, mac
+from . import __version__, audio, consent, glow, handsfree, mac
 from .engines import ENGINES
 from .interface import Terminal
 from .session import Session
@@ -110,6 +110,9 @@ def main():
     if error:
         session.log("Audio", error)
         print(f"Audio unavailable. Keyboard controls remain available.\n{error}", file=sys.stderr)
+    if shutil.which("claude") and not args.demo:
+        session.judge = lambda question, details, reply: consent.judge(
+            question, details, reply, session.engine_environment("claude"))
     program = os.environ.get("TERM_PROGRAM", "")
     tty = os.ttyname(0)
     if not args.demo and not args.mic_test:

@@ -10,6 +10,14 @@ from typing import Callable, Optional
 from .transport import JsonProcess
 
 
+def user_said(allowed, note):
+    """What an agent is told when you answered it in your own words."""
+    if allowed:
+        return f"The user allowed that, and also said: “{note}”. Keep it in mind."
+    return (f"The user did not allow that as it was. They said: “{note}”. "
+            "Take that into account, and ask again if you still need to.")
+
+
 @dataclass
 class Approval:
     key: object
@@ -19,7 +27,9 @@ class Approval:
     question: str = "Can I proceed with the action shown in the terminal?"
     can_allow: bool = True
     owner: object = None  # Agent id, set when the request joins the shared queue.
-    confirm: str = ""  # For what cannot easily be undone: the words a spoken yes has to repeat.
+    destructive: bool = False  # Approved in writing only, never by voice.
+    note: str = ""  # What you said along with your answer, set before ``respond``.
+    delivered: bool = False  # Set by ``respond`` when it passed the note on itself.
 
 
 @dataclass
@@ -159,6 +169,9 @@ class Codex(Engine):
                 self.approval(key, method, params)
                 return
             request, callback = self.pending.pop(key, ("", None))
+            if "error" in message and request == "turn/steer":
+                self.emit("unheard", callback(None))  # The turn had ended. The session passes it on instead.
+                return
             if "error" in message:
                 self.emit("error", message["error"].get("message", "Codex request failed"))
                 if request in {"initialize", "thread/start", "thread/resume", "thread/fork", "turn/start"}:
@@ -209,7 +222,7 @@ class Codex(Engine):
         reason = params.get("reason") or ""
         available = params.get("availableDecisions")
         can_allow = available is None or "accept" in available
-        confirm = ""
+        destructive = False
 
         if method == "item/commandExecution/requestApproval":
             network = params.get("networkApprovalContext")
@@ -231,7 +244,14 @@ class Codex(Engine):
             title = "Change files"
             paths = [change["path"] for change in item.get("changes", [])]
             if any("delete" in str(change.get("kind", "")).lower() for change in item.get("changes", [])):
-                confirm = "this action"
+                destructive = True
+            for change in item.get("changes", []):  # Adding over a file, or moving onto one, overwrites it.
+                kind = change.get("kind")
+                kind = kind if isinstance(kind, dict) else {"type": kind}
+                if kind.get("move_path") or (kind.get("type") == "add"
+                                             and os.path.exists(os.path.join(self.cwd, change["path"]))):
+                    destructive = True
+            destructive = destructive or bool(params.get("grantRoot"))  # Wider access for what follows.
             details = "\n".join(filter(None, [*paths, params.get("grantRoot")]))
             fallback = "Can I make the file changes shown in the terminal?"
             can_allow = can_allow and bool(details)
@@ -273,9 +293,17 @@ class Codex(Engine):
             if decision == "decline" and available is not None and "decline" not in available:
                 decision = "cancel"
             self.send({"id": key, "result": {"decision": decision}})
+            if approval.note and self.turn and decision != "cancel":
+                message = user_said(allow, approval.note)
+                self.request("turn/steer", {
+                    "threadId": self.thread, "expectedTurnId": self.turn,
+                    "input": [{"type": "text", "text": message, "text_elements": []}],
+                }, lambda _: message)
+                approval.delivered = True
 
-        self.emit("approval", Approval(key, title, details, respond, approval_question(reason, fallback), can_allow,
-                                       confirm=confirm))
+        approval = Approval(key, title, details, respond, approval_question(reason, fallback), can_allow,
+                            destructive=destructive)
+        self.emit("approval", approval)
 
 
 class Claude(Engine):
@@ -416,11 +444,17 @@ class Claude(Engine):
             "WebFetch": "Can I open the web address shown in the terminal?",
             "WebSearch": "Can I search the web for this?",
         }.get(tool, "Can I proceed with the action shown in the terminal?")
+        approval = None
+
         def respond(allow, data=payload):
+            declined = "Permission declined. Ask in the conversation if needed."
+            if not allow and approval and approval.note:  # An allow has no room for words.
+                declined = user_said(False, approval.note)
+                approval.delivered = True
             response = (
                 {"behavior": "allow", "updatedInput": data}
                 if allow else
-                {"behavior": "deny", "message": "Permission declined. Ask in the conversation if needed."}
+                {"behavior": "deny", "message": declined}
             )
             self.send({"type": "control_response", "response": {
                 "subtype": "success", "request_id": key, "response": response,
@@ -438,10 +472,9 @@ class Claude(Engine):
             else:
                 respond(False)
             return
-        self.emit("approval", Approval(
-            key, f"Use {tool}", describe(details or payload), respond,
-            approval_question(description or request.get("reason"), fallback),
-        ))
+        approval = Approval(key, f"Use {tool}", describe(details or payload), respond,
+                            approval_question(description or request.get("reason"), fallback))
+        self.emit("approval", approval)
 
 
 ENGINES = {"codex": ("Codex", Codex), "claude": ("Claude Code", Claude)}

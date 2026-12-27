@@ -11,7 +11,7 @@ from . import audio, commands, consent, handsfree, mac
 from .agents import Agent, Fleet
 from .brain import Brain
 from .conductor import Conductor, Refusal
-from .engines import ENGINES, Approval, Options, Questions
+from .engines import ENGINES, Approval, Options, Questions, user_said
 from .memory import Memory, Store
 from .mind import Mind
 from .speech import SpokenReply, gist, plain
@@ -154,6 +154,13 @@ class Session:
         self.reminded = False
         self.glimpse = None  # Set by the app: a mac.Glimpse for what was there before Jarvis came forward.
         self.notifier = None  # Set by the app: posts a macOS notification.
+        self.other_audio = False
+        self.judge = None  # Set by the app: consent.judge, which reads longer replies to approvals.
+        self.judging = 0
+        self.in_background = lambda run: threading.Thread(target=run, daemon=True).start()
+        self.asked_at = float("-inf")
+        self.asked_words = ""
+        self.chrome_audio = False
         self.talk_over = False  # Whether the sentence being spoken can be talked over.
         self.followup = False
         self.review = ""
@@ -561,7 +568,7 @@ class Session:
             self.review = ""
             self.capture()
         elif command in {"/approve", "/decline"}:
-            self.decide(command == "/approve")
+            self.decide(command == "/approve", written=not voice)
         elif command == "/help":
             self.log("System", "F2 mic · F3 voice · F4 listen · F5 approve · F6 decline · F7 review · F8 mic check · Esc interrupt\n"
                      "/voice summary or /voice verbose sets how Jarvis reads replies\n"
@@ -580,6 +587,8 @@ class Session:
         elif self.requests:
             if isinstance(self.requests[0], Questions):
                 self.answer(text)
+            elif voice:
+                self.hear_approval(text)
             else:
                 self.answer_approval(text)
         elif self.mind.proposal and not voice and approval_reply(text) is not None:
@@ -675,11 +684,12 @@ class Session:
     def add_request(self, request):
         if self.mic_test:
             self.toggle_mic_test()
-        if isinstance(request, Approval) and not request.confirm:
-            request.confirm = consent.phrase_for(request.title, request.details)
+        asker = self.fleet.get(request.owner)
+        if isinstance(request, Approval) and not request.destructive:
+            request.destructive = consent.destructive(request.title, request.details,
+                                                      cwd=asker.cwd if asker else self.args.cwd)
         first = not self.requests
         self.requests.append(request)
-        asker = self.fleet.get(request.owner)
         who = asker.label if asker and asker.role != "brain" else "Jarvis"
         self.notice(f"{who} has a question for you." if isinstance(request, Questions)
                     else f"{who} is waiting for your approval.")
@@ -705,6 +715,7 @@ class Session:
     def ask(self):
         self.approval_feedback = ""
         self.reminded = False
+        self.judging += 1  # A reading still under way was about an earlier request.
         if not self.requests:
             if self.playing and self.playing[2]:
                 self.stop_speech()
@@ -719,38 +730,109 @@ class Session:
         if isinstance(request, Questions):
             question = request.current
             options = " or ".join(option["label"] for option in question.get("options") or [])
-            self.speak(self.who(request) + spoken(f"{question['question']} {options}", 310)
-                      , prompt=True)
+            self.speak(self.who(request) + spoken(f"{question['question']} {options}", 310), prompt=True)
             self.capture(force=True)
             return
         question = (spoken(request.question, 520) if request.can_allow
                     else "I can't approve this one from here. Please decline it.")
+        self.asked_words = consent.words(question)
+        self.asked_at = time.monotonic()
         self.speak(self.who(request) + question, prompt=True)
         self.capture(force=True)
 
     def answer_approval(self, text):
+        """A typed reply. Writing may approve anything."""
+        request = self.requests[0]
         decision = approval_reply(text)
         if decision is None:
+            decision = consent.plain_reply(text)
+        if decision is None and not request.destructive:
+            self.judge_reply(request, text, written=True)
+        elif decision is None:
             self.approval_feedback = f'Heard “{text}”. Please answer yes or no.'
-        elif decision and not self.requests[0].can_allow:
+        elif decision and not request.can_allow:
+            self.approval_feedback = "Please decline this request."
+        else:
+            self.decide(decision, written=True)
+
+    def background_audio(self):
+        """Whether something other than you may be making the words Jarvis hears."""
+        return self.other_audio or self.chrome_audio
+
+    def expecting_reply(self):
+        return time.monotonic() - self.asked_at <= consent.REPLY_WINDOW and not self.background_audio()
+
+    def hear_approval(self, text):
+        """A spoken reply to an approval."""
+        request = self.requests[0]
+        named = consent.addressed(text)
+        said = named or text
+        # Without the name it must come right after the question, in quiet, and begin like an answer.
+        if not named and not (consent.opens_like_reply(said) and self.expecting_reply()):
+            self.approval_feedback = f'Heard “{text}”. {consent.hint(request)}'
+            if consent.opens_like_reply(said):
+                self.remind(consent.NEEDS_NAME)
+            return
+        # Jarvis's own question, heard back.
+        if len(consent.words(said).split()) >= 4 and f" {consent.words(said)} " in f" {self.asked_words} ":
+            return
+        decision = consent.plain_reply(said)
+        self.judging += 1  # A newer reply replaces one still being read.
+        if decision is None:
+            self.judge_reply(request, said)
+        elif decision and not request.can_allow:
             self.approval_feedback = "Please decline this request."
         else:
             self.decide(decision)
 
-    def hear_approval(self, text):
-        """A spoken reply to an approval. Unlike a typed one, it has to be said to Jarvis to allow."""
-        request = self.requests[0]
-        if approval_reply(text) is False:
-            self.decide(False)
-        elif request.can_allow and consent.approves(text, request):
-            self.decide(True)
-        else:
-            self.approval_feedback = (f'Heard “{text}”. {consent.hint(request)}' if request.can_allow
-                                      else "Please decline this request.")
-            if request.can_allow and (approval_reply(text) or consent.addressed(text)):
-                self.remind(consent.reminder(request))
+    def judge_reply(self, request, said, *, written=False):
+        """Have a longer reply read. Nothing is allowed while in doubt."""
+        if not self.judge:
+            self.approval_feedback = f'Heard “{said}”. Answer with just yes or no.'
+            self.remind("Please answer with just yes or no.")
+            return
+        self.approval_feedback = "Checking what you meant…"
+        self.read_reply(request.question, request.details, said,
+                        lambda verdict: self.judged(request, said, written, verdict))
 
-    def decide(self, allow):
+    def read_reply(self, question, details, said, apply):
+        """Ask the reader without holding up the screen. Only the newest reading counts."""
+        self.judging += 1
+        ticket = self.judging
+
+        def run():
+            try:
+                verdict = self.judge(question, details, said)
+            except Exception:  # Whatever went wrong, it is not an approval.
+                verdict = ("unclear", False)
+            if verdict[0] == "approve" and consent.hesitates(said):
+                verdict = ("unclear", False)
+            self.events.put(("judged", None, "reply", (ticket, apply, verdict)))
+
+        self.in_background(run)
+
+    def judged(self, request, said, written, verdict):
+        if not self.requests or self.requests[0] is not request:
+            return
+        meaning, remark = verdict
+        if meaning == "approve" and request.can_allow:
+            self.decide(True, written=written, note=said if remark else "")
+        elif meaning == "change":
+            self.decide(False, note=said)
+            self.speak("I haven't allowed that as it is. I passed on what you said.")
+        elif meaning == "decline":
+            self.decide(False, note=said if remark else "")
+        else:
+            self.approval_feedback = f'Heard “{said}”. Is that a yes or a no?'
+            self.remind("I didn't take that as a yes or a no.")
+
+    def pass_on(self, agent, request, allowed):
+        """Tell whoever asked what you said, when the answer itself could not carry it."""
+        note = user_said(allowed, request.note)
+        self.dispatch(agent, f"About “{request.title}”: {note}", voice=True)
+
+    def decide(self, allow, *, written=False, note=""):
+        """``written`` means it came from the keyboard: the only way to allow what destroys work."""
         if not self.requests:
             return
         request = self.requests[0]
@@ -763,6 +845,10 @@ class Session:
             return
         if allow and not request.can_allow:
             return
+        if allow and request.destructive and not written:
+            self.approval_feedback = consent.hint(request)
+            self.remind(consent.NEEDS_WRITING)
+            return
         if allow and time.monotonic() - self.front_changed_at < 0.5:
             # The request on screen only just replaced another one.
             self.approval_feedback = "A new request just appeared. Check it, then approve."
@@ -774,7 +860,10 @@ class Session:
         agent.log("System", f"{verdict} · {request.title}")
         if agent is not self.fleet.focused:
             self.log("System", f"{verdict} · {agent.label} · {request.title}")
+        request.note = note
         self.try_engine(lambda: request.respond(allow), agent)
+        if note and not request.delivered:
+            self.pass_on(agent, request, allow)
         self.ask()
 
     def answer(self, text):
@@ -819,6 +908,38 @@ class Session:
         self.capture(force=True)
         self.input(text, voice=True)
 
+    def hear_proposal(self, text):
+        """A spoken answer to "Should I …?". False when this was about something else."""
+        named = consent.addressed(text)
+        said = named or text
+        if not consent.opens_like_reply(said):
+            return False
+        decision = consent.plain_reply(said)
+        if not named and self.background_audio():
+            self.log("System", f'Heard “{text}”. With other sound playing, start with Jarvis.')
+        elif consent.hesitates(said):
+            self.log("System", f'Heard “{text}”. Nothing started.')
+        elif decision is not None:
+            self.mind.answer(decision)
+        elif self.judge:
+            proposal = self.mind.proposal
+
+            def apply(verdict):
+                if self.mind.proposal is not proposal:
+                    return
+                meaning, remark = verdict
+                if meaning in {"approve", "change"}:  # The brain gets your words, conditions and all.
+                    self.mind.answer(True, said=said if remark or meaning == "change" else "")
+                elif meaning == "decline":
+                    self.mind.answer(False, said=said if remark else "")
+                else:
+                    self.log("System", f'Heard “{said}”. Nothing started.')
+
+            self.read_reply(f"Should I {proposal['action']}?", proposal["remark"], said, apply)
+        else:
+            self.log("System", f'Heard “{said}”. Answer with just yes or no.')
+        return True
+
     def utterance(self, text, *, confidence=None, final=True, overlap=False):
         if overlap:
             return
@@ -848,7 +969,8 @@ class Session:
             # A new request for Jarvis or a named agent is not an answer to the pending one.
             if wake and self.is_fleet and confidence is not None and confidence >= 0.72:
                 rest = text[wake.end():].strip()
-                if approval_reply(rest) is None and commands.route(self, rest, voice=True):
+                if approval_reply(rest) is None and consent.plain_reply(rest) is None \
+                        and commands.route(self, rest, voice=True):
                     return
             question = isinstance(self.requests[0], Questions)
             answer = consent.addressed(text) if question else text
@@ -870,12 +992,7 @@ class Session:
             self.input(text, voice=True)
             return
         if self.mind.proposal and not self.speaking and final and confidence is not None and confidence >= 0.72:
-            decision, agreed = approval_reply(text), consent.agrees(text)
-            if decision is False or agreed:
-                self.mind.answer(agreed)
-                return
-            if decision:  # A stray "okay" neither accepts it nor becomes a request.
-                self.log("System", f'Heard “{text}”. To accept, say “Jarvis, go ahead”.')
+            if self.hear_proposal(text):
                 return
         if wake:
             text = text[wake.end():].strip()
@@ -912,6 +1029,7 @@ class Session:
             if not message["active"]:
                 if self.playing[2]:
                     self.approval_voice_at = time.monotonic() + 0.35
+                    self.asked_at = time.monotonic()  # The time to reply starts when the question ends.
                 self.playing = None
                 self.speaking = False
                 if self.listening:
@@ -920,6 +1038,9 @@ class Session:
         elif event == "barge":
             if self.playing and message.get("id") == self.playing[0]:
                 self.barge_in(message.get("action"))
+        elif event == "other_audio":
+            self.other_audio = message.get("playing") is True
+            self.chrome_audio = message.get("chrome") is True
         elif event == "microphone":
             self.capturing = message["active"]
             if not self.capturing:
@@ -995,6 +1116,8 @@ class Session:
             self.enqueue(data, agent)
         elif event == "resolved":
             self.remove_requests(agent, data)
+        elif event == "unheard":
+            self.dispatch(agent, data, voice=True)
         elif event == "error":
             agent.reply_failed = True
             if not agent.ready:
@@ -1122,6 +1245,10 @@ class Session:
                 self.log("System", data)
             elif source == "seen":
                 self.log("System", "Looked at your screen: " + data)
+            elif source == "judged":
+                ticket, apply, verdict = data
+                if ticket == self.judging:  # Nothing newer has been said or asked since.
+                    apply(verdict)
             elif source == "watch":
                 self.mind.observe(data)
             elif source == "thought":

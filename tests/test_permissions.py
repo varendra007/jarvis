@@ -99,11 +99,11 @@ class VoiceApprovals(unittest.TestCase):
         self.utterance("Yes, but I need to review it first", original)
         self.utterance("approve", original - 1)
         state.speaking = True
-        self.utterance("Jarvis, approve", original)
+        self.utterance("approve", original)
         self.assertEqual(self.decisions, [])
         state.speaking = False
-        self.utterance("Jarvis, approve.", original)
-        self.utterance("Jarvis, approve", original)
+        self.utterance("Approve.", original)
+        self.utterance("approve", original)
         self.utterance("decline", state.epoch)
         self.assertEqual(self.decisions, [True, False])
 

@@ -494,7 +494,7 @@ class Terminal:
         elif key == curses.KEY_F4:
             state.listen_key()
         elif key == curses.KEY_F5:
-            state.decide(True)
+            state.decide(True, written=True)
         elif key == curses.KEY_F6:
             state.decide(False)
         elif key == curses.KEY_F7:

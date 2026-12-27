@@ -86,7 +86,7 @@ class ParallelAgents(unittest.TestCase):
         self.assertEqual(self.session.requests[0].owner, 0)
         self.complete(self.atlas)  # Another turn ending must not cancel Jarvis's own question.
         self.assertEqual(len(self.session.requests), 1)
-        self.session.decide(True)
+        self.session.decide(True, written=True)
         self.assertTrue((self.root / "new.py").is_file())
         self.assertNotIn(self.nova, list(self.session.fleet))
 
@@ -102,7 +102,7 @@ class ParallelAgents(unittest.TestCase):
         later = self.conductor.spawn(folder(self))
         self.assertNotEqual(later.name, "Nova")
         self.session.input("/merge Nova")
-        self.session.decide(True)
+        self.session.decide(True, written=True)
         self.assertTrue((self.root / "new.py").is_file())
 
     def test_stopping_an_agent_that_changed_nothing_removes_its_copy(self):

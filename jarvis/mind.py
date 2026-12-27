@@ -125,16 +125,22 @@ class Mind:
         session.speak(line)
         session.capture()
 
-    def answer(self, accepted):
+    def answer(self, accepted, said=""):
         """A yes or no to the last proposal. Yes becomes your own request to the brain."""
         proposal, self.proposal = self.proposal, None
         session = self.session
         if accepted:
+            request = f"Yes, go ahead and {proposal['action']}."
+            if said:  # Your own words, so that "but only the tests" is not lost.
+                request = (f"About your offer to {proposal['action']}, I answered: “{said}”. Follow any condition or "
+                           "change in that, and if it is not clearly a yes, ask before doing anything.")
             session.dispatch(session.fleet.primary,
-                             f"Yes, go ahead and {proposal['action']}. "
-                             f"(You proposed this after noticing: {proposal['remark']})", voice=True)
+                             f"{request} (You proposed this after noticing: {proposal['remark']})", voice=True)
         else:
             session.fleet.primary.log("System", "Left it.")
+            if said:  # "No, check the tests instead" is still something to act on.
+                session.dispatch(session.fleet.primary,
+                                 f"I turned down your offer to {proposal['action']}, and said: “{said}”.", voice=True)
         session.capture()
 
     def briefing(self):

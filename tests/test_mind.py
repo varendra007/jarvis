@@ -45,7 +45,7 @@ class Thoughts(unittest.TestCase):
         self.assertEqual(self.session.spoken()[-1], "The build is broken. Should I start an agent to look?")
         self.assertEqual(self.prompts(), [])
         self.assertEqual(self.session.capture_mode, "approval")
-        self.session.utterance("Jarvis, yes go ahead", confidence=0.95)
+        self.session.utterance("yes go ahead", confidence=0.95)
         self.assertIn("go ahead and Start an agent to look", self.prompts()[-1])
 
     def test_no_and_unrelated_speech_never_reach_the_brain(self):
