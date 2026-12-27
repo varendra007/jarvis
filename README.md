@@ -1,0 +1,175 @@
+# Jarvis
+
+A voice-first assistant that runs your Codex and Claude Code agents from one terminal. The particle ring responds to microphone and speaker levels, and turns amber when the engine asks for a decision.
+
+## Run
+
+Use a UTF-8 terminal, Python 3.9+, and a recent version of either engine on `PATH`. Voice requires macOS and Xcode Command Line Tools. Jarvis compiles its Swift helper on first launch and uses your existing CLI login and settings.
+
+```sh
+./run-jarvis
+./run-jarvis /path/to/project
+./run-jarvis --workspace /path/to/project --engine codex
+./run-jarvis --demo --text-only
+```
+
+The launcher can live outside the project. Call it by its absolute path from any workspace and the selected CLI starts in your current directory. To use a short command, run this once from the Jarvis checkout with `~/.local/bin` on your `PATH`:
+
+```sh
+mkdir -p "$HOME/.local/bin"
+ln -s "$PWD/run-jarvis" "$HOME/.local/bin/jarvis"
+```
+
+Then run `jarvis` from the project you want to work on. `--engine codex` and `--engine claude` skip the picker.
+
+The demo runs locally with simulated engine events. For a live session, run `claude auth login` (and `codex login` for Codex agents) in a regular terminal if needed. A larger window (roughly 100 × 28 or more) gives the orbit and conversation separate panes.
+
+## The brain
+
+By default you talk to Jarvis itself: a Claude Code session that directs your agents. Say what you want, for example **start two agents in cloudbase, one to fix the tests and one to write docs**. It asks when it isn't sure which project or goal you mean, and it continues its last conversation when you restart.
+
+The brain cannot run commands or edit files. It has Jarvis's own tools for starting, checking, forking and closing agents, plus `Read` and questions to you. It runs without your Claude Code settings, hooks or connectors. Each request to it uses your Claude usage, as does every agent; `--brain-model` picks a model for it.
+
+To talk to a single engine as before, use `--engine codex`, `--engine claude` or `--picker`, or `/engine` while running. Without Claude Code installed, Jarvis opens the picker.
+
+## Several agents at once
+
+Each agent is its own Codex or Claude Code process with its own folder, conversation and approvals. Start one with `/spawn <folder> <task>`; add `--codex` to use Codex. Up to four run at a time (`--max-agents`).
+
+- Start a request with a name to reach that agent: **Atlas, run the tests**.
+- **Status** lists what everyone is doing. **Focus Nova**, or **Tab**, changes which conversation is on screen. **Back to Jarvis** returns.
+- **Stop Atlas** interrupts it, **dismiss Atlas** closes it, and **Jarvis stop all** interrupts everyone.
+- Approvals from all agents share one queue. Jarvis names the agent and folder before each question, and ignores an approval for half a second after a new request replaces the one on screen.
+
+### Any folder
+
+Jarvis works outside the folder you launch it from. Say **make a new project called invoice tool and build a CSV importer**, or **work on my billing folder**.
+
+- A new project is an empty folder in `~/Projects`, registered by its name, with an agent started in it. `/projects ~/code` changes where they go, or say where: **make it in my code folder**. A folder with anything in it is never reused, and a name already registered elsewhere is not taken over.
+- To find an existing folder, Jarvis compares folder names only: two levels under the projects folder and the folders your registered projects sit in, and the top of your home folder. It registers a single exact match and asks when there are several or only similar names. To search elsewhere, add `"search_folders": ["~/friday"]` to `~/.jarvis/config.json`.
+- Spoken requests are not given your whole home folder, all of Desktop, Documents or Downloads, `Library`, hidden folders or system folders. If you mean it, type `/workspace add <name> <path>`.
+
+### Workspaces and copies
+
+Give folders names with `/workspace add cloudbase ~/code/cloudbase`, then `/spawn cloudbase fix the failing tests`. The folder you launch from is registered by its own name.
+
+Only one agent writes to a checkout. A second agent in the same git repository gets its own worktree on a `jarvis/…` branch under `~/.jarvis/worktrees`; uncommitted changes are not copied into it. A folder outside git, or a repository with no commits, takes one agent at a time.
+
+- **Fork Atlas** (`/fork Atlas try another approach`) starts a second agent with Atlas's conversation and commits.
+- **Merge Nova** shows what changed and asks before committing and merging it. It refuses if your checkout has uncommitted changes, and undoes a merge that conflicts.
+- **Discard Nova** asks before permanently deleting the copy.
+- **Resume Atlas** (`/resume Atlas`) reopens a saved conversation, also after restarting Jarvis. Stopping an agent keeps any copy that contains work.
+
+## Your Mac and your screen
+
+When you are not looking at Jarvis, a macOS notification tells you that an approval or a question is waiting, or that an agent finished or failed. It names the agent only, never the command or the reply, because notifications can show on a locked screen; you still approve in Jarvis. macOS lists these under **Script Editor** in **System Settings → Notifications**. Set `"notifications": false` in `~/.jarvis/config.json` to switch them off.
+
+Ask the brain to open an app, web address, file or folder, send a notification, or report battery and disk space. Folders and ordinary documents open at once; anything that could run code asks first.
+
+Say **what is this error** and the brain looks at your screen: the front app, window title, selected text and a screenshot of the display holding the front window (the main display if that cannot be told). With more than one display you can say **look at my second screen**, **the other monitor**, **the left screen** or **all my screens**; the main display is number 1 and the rest count from left to right. It sees only what is visible on each display at that moment: hidden desktops (Spaces), minimized and hidden windows are not visible, and it does not switch desktops. It does this only when your request calls for it, says so in the conversation, and deletes the screenshot file at once. What it sees is sent to the model provider. Grant your terminal **Screen Recording**, and **Accessibility** for window titles and selections, in **System Settings → Privacy & Security**. The small helper compiles on first use.
+
+Calling Jarvis with a bare **Hey Jarvis** or a double clap brings it forward, which can cover what you want to ask about. So just before it does, Jarvis takes a picture of the display you were working on (with the app, window title and selected text), and uses it if you then ask about the screen while Jarvis is in front, naming the window it is describing. It is held in memory for two minutes and goes nowhere unless you ask about the screen. Set `"remember_screen": false` in `~/.jarvis/config.json` to switch it off. This works in iTerm2 and Terminal. It cannot help when Jarvis Wake is starting Jarvis from closed: ask in one breath then, or show the window again.
+
+## Calendar and email
+
+Ask **what's on my calendar** or **any mail from Sam**, or start with **Secretary**. A separate Claude session answers using your account's Google Calendar and Gmail connectors. It may only read: a fixed list of read tools runs, and everything else is denied without asking. It cannot send, reply, accept, edit or delete.
+
+Its answers are shown and spoken, and are never put into the brain's conversation, so text in an email cannot direct your agents. Follow-ups go to the same session. Set `"secretary": false` for a mode in `config.json` to turn it off there.
+
+## Watch, think and brief
+
+Every five minutes Jarvis looks at your workspaces: uncommitted and unpushed work, the latest GitHub Actions run (through your `gh` login), and a test command if you set one with `/workspace test cloudbase pytest -q`. Test commands run your code, so none run unless you configure them.
+
+New findings go to a separate one-shot Claude call with every tool switched off. It can only say something or stay silent. If it proposes a next step, say **Jarvis, go ahead** or **no**; only that reaches the brain, and a bare **okay** is ignored. It thinks at most once every five minutes.
+
+- **Brief me** summarizes agents, findings and open tasks. The first **Hey Jarvis** of a run does the same when something is waiting.
+- **Be quiet** and **you can speak** control unprompted remarks. `/thoughts` shows what it noticed and said.
+- In `~/.jarvis/config.json`, `"quiet_hours": "22:00-08:00"` silences it overnight and `"watch_minutes": 0` turns watching off.
+
+## Memory and modes
+
+Jarvis keeps preferences, project notes, tasks, agent reports and a journal as plain files under `~/.jarvis` (`JARVIS_HOME` moves it). Tell it to remember something, or use `/remember` and `/tasks`; ask **what was I doing** to look back. A new agent starts with the notes, open tasks and recent reports for its project, and **relay Atlas's findings to Nova** passes one report to another.
+
+**Switch to work mode** (or `/mode work`, `--mode work`) changes workspaces, memory, the brain's conversation and the voice. Running agents carry on. To give a mode its own voice or account, edit `~/.jarvis/config.json`:
+
+```json
+{"modes": {"work": {"voice": "Daniel", "claude_config_dir": "~/.claude-work", "codex_home": "~/.codex-work"}}}
+```
+
+## Voice and approvals
+
+When macOS prompts, allow microphone and speech recognition access for your terminal. Say **Hey Jarvis**, **Hello Jarvis**, or **Wake up buddy**. You can say the request immediately after the wake phrase or wait for **Listening** to appear. The default wake acknowledgment is silent. Two sharp claps about half a second apart also open the listening window. After a spoken turn you have about 15 seconds to ask a follow-up.
+
+To stop a reply early, say **Jarvis, stop**, or **Hey Jarvis** followed by what you want instead; **Esc** and **F4** still work. While it talks, Jarvis listens only for phrases with its name, with macOS echo cancellation, on your Mac, and never through a sentence of its own that says the name. Approvals and questions are not answered during playback. This needs macOS 26. Start with `--no-voice-interrupt`, or set `"voice_interrupt": false` in `~/.jarvis/config.json`, to close the microphone during playback as before, which also gives Bluetooth headsets their better playback quality. While the engine is working silently, say **Jarvis cancel** to interrupt it.
+
+By default, Codex or Claude Code writes its full reply to the terminal and gives Jarvis a short conversational summary to read aloud when the turn finishes. While it works, Jarvis also reads the opening of each progress note from the conversation on screen. The microphone pauses while it talks, and **Esc** silences the rest of that turn. Type `/voice verbose` to hear the full prose as it streams, or `/voice summary` to switch back. You can also launch with `--voice-replies verbose`. Verbose mode points you to the terminal for code blocks.
+
+Jarvis reads the engine’s approval question aloud and keeps the exact command or file details in the approval panel. After it finishes, say **Jarvis, approve** (or **Jarvis, go ahead**) to allow it, or just **no** or **don’t run it** to decline. A bare **yes** or **okay** does not approve anything, so a call or a video cannot do it for you. Merging or deleting an agent’s copy, and commands that look destructive, need their own phrase, such as **Jarvis, confirm discard Nova** or **Jarvis, confirm this action**; Jarvis tells you the phrase if you say something shorter. Answer an agent’s question by starting with **Jarvis**. You can also type a reply or use **F5** or **F6** at any time. A conditional or unclear answer keeps the request open. An approval applies to the current request, or the current turn for Codex permission grants. Each CLI still controls which actions need permission.
+
+Claude Code runs in **auto mode**: most edits and commands go ahead without asking, and Claude's own safety check blocks risky ones. Start with `--permission-mode manual` to be asked as before, or `acceptEdits` to skip questions for file edits only. The secretary always stays read-only. Codex keeps its own approval policy.
+
+- **F2** toggles the microphone. **F3** toggles speech. **F4** opens the listening window, or finishes the phrase already being captured. **F7** toggles review for every spoken request. **F8** opens the microphone check.
+- Jarvis puts uncertain transcripts in the input field. Edit the words and press **Enter** to send them or **Esc** to discard them. Start with `--confirm-voice` to review every dictated request.
+- **Esc** stops playback, skips a pending approval or question, or interrupts the engine when it is working silently.
+- **PgUp / PgDn** scroll the conversation or the current approval.
+- **Ctrl+D** or `/quit` exits.
+- `--no-mic` and `--mute` set the initial audio state. `--text-only` skips the voice helper. `--reduced-motion` freezes the orbital field.
+- Play a local wake acknowledgment with `./run-jarvis --wake-audio /path/to/recording.wav`. Jarvis uses live macOS speech for replies and approvals.
+
+### Start hands-free
+
+`./setup-wake` builds **Jarvis Wake**, a menu bar app, makes `.build/wake/JarvisWake.dmg`, installs it in `/Applications` and opens it. It starts at login and waits for **Hey Jarvis**, **Hello Jarvis** or a double clap, then opens Jarvis in iTerm2 (Terminal if iTerm2 is not installed), ready to listen and in full screen. It needs macOS 26.
+
+Full screen also applies when Jarvis Wake brings a running Jarvis forward. It only ever turns full screen on, only for the Jarvis window, and leaves a window that also holds other tabs or panes at its size. Jarvis does it from inside the terminal, so it needs **Accessibility** for your terminal (the same access that reads window titles), not for Jarvis Wake.
+
+Allow it the **Microphone** and, when macOS asks, control of your terminal. The new terminal also needs the microphone and screen permissions Jarvis always needs.
+
+- **On your Mac.** Phrases are recognized by Apple's on-device recognizer, which is part of macOS: no account, key or fee. macOS may download its speech model once. Audio is held in memory for a few seconds and never saved or sent. The log, `~/Library/Logs/Jarvis Wake.log`, records states and which trigger fired, not what was heard.
+- **One Jarvis.** While Jarvis runs, the listener releases the microphone, and it resumes a few seconds after Jarvis quits. A bare **Hey Jarvis** or a double clap then brings the Jarvis window forward; a request such as **Hey Jarvis, what is this error** leaves your windows alone. Typing `./run-jarvis` yourself still works as before.
+- **Similar names.** **Javis**, **Javas** and **Javi** also work after **hey** or **hello**, both here and inside Jarvis. A name on its own does not wake it, and neither does **Hey Java**. The recognizer sometimes hears **Javi** as **Harvey**, which is deliberately not accepted.
+- **False triggers.** Claps are ignored while another app is playing audio, and a steady beat or a third clap is rejected. A video that says “Hey Jarvis” will still wake it.
+- **Control.** The menu bar icon pauses or quits the listener, switches each trigger off, and uninstalls it. `./setup-wake uninstall` does the same from a terminal. The switches live in `~/.jarvis/wake.json`, where you can also set `"workspace"` (where agents start) and `"arguments"` (extra `run-jarvis` options). Turning off the double clap also turns it off inside Jarvis.
+- **Not possible.** Nothing is heard while the Mac or its display is asleep, the screen is locked, or before you log in. Words said while Jarvis is still starting are lost, so wait until it shows that it is listening.
+
+The app is signed only for this Mac and opens Jarvis from the folder it was built in. After rebuilding, approve its permissions again; if you move the folder, rebuild.
+
+### Glow visual
+
+In iTerm2, Jarvis draws the orb as real pixels by default: a glowing particle shell with filaments, spokes and dust, and a line wave that opens out as you speak. A Swift helper (`native/orb`) compiles on first use. Other terminals and tmux keep the classic Braille orb. It uses more CPU and sends more data to the terminal; `--visual classic` switches it off.
+
+### Check the microphone
+
+Press **F8** in Jarvis or launch `./run-jarvis --mic-test`. Say a full sentence and pause. Check the input level, recognizer status, and transcript. The microphone check stays local and works before an engine is selected.
+
+- If you see **no input samples** or a level that stays near `-100 dBFS`, check the selected input in **System Settings → Sound → Input** and your terminal's microphone permission.
+- If Apple receives microphone audio but returns no words, run `./setup-whisper` once from the Jarvis checkout. It builds whisper.cpp with GPU decoding and downloads a 181 MiB English model (`small.en`) into `.build`. If you set Whisper up earlier, run it again to get this model. It requires CMake and Xcode Command Line Tools. Restart Jarvis and it will use the local Whisper model automatically. The recording is processed on the Mac and its temporary file is removed after decoding. A spoken request can run up to 3 minutes; a pause of about 2 seconds ends it.
+- Without Whisper, Jarvis starts with Apple's on-device Speech Transcriber on macOS 26. If it returns no text, Jarvis can retry recent audio using Apple Dictation. The first run can download a language model. If Jarvis falls back to the legacy recognizer and asks for **Speech Recognition** access, grant it for your terminal in **Privacy & Security**. Run `./run-jarvis --mic-test --speech-backend dictation` to test Dictation directly.
+- To set the recognition locale explicitly, launch with `--speech-locale en-IN` or another locale that suits your speech. The diagnostic shows the active model locale. Press **F8** or **Esc** to leave the check, then try **Hey Jarvis**.
+
+### Audition the voice
+
+Jarvis uses Lee (Premium), an Australian-English voice, when it is installed. Otherwise it selects the highest-quality installed UK-English male voice. It reports the voice’s name and quality. The default natural profile uses the voice’s own pace and pitch. The studio profile uses a slightly slower, lower delivery and gentle EQ. If only a standard voice is available, you can install an Enhanced or Premium voice in macOS and run the audition again.
+
+```sh
+./run-jarvis --voice-test
+./run-jarvis --voice-test --voice-profile studio
+./run-jarvis --voice-test --voice Daniel
+```
+
+Use `say -v '?'` to list available macOS voices. Pass the same `--voice` and `--voice-profile` flags when launching Jarvis to use your choice in a session.
+
+Speech recognition runs on the Mac. The coding CLI receives submitted text through its normal provider connection. With speech recognition unavailable, you can still type and, if microphone access is enabled, use the clap to open the listening window.
+
+## Development
+
+```sh
+python3 -m unittest discover -s tests
+mkdir -p .build
+swiftc tests/native_speech_check.swift native/Transcription.swift -o .build/native-speech-check
+.build/native-speech-check
+swiftc -parse-as-library tests/native_wake_check.swift native/Transcription.swift native/wake/Detect.swift native/wake/Listener.swift -o .build/native-wake-check
+.build/native-wake-check
+git --git-dir=.jarvis-git --work-tree=. log --oneline
+```
+
+This workspace's standard `.git` directory was read-only during development, so the commit history is in `.jarvis-git`. Jarvis uses [Codex App Server](https://learn.chatgpt.com/docs/app-server) and [Claude Code streaming approvals](https://code.claude.com/docs/en/agent-sdk/user-input).

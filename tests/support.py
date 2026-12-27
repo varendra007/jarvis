@@ -1,0 +1,54 @@
+"""A Session whose engines record what they are sent instead of starting a CLI."""
+
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+
+from jarvis.engines import ENGINES
+from jarvis.session import Session
+
+
+def folder(test):
+    """A temporary directory that goes away with the test."""
+    directory = tempfile.TemporaryDirectory()
+    test.addCleanup(directory.cleanup)
+    return Path(directory.name).resolve()
+
+
+def arguments(**overrides):
+    values = dict(engine="claude", demo=False, no_mic=False, mute=True, mic_test=False, speech_locale="",
+                  confirm_voice=False, wake_audio=None, voice="auto", voice_profile="natural",
+                  cwd=Path.cwd())
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+class FakeSession(Session):
+    """Engines are real protocol objects with their transport replaced by a list."""
+
+    def __init__(self, args=None):
+        self.sent = {}
+        self.launched = []
+        super().__init__(args or arguments(), None)
+        self.audio_messages = []
+        self.audio = SimpleNamespace(send=self.audio_messages.append, close=lambda: None)
+        self.voice = self.mic = True
+        self.capture()
+
+    def launch(self, agent):
+        sent = self.sent[agent.id] = []
+        engine = ENGINES[agent.engine_key][1](
+            agent.cwd, lambda event, data: self.on_engine(event, data, agent), agent.options)
+        engine.send = sent.append
+        agent.engine = engine
+        self.launched.append(agent)
+        self.on_engine("ready", None, agent)
+        return True
+
+    def spoken(self):
+        return [message["text"] for message in self.audio_messages if message["action"] == "speak"]
+
+    def finish_speaking(self):
+        while self.playing:
+            self.on_audio({"event": "speaking", "active": False, "id": self.playing[0]})
+        self.approval_voice_at = 0.0

@@ -1,0 +1,69 @@
+#!/bin/sh
+# Build "Jarvis Wake", the menu bar app that opens Jarvis when you call it.
+#
+#   ./setup-wake            build, make the disk image, install to /Applications and open it
+#   ./setup-wake build      build and make the disk image only
+#   ./setup-wake uninstall  remove the app, its login item, settings and permissions
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+work="$root/.build/wake"
+app="$work/Jarvis Wake.app"
+image="$work/JarvisWake.dmg"
+installed="/Applications/Jarvis Wake.app"
+action=${1:-install}
+
+stop_app() {
+    # Only the listener is stopped; a running Jarvis is left alone.
+    pkill -x JarvisWake 2>/dev/null || return 0
+    while pgrep -x JarvisWake >/dev/null; do sleep 0.2; done
+}
+
+fingerprint() {
+    /usr/bin/codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'
+}
+
+case $action in
+    uninstall)
+        stop_app
+        if [ -x "$installed/Contents/MacOS/JarvisWake" ]; then
+            "$installed/Contents/MacOS/JarvisWake" --uninstall
+            rm -rf "$installed"
+        fi
+        printf '%s\n' 'Jarvis Wake is uninstalled.'
+        exit 0 ;;
+    build | install) ;;
+    *)
+        printf 'Usage: %s [build|install|uninstall]\n' "$0" >&2
+        exit 2 ;;
+esac
+
+rm -rf "$app" "$work/image"
+mkdir -p "$app/Contents/MacOS"
+cp "$root/native/wake/Info.plist" "$app/Contents/Info.plist"
+/usr/bin/plutil -replace JarvisRoot -string "$root" "$app/Contents/Info.plist"
+/usr/bin/swiftc -O -parse-as-library -module-cache-path "$root/.build/modules" \
+    "$root/native/Transcription.swift" "$root"/native/wake/*.swift -o "$app/Contents/MacOS/JarvisWake"
+/usr/bin/codesign --force --sign - "$app"
+
+mkdir -p "$work/image"
+cp -R "$app" "$work/image/"
+ln -s /Applications "$work/image/Applications"
+/usr/bin/hdiutil create -quiet -ov -volname "Jarvis Wake" -srcfolder "$work/image" -format UDZO "$image"
+rm -rf "$work/image"
+printf 'Built %s\n' "$image"
+
+if [ "$action" = install ]; then
+    stop_app
+    # The signature is local, so macOS ties permissions to this exact build.
+    # Clear the old ones after a change, so that it asks again instead of failing quietly.
+    if [ -d "$installed" ] && [ "$(fingerprint "$installed")" != "$(fingerprint "$app")" ]; then
+        /usr/bin/tccutil reset All local.jarvis.wake >/dev/null 2>&1 || true
+    fi
+    rm -rf "$installed"
+    cp -R "$app" "$installed"
+    # Keep one copy, so the login item points at the installed app.
+    rm -rf "$app"
+    /usr/bin/open "$installed"
+    printf '%s\n' "Installed $installed. Approve Microphone and, when asked, control of your terminal."
+fi

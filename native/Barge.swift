@@ -1,0 +1,92 @@
+import AVFoundation
+import Foundation
+
+/// What may be said over Jarvis while it talks. Every phrase needs the name, so that ordinary words in a
+/// reply, or said by someone nearby, do nothing. Jarvis also never listens through a sentence of its own
+/// that says the name, so it cannot interrupt itself.
+enum Interruption: String {
+    case stop, cancel, wake
+
+    private static let names: Set<String> = ["jarvis", "jervis", "javis"]
+    private static let greetings: Set<String> = ["hey", "hay", "hello", "hallo"]
+
+    static func heard(in text: String) -> Interruption? {
+        let words = text.lowercased().split { !$0.isLetter }.map(String.init)
+        for (index, word) in words.enumerated() where names.contains(word) {
+            let next = index + 1 < words.count ? words[index + 1] : ""
+            let previous = index > 0 ? words[index - 1] : ""
+            if next == "cancel" || previous == "cancel" { return .cancel }
+            if ["stop", "pause", "quiet", "wait"].contains(next) || previous == "stop" { return .stop }
+            if greetings.contains(previous) { return .wake }
+        }
+        return nil
+    }
+}
+
+/// A second, on-device recognizer that runs only during playback and only looks for those phrases.
+/// What it hears is matched and dropped. It needs macOS 26.
+final class BargeIn {
+    private let bridge = CaptureBuffer()
+    private var locale: Locale?
+    private var preparing = false
+    private var session = 0
+    private var task: Task<Void, Never>?
+    private(set) var active = false
+
+    /// Load the speech model ahead of the first reply.
+    func prepare(language: String) {
+        guard locale == nil, !preparing else { return }
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            preparing = true
+            let requested = Locale(identifier: language.hasPrefix("en") ? language : "en-US")
+            Task { @MainActor in
+                self.locale = try? await LocalTranscription.prepare(backend: .speech, language: requested) { _ in }
+                self.preparing = false
+            }
+        }
+        #endif
+    }
+
+    func append(_ buffer: AVAudioPCMBuffer, at time: Double) {
+        bridge.append(buffer, at: time)
+    }
+
+    /// Listen until `stop`. False when this Mac cannot.
+    func start(input: AVAudioFormat, now: Double, heard: @escaping (Interruption) -> Void) -> Bool {
+        stop()
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *), let locale = locale {
+            let current = session
+            active = true
+            var found = false
+            bridge.setRecording(from: now)
+            task = Task { @MainActor in
+                try? await LocalTranscription.listen(
+                    backend: .speech, locale: locale, input: input,
+                    hints: ["Jarvis stop", "Jarvis cancel", "Hey Jarvis", "Hello Jarvis"]
+                ) { sink, _ in
+                    guard self.session == current else { return }
+                    self.bridge.connect(after: now, sink)
+                } frames: { _ in
+                } result: { text, _, _ in
+                    guard self.session == current, !found, let phrase = Interruption.heard(in: text) else { return }
+                    found = true
+                    heard(phrase)
+                }
+            }
+            return true
+        }
+        #endif
+        return false
+    }
+
+    func stop() {
+        session += 1
+        active = false
+        task?.cancel()
+        task = nil
+        _ = bridge.disconnect()
+        bridge.setRecording(from: nil)
+    }
+}

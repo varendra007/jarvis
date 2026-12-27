@@ -1,0 +1,136 @@
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from jarvis.bridge import SERVER
+from jarvis.engines import Claude
+
+from support import FakeSession, arguments, folder
+
+
+class BrainSession(unittest.TestCase):
+    def setUp(self):
+        self.project = folder(self)
+        self.session = FakeSession(arguments(engine=None, brain=True, cwd=folder(self), home=folder(self)))
+        self.addCleanup(self.session.close)
+        self.brain = self.session.fleet.primary
+
+    def serve(self, work):
+        """Run a blocking client while the main thread handles its tool calls."""
+        result = []
+        thread = threading.Thread(target=lambda: result.append(work()), daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 10
+        while thread.is_alive() and time.monotonic() < deadline:
+            self.session.update()
+            time.sleep(0.005)
+        self.assertFalse(thread.is_alive(), "the tool call did not return")
+        return result[0]
+
+    def request(self, **message):
+        def work():
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+                connection.connect(self.session.brain.bridge.path)
+                with connection.makefile("rw") as stream:
+                    stream.write(json.dumps(message) + "\n")
+                    stream.flush()
+                    return json.loads(stream.readline())
+        return self.serve(work)
+
+    def call(self, name, **tool_arguments):
+        reply = self.request(token=self.session.brain.bridge.token, method="call", name=name,
+                             arguments=tool_arguments)
+        return reply["content"][0]["text"], reply["isError"]
+
+    def test_the_brain_is_limited_to_jarvis_tools(self):
+        argv = self.brain.engine.arguments()
+        self.assertEqual(argv[argv.index("--tools") + 1], "Read,AskUserQuestion")
+        self.assertEqual(argv[argv.index("--setting-sources") + 1], "")
+        self.assertIn("--strict-mcp-config", argv)
+        self.assertIn("--allowedTools=mcp__jarvis", argv)
+        self.assertNotIn(self.session.brain.bridge.token, " ".join(argv))
+
+    def test_a_wrong_token_does_nothing(self):
+        reply = self.request(token="guess", method="call", name="spawn_agent",
+                             arguments={"workspace": str(self.project), "task": "x"})
+        self.assertTrue(reply["isError"])
+        self.assertFalse(self.session.fleet.workers())
+
+    def test_spawning_through_a_tool_call_keeps_the_brain_on_screen(self):
+        text, error = self.call("spawn_agent", workspace=str(self.project), task="write docs")
+        self.assertFalse(error, text)
+        worker = self.session.fleet.workers()[0]
+        self.assertIs(self.session.fleet.focused, self.brain)
+        sent = self.session.sent[worker.id][0]["message"]["content"][0]["text"]
+        self.assertTrue(sent.startswith("write docs"))
+        self.assertNotIn("<jarvis-state>", sent)
+
+    def test_refusals_come_back_as_tool_errors(self):
+        text, error = self.call("send_agent", agent="Nobody", message="hi")
+        self.assertTrue(error)
+        self.assertIn("no agent", text)
+        text, error = self.call("no_such_tool")
+        self.assertTrue(error)
+
+    def test_requests_to_the_brain_carry_the_current_state(self):
+        self.call("spawn_agent", workspace=str(self.project), task="write docs")
+        self.session.input("how is it going with the work")
+        sent = self.session.sent[self.brain.id][-1]["message"]["content"][0]["text"]
+        self.assertIn("<jarvis-state>", sent)
+        self.assertIn("Agent Atlas: working", sent)
+        self.assertIn(("You", "how is it going with the work"), self.brain.notes)
+
+    def test_brain_questions_reach_the_user(self):
+        self.brain.engine.receive({"type": "control_request", "request_id": "q", "request": {
+            "subtype": "can_use_tool", "tool_name": "AskUserQuestion",
+            "input": {"questions": [{"question": "Which project?"}]}}})
+        self.assertEqual(self.session.requests[0].owner, self.brain.id)
+        self.assertEqual(self.session.spoken()[-1], "Which project?")
+
+    def test_the_brain_session_is_remembered(self):
+        self.brain.engine.receive({"type": "system", "subtype": "init", "session_id": "brain-1"})
+        self.assertEqual(self.session.memory.read("brain.json", {}), {"session": "brain-1"})
+        self.session.start_brain()
+        self.assertEqual(self.session.fleet.primary.options.resume, "brain-1")
+
+    def test_a_session_that_cannot_reopen_starts_fresh_and_keeps_the_request(self):
+        self.session.memory.write("brain.json", {"session": "gone"})
+        self.session.start_brain()
+        stale = self.session.fleet.primary
+        stale.pending_prompts.append("hello")
+        stale.ready = False
+        self.session.events.put(("engine", stale.id, "exit", 1))
+        self.session.update()
+        fresh = self.session.fleet.primary
+        self.assertIsNot(fresh, stale)
+        self.assertEqual(fresh.options.resume, "")
+
+    def test_the_mcp_server_lists_and_calls_tools(self):
+        bridge = self.session.brain.bridge
+        config = json.loads(Path(bridge.config()).read_text())["mcpServers"]["jarvis"]
+        messages = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_workspaces"}},
+        ]
+
+        def work():
+            return subprocess.run(
+                [sys.executable, str(SERVER)], input="".join(json.dumps(item) + "\n" for item in messages),
+                capture_output=True, text=True, timeout=10, env={**os.environ, **config["env"]}, check=True)
+
+        replies = [json.loads(line) for line in self.serve(work).stdout.splitlines()]
+        self.assertEqual([reply["id"] for reply in replies], [1, 2, 3])
+        self.assertIn("spawn_agent", [item["name"] for item in replies[1]["result"]["tools"]])
+        self.assertFalse(replies[2]["result"]["isError"])
+
+
+if __name__ == "__main__":
+    unittest.main()

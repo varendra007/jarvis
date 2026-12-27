@@ -1,0 +1,140 @@
+"""One Agent per engine conversation, and the Fleet that holds them."""
+
+import itertools
+from collections import deque
+from uuid import uuid4
+
+from .speech import SpeechText
+
+# Short names that are easy to say and hard to confuse with each other.
+NAMES = ("Atlas", "Nova", "Orion", "Vega", "Juno", "Titan", "Sage", "Comet")
+
+_ids = itertools.count(1)
+
+
+class Agent:
+    """Everything that belongs to a single conversation.
+
+    ``role`` is "solo" (one engine, no conductor), "brain", "worker" or "secretary".
+    """
+
+    def __init__(self, engine_key, cwd, *, role="worker", name="", workspace="", voice_replies="summary"):
+        self.id = next(_ids)
+        self.engine_key = engine_key
+        self.cwd = cwd
+        self.role = role
+        self.name = name
+        self.workspace = workspace
+        self.mode = ""
+        self.task = ""
+        self.options = None
+        self.session_id = ""
+        self.record = uuid4().hex  # Key of the saved record used to resume or merge.
+        self.worktree = None  # workspaces.Worktree when the agent has its own copy.
+
+        self.engine = None
+        self.ready = False
+        self.busy = False
+        self.failed = False
+        self.notes = deque(maxlen=500)
+        self.activity = deque(maxlen=10)
+        self.partial = ""
+        self.report = ""
+        self.pending_prompts = deque()
+        self.voice_turn = False
+        self.silence_output = False
+        self.demo_at = 0.0
+        self.reset_reply(voice_replies)
+
+    def reset_reply(self, voice_replies):
+        self.speech_text = SpeechText()
+        self.turn_voice_replies = voice_replies
+        self.spoken_reply = None
+        self.last_reply = ""
+        self.progress = ""  # A finished note, read aloud if more work follows it.
+        self.reply_failed = False
+
+    def log(self, role, text):
+        if text:
+            self.notes.append((role, text))
+
+    def close(self):
+        if self.engine:
+            self.engine.close()
+            self.engine = None
+        self.ready = self.busy = False
+        self.demo_at = 0.0
+        self.pending_prompts.clear()
+
+    @property
+    def label(self):
+        return self.name or "Jarvis"
+
+
+class Fleet:
+    def __init__(self, limit=4):
+        self.limit = limit  # Workers that may run at once.
+        self.agents = {}
+        self.primary_id = None
+        self.focus_id = None
+
+    def __len__(self):
+        return len(self.agents)
+
+    def __iter__(self):
+        return iter(list(self.agents.values()))
+
+    @property
+    def primary(self):
+        return self.agents[self.primary_id]
+
+    @property
+    def focused(self):
+        return self.agents.get(self.focus_id) or self.primary
+
+    def set_primary(self, agent):
+        """Replace the conversation Jarvis itself speaks for, keeping the workers."""
+        previous = self.agents.pop(self.primary_id, None)
+        if previous:
+            previous.close()
+        self.agents = {agent.id: agent, **self.agents}
+        if self.focus_id in (None, self.primary_id):
+            self.focus_id = agent.id
+        self.primary_id = agent.id
+
+    def add(self, agent):
+        self.agents[agent.id] = agent
+
+    def remove(self, agent):
+        if agent.id == self.primary_id:
+            return
+        self.agents.pop(agent.id, None)
+        agent.close()
+        if self.focus_id == agent.id:
+            self.focus_id = self.primary_id
+
+    def get(self, key):
+        return self.agents.get(key)
+
+    def find(self, name):
+        name = name.strip().lower()
+        if name == "jarvis":
+            return self.primary
+        return next((agent for agent in self if agent.name.lower() == name), None)
+
+    def workers(self):
+        return [agent for agent in self if agent.role == "worker"]
+
+    def new_name(self, avoid=()):
+        taken = {agent.name.lower() for agent in self} | {name.lower() for name in avoid}
+        for round_number in itertools.count(1):
+            for name in NAMES:
+                candidate = name if round_number == 1 else f"{name} {round_number}"
+                if candidate.lower() not in taken:
+                    return candidate
+
+    def cycle(self, step=1):
+        order = list(self.agents)
+        position = order.index(self.focused.id)
+        self.focus_id = order[(position + step) % len(order)]
+        return self.focused

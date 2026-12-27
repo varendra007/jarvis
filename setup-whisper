@@ -1,0 +1,37 @@
+#!/bin/sh
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+target="$root/.build/whisper"
+mkdir -p "$target"
+
+if ! command -v cmake >/dev/null 2>&1; then
+    printf '%s\n' 'Install CMake before building the local Whisper recognizer.' >&2
+    exit 1
+fi
+
+download() {
+    url=$1
+    file=$2
+    digest=$3
+    if [ -f "$file" ] && printf '%s  %s\n' "$digest" "$file" | shasum -a 256 -c --status; then
+        return
+    fi
+    partial="$file.part.$$"
+    trap 'rm -f "$partial"' EXIT HUP INT TERM
+    curl -fsSL --retry 2 --max-time 180 "$url" -o "$partial"
+    printf '%s  %s\n' "$digest" "$partial" | shasum -a 256 -c --status
+    mv "$partial" "$file"
+    trap - EXIT HUP INT TERM
+}
+
+download https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/refs/tags/v1.8.2 \
+    "$target/whisper-v1.8.2.tar.gz" bcee25589bb8052d9e155369f6759a05729a2022d2a8085c1aa4345108523077
+download https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.en-q5_1.bin \
+    "$target/ggml-small.en-q5_1.bin" bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30
+tar -xzf "$target/whisper-v1.8.2.tar.gz" -C "$target"
+cmake -S "$target/whisper.cpp-1.8.2" -B "$target/build" -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON \
+    -DWHISPER_BUILD_SERVER=OFF -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON
+cmake --build "$target/build" --target whisper-cli --parallel 6
+printf '\n%s\n' 'Local Whisper is ready. Restart Jarvis to use it.'

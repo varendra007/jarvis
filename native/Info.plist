@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>local.jarvis.audio</string>
+    <key>CFBundleName</key>
+    <string>Jarvis Audio</string>
+    <key>CFBundleExecutable</key>
+    <string>JarvisAudio</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Jarvis listens for wake phrases, double claps, and spoken requests.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Jarvis recognizes English speech on this Mac.</string>
+</dict>
+</plist>

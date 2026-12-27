@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>local.jarvis.wake</string>
+    <key>CFBundleName</key>
+    <string>Jarvis Wake</string>
+    <key>CFBundleExecutable</key>
+    <string>JarvisWake</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>26.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Jarvis Wake listens on this Mac for “Hey Jarvis”, “Hello Jarvis” and a double clap. Audio is not saved or sent anywhere.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Jarvis Wake recognizes its wake phrases on this Mac.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Jarvis Wake opens Jarvis in your terminal and brings its window forward.</string>
+    <key>JarvisRoot</key>
+    <string></string>
+</dict>
+</plist>

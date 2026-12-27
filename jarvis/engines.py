@@ -1,0 +1,447 @@
+"""Native permission and conversation protocols for the installed coding CLIs."""
+
+import itertools
+import json
+import os
+import re
+from dataclasses import dataclass, field
+from typing import Callable, Optional
+
+from .transport import JsonProcess
+
+
+@dataclass
+class Approval:
+    key: object
+    title: str
+    details: str
+    respond: Callable[[bool], None]
+    question: str = "Can I proceed with the action shown in the terminal?"
+    can_allow: bool = True
+    owner: object = None  # Agent id, set when the request joins the shared queue.
+    confirm: str = ""  # For what cannot easily be undone: the words a spoken yes has to repeat.
+
+
+@dataclass
+class Questions:
+    key: object
+    prompts: list
+    respond: Callable
+    answers: list = field(default_factory=list)
+    owner: object = None
+
+    @property
+    def current(self):
+        return self.prompts[len(self.answers)]
+
+
+def describe(value):
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
+
+
+def approval_question(reason, fallback):
+    """Use the engine's human explanation, with a direct question if needed."""
+    reason = reason.strip() if isinstance(reason, str) else ""
+    if not reason:
+        return fallback
+    if reason.endswith("?"):
+        return reason
+    if re.match(r"^(?:run|check|test|read|inspect|verify|install|download|build|open|update|create|edit)\b", reason, re.I):
+        return f"Can I {reason[0].lower()}{reason[1:].rstrip('.')}?"
+    return f"{reason.rstrip('.')}. {fallback}"
+
+
+@dataclass
+class Options:
+    """How to launch one engine process. The defaults are a plain interactive session."""
+
+    session_id: str = ""  # Claude: id to give a new session.
+    resume: str = ""  # Session or thread id to continue.
+    fork: bool = False  # Continue ``resume`` as a new session.
+    model: str = ""
+    instructions: str = ""  # Appended to the engine's own system prompt.
+    mcp_config: str = ""
+    strict_mcp: bool = False
+    tools: Optional[str] = None  # Claude built-in tools; "" disables all of them.
+    allowed: tuple = ()
+    disallowed: tuple = ()
+    setting_sources: Optional[str] = None  # "" ignores user and project settings.
+    prompts: str = "host"  # "none" denies anything that is not already allowed.
+    permission_mode: str = "auto"  # Claude: "manual" asks before every action that is not allowed.
+    env: Optional[dict] = None  # Extra environment variables.
+
+
+class Engine:
+    def __init__(self, cwd, emit, options=None):
+        self.cwd = str(cwd)
+        self.emit = emit
+        self.options = options or Options()
+        self.transport = None
+
+    def environment(self):
+        return {**os.environ, **self.options.env} if self.options.env else None
+
+    def close(self):
+        if self.transport:
+            self.transport.close()
+
+    def send(self, message):
+        self.transport.send(message)
+
+
+class Codex(Engine):
+    def __init__(self, cwd, emit, options=None):
+        super().__init__(cwd, emit, options)
+        self.ids = itertools.count(1)
+        self.pending = {}
+        self.thread = None
+        self.turn = None
+        self.items = {}
+        self.streamed = {}
+
+    def start(self, incoming):
+        self.transport = JsonProcess(["codex", "app-server", "--stdio"], self.cwd, incoming,
+                                     env=self.environment())
+        self.request("initialize", {
+            "clientInfo": {"name": "jarvis_terminal", "title": "Jarvis Terminal", "version": "0.1.0"},
+            "capabilities": {"experimentalApi": True},
+        }, self.initialized)
+
+    def request(self, method, params, callback=None):
+        key = next(self.ids)
+        self.pending[key] = (method, callback)
+        self.send({"id": key, "method": method, "params": params})
+
+    def initialized(self, _):
+        self.send({"method": "initialized"})
+        method, params = self.thread_request()
+        self.request(method, params, self.thread_started)
+
+    def thread_request(self):
+        params = {
+            "cwd": self.cwd, "approvalPolicy": "on-request",
+            "approvalsReviewer": "user", "sandbox": "workspace-write",
+        }
+        if self.options.model:
+            params["model"] = self.options.model
+        if self.options.instructions:
+            params["developerInstructions"] = self.options.instructions
+        if not self.options.resume:
+            return "thread/start", params
+        params["threadId"] = self.options.resume
+        return "thread/fork" if self.options.fork else "thread/resume", params
+
+    def thread_started(self, result):
+        self.thread = result["thread"]["id"]
+        self.emit("session", self.thread)
+        self.emit("ready", None)
+
+    def prompt(self, text):
+        self.items.clear()
+        self.streamed.clear()
+        self.request("turn/start", {
+            "threadId": self.thread, "input": [{"type": "text", "text": text, "text_elements": []}],
+        }, lambda result: self.set_turn(result["turn"]))
+
+    def set_turn(self, turn):
+        self.turn = turn["id"]
+
+    def interrupt(self):
+        if self.turn:
+            self.request("turn/interrupt", {"threadId": self.thread, "turnId": self.turn})
+
+    def receive(self, message):
+        method = message.get("method")
+        params = message.get("params") or {}
+        key = message.get("id")
+        if key is not None:
+            if method:
+                self.approval(key, method, params)
+                return
+            request, callback = self.pending.pop(key, ("", None))
+            if "error" in message:
+                self.emit("error", message["error"].get("message", "Codex request failed"))
+                if request in {"initialize", "thread/start", "thread/resume", "thread/fork", "turn/start"}:
+                    self.emit("done", None)
+            elif callback:
+                callback(message.get("result") or {})
+            return
+
+        if method == "item/agentMessage/delta":
+            key = params.get("itemId")
+            delta = params.get("delta", "")
+            self.streamed.setdefault(key, []).append(delta)
+            self.emit("delta", delta)
+        elif method == "item/started":
+            item = params["item"]
+            self.items[item["id"]] = item
+            if item["type"] == "commandExecution":
+                self.emit("activity", item.get("command") or "Shell command")
+            elif item["type"] == "fileChange":
+                paths = [change["path"] for change in item.get("changes", [])]
+                self.emit("activity", "Edit " + ", ".join(paths))
+        elif method == "item/completed":
+            item = params["item"]
+            if item["type"] == "agentMessage":
+                sent = "".join(self.streamed.pop(item["id"], []))
+                final = item.get("text", "")
+                if final.startswith(sent) and len(final) > len(sent):
+                    self.emit("delta", final[len(sent):])
+                self.emit("segment", None)
+            elif item["type"] == "plan" and item.get("text"):
+                self.emit("delta", item["text"])
+                self.emit("segment", None)
+        elif method == "turn/started":
+            self.set_turn(params["turn"])
+        elif method == "turn/completed":
+            self.turn = None
+            error = params["turn"].get("error")
+            if error:
+                self.emit("error", error.get("message", "Codex turn failed"))
+            self.emit("done", None)
+        elif method == "serverRequest/resolved":
+            self.emit("resolved", params.get("requestId"))
+        elif method == "error" and params.get("willRetry"):
+            self.emit("activity", (params.get("error") or {}).get("message", "Retrying Codex"))
+
+    def approval(self, key, method, params):
+        item = self.items.get(params.get("itemId"), {})
+        reason = params.get("reason") or ""
+        available = params.get("availableDecisions")
+        can_allow = available is None or "accept" in available
+        confirm = ""
+
+        if method == "item/commandExecution/requestApproval":
+            network = params.get("networkApprovalContext")
+            command = params.get("command") or item.get("command")
+            title = "Network access" if network else "Run a command"
+            target = (
+                f"{network.get('protocol', 'network')} access to {network.get('host', '')}"
+                if network else command
+            )
+            parts = [target, params.get("cwd") or item.get("cwd"),
+                     describe(params["additionalPermissions"]) if params.get("additionalPermissions") else ""]
+            details = "\n".join(part for part in parts if part)
+            fallback = (
+                f"Can I connect to {network['host']}?" if network and network.get("host")
+                else "Can I run the command shown in the terminal?"
+            )
+            can_allow = can_allow and bool(target)
+        elif method == "item/fileChange/requestApproval":
+            title = "Change files"
+            paths = [change["path"] for change in item.get("changes", [])]
+            if any("delete" in str(change.get("kind", "")).lower() for change in item.get("changes", [])):
+                confirm = "this action"
+            details = "\n".join(filter(None, [*paths, params.get("grantRoot")]))
+            fallback = "Can I make the file changes shown in the terminal?"
+            can_allow = can_allow and bool(details)
+        elif method == "item/permissions/requestApproval":
+            permissions = params.get("permissions") or {}
+            self.emit("approval", Approval(
+                key, "Grant permissions", describe(permissions),
+                lambda allow: self.send({"id": key, "result": {
+                    "scope": "turn", "permissions": permissions if allow else {},
+                }}),
+                approval_question(reason, "Can I grant the permissions shown in the terminal for this turn?"),
+            ))
+            return
+        elif method == "item/tool/requestUserInput":
+            questions = params.get("questions", [])
+
+            def answer(values):
+                replies = {question["id"]: {"answers": [value]}
+                           for question, value in zip(questions, values or [])}
+                self.send({"id": key, "result": {"answers": replies}})
+
+            if questions and not any(question.get("isSecret") for question in questions):
+                self.emit("question", Questions(key, questions, answer))
+            else:
+                answer(None)
+            return
+        elif method == "mcpServer/elicitation/request":
+            self.emit("activity", "This MCP request requires the engine's native interface.")
+            self.send({"id": key, "result": {"action": "decline", "content": None}})
+            return
+        else:
+            # Unknown requests must never authorize an engine action.
+            self.emit("activity", f"Unsupported Codex request: {method}.")
+            self.send({"id": key, "error": {"code": -32601, "message": "Request unavailable in Jarvis"}})
+            return
+
+        def respond(allow):
+            decision = "accept" if allow and can_allow else "decline"
+            if decision == "decline" and available is not None and "decline" not in available:
+                decision = "cancel"
+            self.send({"id": key, "result": {"decision": decision}})
+
+        self.emit("approval", Approval(key, title, details, respond, approval_question(reason, fallback), can_allow,
+                                       confirm=confirm))
+
+
+class Claude(Engine):
+    def __init__(self, cwd, emit, options=None):
+        super().__init__(cwd, emit, options)
+        self.ids = itertools.count(1)
+        self.init = None
+        self.session = ""
+        self.streamed = {}
+        self.turn_text = []
+
+    def control(self, subtype, **fields):
+        key = f"jarvis-{next(self.ids)}"
+        self.send({"type": "control_request", "request_id": key,
+                   "request": {"subtype": subtype, **fields}})
+        return key
+
+    def arguments(self):
+        options = self.options
+        argv = [
+            "claude", "--print", "--verbose", "--input-format", "stream-json",
+            "--output-format", "stream-json", "--include-partial-messages",
+            "--permission-mode", options.permission_mode, "--permission-prompts", options.prompts,
+        ]
+        if options.prompts == "host":
+            argv += ["--permission-prompt-tool", "stdio"]
+        if options.resume:
+            # Render the system prompt again so refreshed project notes reach a resumed session.
+            argv += ["--resume", options.resume, "--system-prompt-snapshot", "off"]
+            if options.fork:
+                argv.append("--fork-session")
+        elif options.session_id:
+            argv += ["--session-id", options.session_id]
+        if options.model:
+            argv += ["--model", options.model]
+        if options.instructions:
+            argv += ["--append-system-prompt", options.instructions]
+        if options.tools is not None:
+            argv += ["--tools", options.tools]
+        if options.setting_sources is not None:
+            argv += ["--setting-sources", options.setting_sources]
+        if options.strict_mcp:
+            argv.append("--strict-mcp-config")
+        # These flags take several values, so each is joined to keep the next flag separate.
+        if options.mcp_config:
+            argv.append("--mcp-config=" + options.mcp_config)
+        if options.allowed:
+            argv.append("--allowedTools=" + ",".join(options.allowed))
+        if options.disallowed:
+            argv.append("--disallowedTools=" + ",".join(options.disallowed))
+        return argv
+
+    def start(self, incoming):
+        self.transport = JsonProcess(self.arguments(), self.cwd, incoming, env=self.environment())
+        self.init = self.control("initialize")
+
+    def prompt(self, text):
+        self.streamed.clear()
+        self.turn_text.clear()
+        self.send({"type": "user", "session_id": "", "parent_tool_use_id": None,
+                   "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
+
+    def interrupt(self):
+        self.control("interrupt")
+
+    def text(self, delta):
+        if delta:
+            self.turn_text.append(delta)
+            self.emit("delta", delta)
+
+    def receive(self, message):
+        kind = message.get("type")
+        if kind == "control_response":
+            result = message.get("response", {})
+            if result.get("request_id") == self.init:
+                if result.get("subtype") == "success":
+                    self.emit("ready", None)
+                else:
+                    self.emit("error", describe(result.get("error", "Claude initialization failed")))
+                    self.emit("done", None)
+        elif kind == "system":
+            session = message.get("session_id")
+            if message.get("subtype") == "init" and session and session != self.session:
+                self.session = session
+                self.emit("session", session)
+        elif kind == "control_request":
+            self.permission(message["request_id"], message["request"])
+        elif kind == "control_cancel_request":
+            self.emit("resolved", message["request_id"])
+        elif kind == "stream_event" and not message.get("parent_tool_use_id"):
+            event = message.get("event", {})
+            delta = event.get("delta", {})
+            if event.get("type") == "content_block_delta" and delta.get("type") == "text_delta":
+                part = delta.get("text", "")
+                self.streamed.setdefault(event.get("index", 0), []).append(part)
+                self.text(part)
+        elif kind == "assistant":
+            # A block's position here can differ from its stream index (thinking blocks come
+            # in their own events), so match the streamed text blocks in order.
+            streamed = [self.streamed[index] for index in sorted(self.streamed)]
+            for block in message.get("message", {}).get("content", []):
+                if block["type"] == "tool_use":
+                    self.emit("activity", block["name"])
+                elif block["type"] == "text" and not message.get("parent_tool_use_id"):
+                    sent = "".join(streamed.pop(0)) if streamed else ""
+                    final = block.get("text", "")
+                    if final.startswith(sent):
+                        self.text(final[len(sent):])
+            if not message.get("parent_tool_use_id"):
+                self.emit("segment", None)
+                self.streamed.clear()
+        elif kind == "result":
+            result = message.get("result")
+            if message.get("is_error"):
+                error = describe(result or message.get("errors") or "Claude Code reported an error.")
+                if error.strip() != "".join(self.turn_text).strip():
+                    self.emit("error", error)
+            elif isinstance(result, str) and not self.turn_text:
+                self.text(result)
+            self.emit("done", None)
+
+    def permission(self, key, request):
+        if request.get("subtype") != "can_use_tool":
+            self.send({"type": "control_response", "response": {
+                "subtype": "error", "request_id": key, "error": "Request unavailable in Jarvis",
+            }})
+            return
+
+        tool = request["tool_name"]
+        payload = request.get("input") or {}
+        description = payload.get("description")
+        details = {field: value for field, value in payload.items() if field != "description"}
+        fallback = {
+            "Bash": "Can I run the command shown in the terminal?",
+            "PowerShell": "Can I run the command shown in the terminal?",
+            "Edit": "Can I edit the file shown in the terminal?",
+            "Write": "Can I write the file shown in the terminal?",
+            "WebFetch": "Can I open the web address shown in the terminal?",
+            "WebSearch": "Can I search the web for this?",
+        }.get(tool, "Can I proceed with the action shown in the terminal?")
+        def respond(allow, data=payload):
+            response = (
+                {"behavior": "allow", "updatedInput": data}
+                if allow else
+                {"behavior": "deny", "message": "Permission declined. Ask in the conversation if needed."}
+            )
+            self.send({"type": "control_response", "response": {
+                "subtype": "success", "request_id": key, "response": response,
+            }})
+
+        if tool == "AskUserQuestion":
+            questions = payload.get("questions", [])
+
+            def answer(values):
+                answers = dict(zip((question["question"] for question in questions), values or []))
+                respond(values is not None, {**payload, "answers": answers})
+
+            if questions:
+                self.emit("question", Questions(key, questions, answer))
+            else:
+                respond(False)
+            return
+        self.emit("approval", Approval(
+            key, f"Use {tool}", describe(details or payload), respond,
+            approval_question(description or request.get("reason"), fallback),
+        ))
+
+
+ENGINES = {"codex": ("Codex", Codex), "claude": ("Claude Code", Claude)}

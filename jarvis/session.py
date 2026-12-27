@@ -1,0 +1,1190 @@
+"""Main-thread router: voice, keys and one approval queue shared by every agent."""
+
+import queue
+import re
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+from . import audio, commands, consent, handsfree, mac
+from .agents import Agent, Fleet
+from .brain import Brain
+from .conductor import Conductor, Refusal
+from .engines import ENGINES, Approval, Options, Questions
+from .memory import Memory, Store
+from .mind import Mind
+from .speech import SpokenReply, gist, plain
+from .workspaces import Workspaces
+
+
+WAKE = re.compile(r"^(?:hey[ ,]+jarvis|hello[ ,]+jarvis|wake[ -]+up[ ,]+buddy)\b[\s,.:;!?-]*", re.I)
+# A reply that says the name, or something like it, is never listened through.
+SAYS_NAME = re.compile(r"\b(?:jarv|jerv|javi|java)", re.I)
+# How the recognizer writes "Javis", "Javas" and "Javi"; only a name right after a greeting counts.
+ALIKE = re.compile(r"^(hey|hello)([ ,]+)(?:javis|javies|javez|javas|javaas|javers|javavis|javi)\b(?!['’])", re.I)
+STOP = {"jarvis stop", "jarvis pause", "hey jarvis stop", "hey jarvis pause"}
+CANCEL = {"jarvis cancel", "hey jarvis cancel"}
+ENGINE_NAMES = {
+    "1": "codex", "one": "codex", "codex": "codex", "openai codex": "codex", "code x": "codex",
+    "2": "claude", "two": "claude", "claude": "claude", "claude code": "claude", "cloud code": "claude",
+    "anthropic claude": "claude", "anthropic claude code": "claude",
+}
+ENGINE_PREFIX = re.compile(
+    r"^(?:(?:(?:hey |hello |hi )?jarvis|please|(?:can|could|would) you|let s|"
+    r"use|choose|select|pick|start|launch|open|run|go with|switch to|option|"
+    r"i want(?: to use)?) )+"
+)
+YES = {"yes", "yeah", "yep", "yup", "okay", "ok", "sure", "absolutely"}
+NO = {"no", "nope", "nah"}
+ALLOW = {
+    "approve", "approved", "i approve", "i approve it", "i approve this", "approve once",
+    "accept", "i accept", "accept once", "allow", "allow it", "allow once",
+    "go ahead", "go head", "go a head", "go for it", "proceed", "do it", "do that",
+    "run it", "run the command", "run that", "please do", "you can do it", "you can run it",
+    "go ahead and do it", "go ahead and run it", "go ahead and proceed", "you can go ahead",
+    "that is fine", "that is okay", "that works", "sounds good", "looks good to me",
+}
+DENY = {
+    "decline", "deny", "reject", "i decline", "i deny", "skip it", "skip this",
+    "do not", "do not approve", "do not do it", "do not do that",
+    "do not run it", "do not run the command", "do not run that", "do not accept", "deny it", "cancel it",
+}
+
+
+def words(text):
+    return " ".join(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def engine_choice(text):
+    phrase = ENGINE_PREFIX.sub("", words(text))
+    phrase = re.sub(r" (?:please|thanks|thank you)$", "", phrase)
+    return ENGINE_NAMES.get(phrase)
+
+
+def as_jarvis(text):
+    return ALIKE.sub(r"\1\2Jarvis", text)
+
+
+def approval_reply(text):
+    # Match whole answers so a quotation, caveat, or mixed answer stays pending.
+    text = text.lower().replace("’", "'").replace("don't", "do not").replace("that's", "that is")
+    phrase = re.sub(r"\bdon t\b", "do not", words(text))
+    phrase = re.sub(r"^(?:(?:hey jarvis|jarvis) )+", "", phrase)
+    phrase = re.sub(r" (?:please|thanks|thank you|jarvis)$", "", phrase)
+    if phrase != "please do":
+        phrase = phrase.removeprefix("please ")
+    if phrase in YES or phrase in ALLOW:
+        return True
+    if phrase in NO or phrase in DENY:
+        return False
+    first, _, tail = phrase.partition(" ")
+    if tail != "please do":
+        tail = tail.removeprefix("please ")
+    if first in YES and (tail in YES or tail in ALLOW):
+        return True
+    if first in NO and (tail in NO or tail in DENY):
+        return False
+    return None
+
+
+def spoken(text, limit):
+    text = plain(text)
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + ". The rest is in the terminal."
+
+
+def focused_field(name):
+    """A view of one field of whichever agent is on screen."""
+    return property(lambda self: getattr(self.fleet.focused, name),
+                    lambda self, value: setattr(self.fleet.focused, name, value))
+
+
+class Session:
+    engine = focused_field("engine")
+    ready = focused_field("ready")
+    busy = focused_field("busy")
+    engine_failed = focused_field("failed")
+    notes = focused_field("notes")
+    activity = focused_field("activity")
+    partial = focused_field("partial")
+    pending_prompts = focused_field("pending_prompts")
+    spoken_reply = focused_field("spoken_reply")
+    voice_turn = focused_field("voice_turn")
+    silence_output = focused_field("silence_output")
+    demo_at = focused_field("demo_at")
+
+    @property
+    def selected(self):
+        """The engine Jarvis itself runs on, or None while the picker is open."""
+        return self.fleet.primary.engine_key
+
+    def __init__(self, args, binary):
+        self.args = args
+        self.events = queue.Queue()
+        self.wave = deque([0.0] * 100, maxlen=100)
+        self.level = 0.0
+        self.level_at = 0.0
+        self.picker_heard = ""
+        self.voice_replies = getattr(args, "voice_replies", "summary")
+        self.fleet = Fleet(getattr(args, "max_agents", 4))
+        self.fleet.set_primary(Agent(None, args.cwd, role="solo", voice_replies=self.voice_replies))
+        self.conductor = Conductor(self)
+        self.brain = Brain(self)
+        self.mind = Mind(self)
+        # Without a home folder (tests and previews) nothing is written for later runs.
+        self.saved_to = getattr(args, "home", None)
+        self.home = Path(self.saved_to or Path.home() / ".jarvis")
+        self.config = Store(self.saved_to)
+        self.mode = getattr(args, "mode", "") or self.config.read("config.json", {}).get("mode", "home")
+        self.next_mode = ""
+        self.memories = {}
+        self.default_voice = getattr(args, "voice", "auto")
+        self.open_memory()
+        self.listening = False
+        self.deadline = 0.0
+        self.requests = deque()
+        self.front = None
+        self.front_changed_at = float("-inf")  # The monotonic clock can start near zero.
+        self.audio_queue = deque()
+        self.announcements = deque(maxlen=12)
+        self.audio_id = 0
+        self.playing = None
+        self.approval_voice_at = 0.0
+        self.approval_feedback = ""
+        self.reminded = False
+        self.glimpse = None  # Set by the app: a mac.Glimpse for what was there before Jarvis came forward.
+        self.notifier = None  # Set by the app: posts a macOS notification.
+        self.talk_over = False  # Whether the sentence being spoken can be talked over.
+        self.followup = False
+        self.review = ""
+        self.review_enabled = args.confirm_voice
+        self.audio = None
+        self.audio_problem = ""
+        self.capturing = False
+        self.speaking = False
+        self.narration = ""  # The progress note waiting or playing.
+        self.can_recognize = None
+        self.transcribing = False
+        self.speech_feedback = ""
+        self.speech_state = "checking"
+        self.speech_message = ("Waiting for the microphone…" if binary else "The native audio helper is unavailable.")
+        self.mic_db = None
+        self.mic_at = 0.0
+        self.heard = ""
+        self.last_heard = ""
+        self.mic_test = args.mic_test
+        self.mic = bool(binary and not args.no_mic)
+        self.voice = bool(binary and not args.mute)
+        self.whisper = audio.whisper_config() if binary else {}
+        self.capture_mode = None
+        # Started hands-free: open the listening window once the greeting is over and speech works.
+        self.listen_at_start = getattr(args, "listen", False) and not self.mic_test
+        self.full_screen = None  # Set by the launcher when this terminal window can be made full screen.
+        self.full_screen_due = getattr(args, "listen", False)
+        self.full_screen_asked = handsfree.full_screen_asked(self.home) if self.saved_to else 0.0
+        self.epoch = 0
+        self.last_sample = 0.0
+        if binary:
+            self.audio = audio.start(binary, self.incoming("audio"))
+        if self.mic_test:
+            self.log("Audio", "Microphone check. Recognition stays in this window.")
+        elif args.engine:
+            self.select(args.engine)
+        elif getattr(args, "brain", False):
+            self.start_brain()
+        else:
+            self.speak("Hi, I'm here. Should we use Codex, or Claude Code?")
+        if not self.mic_test:
+            self.mind.start()
+        self.capture()
+
+    def memory_for(self, mode):
+        if mode not in self.memories:
+            self.memories[mode] = Memory(Path(self.saved_to) / "modes" / mode if self.saved_to else None)
+        return self.memories[mode]
+
+    def mode_settings(self):
+        return self.config.read("config.json", {}).get("modes", {}).get(self.mode, {})
+
+    def known_modes(self):
+        return {"home", "work", *self.config.read("config.json", {}).get("modes", {})}
+
+    def engine_environment(self, engine_key):
+        """Extra variables for this mode, such as a separate account for work."""
+        setting, variable = (("claude_config_dir", "CLAUDE_CONFIG_DIR") if engine_key == "claude"
+                             else ("codex_home", "CODEX_HOME"))
+        folder = self.mode_settings().get(setting)
+        return {variable: str(Path(folder).expanduser())} if folder else None
+
+    def switch_mode(self, name):
+        """Change projects, memory, voice and brain. Running agents carry on."""
+        name = "".join(re.findall(r"[a-z0-9-]+", name.lower()))
+        if not name:
+            raise Refusal("Name the mode, such as work or home.")
+        primary = self.fleet.primary
+        if primary.role == "brain" and primary.busy:
+            raise Refusal("Wait for me to finish, then switch.")
+        self.mode = name
+        self.config.write("config.json", {**self.config.read("config.json", {}), "mode": name})
+        self.open_memory()
+        self.args.voice = self.mode_settings().get("voice", self.default_voice)
+        for agent in self.fleet:
+            if agent.role == "secretary":  # It belongs to the account of the mode you left.
+                self.remove_requests(agent)
+                self.fleet.remove(agent)
+        if primary.role == "brain":
+            self.remove_requests(primary)
+            self.start_brain()
+        self.log("System", f"Switched to {name} mode.")
+
+    def open_memory(self):
+        self.memory = self.memory_for(self.mode)
+        self.workspaces = Workspaces(self.memory)
+        if self.saved_to and not self.workspaces.find(self.args.cwd.name):
+            try:
+                self.workspaces.add(self.args.cwd.name, self.args.cwd)
+            except (OSError, ValueError) as error:
+                self.log("System", f"Could not save the workspace list: {error}")
+
+    def incoming(self, source, generation=None):
+        return lambda event, data: self.events.put((source, generation, event, data))
+
+    def log(self, role, text):
+        self.fleet.focused.log(role, text)
+
+    @property
+    def is_fleet(self):
+        """Whether agent names and Jarvis commands apply to what you say."""
+        return len(self.fleet) > 1 or self.fleet.primary.role == "brain"
+
+    def send_audio(self, message):
+        if not self.audio:
+            return
+        try:
+            self.audio.send(message)
+        except OSError:
+            self.audio = None
+            self.audio_problem = "Audio helper disconnected."
+            self.mic = self.voice = self.speaking = self.capturing = False
+            self.log("System", self.audio_problem)
+
+    def speak(self, text, *, prompt=False, path=None):
+        if not self.voice or not self.audio or not (text or path):
+            return
+        job = (text, prompt, path)
+        if prompt:
+            self.drop_narration()  # A progress note is stale once a decision is waiting.
+            resume = self.playing[1] if self.playing and not self.playing[2] else ""
+            if resume == self.narration:
+                resume = ""
+            self.stop_speech()
+            if resume:
+                self.audio_queue.appendleft((resume, False, None))
+            self.audio_queue.appendleft(job)
+        else:
+            self.audio_queue.append(job)
+        self.pump_speech()
+
+    def pump_speech(self):
+        if self.playing or not self.audio_queue or not self.voice or not self.audio:
+            return
+        text, prompt, path = self.audio_queue[0]
+        if self.requests and not prompt:
+            return
+        self.audio_queue.popleft()
+        self.audio_id += 1
+        self.playing = (self.audio_id, text, prompt)
+        self.speaking = True
+        if path:
+            self.send_audio({"action": "play", "id": self.audio_id, "path": str(path)})
+        else:
+            self.talk_over = self.interruptible(text)
+            self.send_audio({"action": "speak", "id": self.audio_id, "voice": self.args.voice,
+                             "text": text, "profile": self.args.voice_profile, "interrupt": self.talk_over})
+
+    def interruptible(self, text):
+        """Whether you may talk over this sentence. It must not be able to interrupt itself."""
+        return (getattr(self.args, "voice_interrupt", True) and self.mode_settings().get("voice_interrupt", True)
+                and self.config.read("config.json", {}).get("voice_interrupt", True) is not False
+                and self.mic and not self.mic_test and not SAYS_NAME.search(text))
+
+    def barge_in(self, action):
+        """You said Jarvis's name over its voice. This stops talking; it never answers an approval."""
+        self.approval_voice_at = time.monotonic() + 0.35
+        if action == "stop":
+            self.announcements.clear()
+            self.silence_reply()
+        elif action == "cancel":
+            self.silence_reply()
+            if self.busy and self.engine and not self.requests:
+                self.conductor.interrupt(self.fleet.focused)
+        elif action == "wake":
+            self.silence_reply()
+            self.wake(silent=True)
+
+    def stop_speech(self, *, clear=False):
+        if clear:
+            self.audio_queue.clear()
+        else:
+            self.audio_queue = deque(job for job in self.audio_queue if not job[1])
+        if self.playing:
+            self.playing = None
+            self.speaking = False
+            self.send_audio({"action": "stop"})
+
+    def drop_narration(self):
+        """Forget a progress note that has not started playing."""
+        self.audio_queue = deque(job for job in self.audio_queue if job[1] or job[0] != self.narration)
+
+    def narrate(self, agent):
+        """Say what the agent on screen is doing. Only the newest note waits its turn."""
+        note, agent.progress = gist(agent.progress), ""
+        if (not note or agent is not self.fleet.focused or agent.turn_voice_replies != "summary"
+                or agent.silence_output or self.listening or self.transcribing or self.review
+                or self.requests or self.mic_test):
+            return
+        self.drop_narration()
+        self.narration = note
+        self.speak(note)
+
+    def announce(self, text):
+        """Say something from a background agent once you are not busy talking."""
+        if self.voice and self.audio and text:
+            self.announcements.append(text)
+            self.pump_announcements()
+
+    def pump_announcements(self):
+        if (self.announcements and not (self.playing or self.audio_queue or self.listening or self.transcribing
+                                        or self.requests or self.review or self.mic_test)):
+            self.speak(self.announcements.popleft())
+
+    def silence_reply(self):
+        self.silence_output = True
+        self.stop_speech(clear=True)
+
+    def toggle_voice(self):
+        if self.audio:
+            self.voice = not self.voice
+            if not self.voice:
+                self.stop_speech(clear=True)
+                self.announcements.clear()
+            elif self.requests:
+                self.ask()
+
+    def capture(self, force=False):
+        mode = "off"
+        if self.mic:
+            if self.mic_test:
+                mode = "test"
+            elif self.requests:
+                request = self.requests[0]
+                if isinstance(request, Questions):
+                    mode = "listen"
+                else:
+                    mode = "approval" if request.can_allow else "meter"
+            elif self.review:
+                mode = "wake"
+            elif self.selected is None:
+                mode = "engine"
+            elif self.listening:
+                mode = "listen"
+            elif self.mind.proposal:
+                mode = "approval"  # A bare yes or no answers what Jarvis just asked.
+            else:
+                mode = "wake"
+        if mode != self.capture_mode or force:
+            self.capture_mode = mode
+            self.epoch += 1
+            self.heard = ""
+            self.transcribing = False
+            self.speech_feedback = ""
+            self.send_audio({"action": "capture", "mode": mode, "epoch": self.epoch,
+                             "locale": self.args.speech_locale,
+                             "backend": getattr(self.args, "speech_backend", "auto"),
+                             "whisper": self.whisper,
+                             "workspace": self.vocabulary()})
+
+    def vocabulary(self):
+        """Names the recognizer should expect to hear."""
+        names = [self.args.cwd.name.replace("-", " ").replace("_", " ")]
+        names += [agent.name for agent in self.fleet if agent.name]
+        return " ".join(names)
+
+    def toggle_mic_test(self):
+        if self.mic_test:
+            self.mic_test = False
+        elif self.busy or self.requests:
+            self.log("Audio", "Finish the active request before running the microphone check.")
+            return
+        elif not self.audio:
+            self.speech_message = "The native audio helper is unavailable. Restart without --text-only."
+            self.mic_test = True
+        else:
+            self.mic_test = self.mic = True
+            self.last_heard = ""
+            self.stop_speech(clear=True)
+        self.listening = False
+        self.capture(force=True)
+
+    def select(self, key):
+        """Put Jarvis on one engine (or back on the picker). Workers keep running."""
+        self.remove_requests(self.fleet.primary)
+        self.stop_speech(clear=True)
+        self.picker_heard = ""
+        self.listening = self.followup = False
+        self.review = ""
+        agent = Agent(key, self.args.cwd, role="solo", voice_replies=self.voice_replies)
+        self.fleet.set_primary(agent)
+        self.fleet.focus_id = agent.id
+        if key is None:
+            self.speak("Sure. Codex, or Claude Code?")
+        elif self.launch(agent) and not self.args.demo:
+            self.speak(f"Okay, connecting to {ENGINES[key][0]}.")
+        self.capture(force=True)
+
+    def start_brain(self, *, resume=True):
+        """Put Jarvis on its conductor session, continuing the last one when possible."""
+        folder = self.memory.root / "brain" if self.memory.root else self.args.cwd
+        agent = Agent("claude", folder, role="brain", voice_replies=self.voice_replies)
+        agent.mode = self.mode
+        previous = self.memory.read("brain.json", {}).get("session", "") if resume else ""
+        self.fleet.set_primary(agent)
+        self.fleet.focus_id = agent.id
+        if not self.args.demo:
+            try:
+                folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+                agent.options = self.brain.options(previous)
+                agent.options.env = self.engine_environment("claude")
+            except OSError as error:
+                agent.failed = True
+                self.log("System", f"Jarvis could not start: {error}")
+                return
+        if self.launch(agent):
+            self.speak("Welcome back." if previous else "Hi, I'm here.")
+        if self.args.demo:
+            for task in ("Write the documentation", "Add a missing test", "Review the last change"):
+                self.send_prompt(self.conductor.spawn(self.args.cwd, engine="claude"), task)
+        self.capture(force=True)
+
+    def launch(self, agent):
+        """Start the engine process behind an agent."""
+        if self.args.demo:
+            self.on_engine("ready", None, agent)
+            return True
+        if agent.role != "secretary":  # Mail is read there, so it stays locked down.
+            agent.options = agent.options or Options()
+            agent.options.permission_mode = getattr(self.args, "permission_mode", "auto")
+        engine = ENGINES[agent.engine_key][1](
+            agent.cwd, lambda event, data: self.on_engine(event, data, agent), agent.options)
+        agent.engine = engine
+        try:
+            engine.start(self.incoming("engine", agent.id))
+        except OSError as error:
+            agent.engine = None
+            agent.failed = True
+            agent.log("System", str(error))
+            self.speak("Sorry, I couldn't start that one.")
+            return False
+        return True
+
+    def wake(self, silent=False):
+        if self.selected is None or not self.mic or self.requests:
+            return
+        if self.speaking:
+            self.silence_reply()
+        self.listening = True
+        self.followup = False
+        self.deadline = time.monotonic() + 15
+        if not silent and self.args.wake_audio:
+            self.speak("", path=self.args.wake_audio)
+        self.capture()
+
+    def called(self):
+        """A bare wake phrase or a double clap asks for the window too. A request does not,
+        so that Jarvis stays out of the way of whatever it is being asked about."""
+        if not self.saved_to:
+            return
+        if not self.glimpse or self.config.read("config.json", {}).get("remember_screen", True) is False:
+            handsfree.call(self.home)
+            return
+
+        def bring():  # Look first: coming forward covers what "this" means.
+            try:
+                self.glimpse.take()
+            except (mac.MacError, OSError):
+                pass
+            finally:
+                handsfree.call(self.home)
+
+        threading.Thread(target=bring, daemon=True).start()
+
+    def keep_full_screen(self):
+        """Fill the screen after a hands-free start, and whenever Jarvis Wake brings this window forward."""
+        if not self.full_screen:
+            return
+        asked = handsfree.full_screen_asked(self.home) if self.saved_to else 0.0
+        if self.full_screen_due or asked > self.full_screen_asked:
+            self.full_screen_due, self.full_screen_asked = False, asked
+            self.full_screen()
+
+    def listen_key(self):
+        if self.listening or self.mic_test:
+            if self.transcribing or self.heard:
+                self.send_audio({"action": "finish-dictation", "epoch": self.epoch})
+                self.deadline = time.monotonic() + 15
+                return
+        self.wake(silent=True)
+
+    def input(self, text, *, voice=False):
+        text = text.strip()
+        if not text:
+            return
+        command = text.lower()
+        if command == "/mic-test":
+            self.toggle_mic_test()
+        elif self.mic_test:
+            return
+        elif command in {"/voice", "/voice summary", "/voice verbose"}:
+            if command != "/voice":
+                self.voice_replies = command.split()[1]
+            applies = " starting with the next reply" if self.busy else ""
+            self.log("Audio", f"Voice replies use {self.voice_replies} mode{applies}.")
+        elif command == "/engine":
+            if self.busy:
+                self.log("System", "Press Esc to interrupt the active turn first.")
+            else:
+                self.select(None)
+        elif command == "/wake":
+            self.wake(silent=True)
+        elif command == "/sleep":
+            self.listening = self.followup = False
+            self.review = ""
+            self.capture()
+        elif command in {"/approve", "/decline"}:
+            self.decide(command == "/approve")
+        elif command == "/help":
+            self.log("System", "F2 mic · F3 voice · F4 listen · F5 approve · F6 decline · F7 review · F8 mic check · Esc interrupt\n"
+                     "/voice summary or /voice verbose sets how Jarvis reads replies\n"
+                     "/engine picks an engine · /mic-test checks speech · /wake listens · /sleep returns to standby · /quit exits\n"
+                     + commands.HELP)
+        elif command.startswith("/") and commands.slash(self, text):
+            return
+        elif self.selected is None:
+            choice = engine_choice(text)
+            if choice:
+                self.select(choice)
+            else:
+                self.picker_heard = text
+        elif self.is_fleet and commands.route(self, text, voice=voice):
+            return
+        elif self.requests:
+            if isinstance(self.requests[0], Questions):
+                self.answer(text)
+            else:
+                self.answer_approval(text)
+        elif self.mind.proposal and not voice and approval_reply(text) is not None:
+            self.mind.answer(approval_reply(text))
+        else:
+            self.dispatch(self.fleet.focused, text, voice=voice)
+
+    def dispatch(self, agent, text, *, voice=False):
+        """Hand one request to an agent now, or queue it until it can take it."""
+        focused = agent is self.fleet.focused
+        if not agent.ready and (agent.role == "solo" or agent.failed):
+            self.log("System", "Waiting for the engine. Use /engine to retry or switch."
+                     if agent.role == "solo" else f"{agent.label} is offline.")
+        elif not agent.ready or agent.busy:
+            if agent.ready and focused and not voice:
+                self.log("System", "The engine is busy. Press Esc to interrupt.")
+                return
+            agent.pending_prompts.append(text)
+            self.log("You", "Queued follow-up: " + text if focused else f"Queued for {agent.label}: {text}")
+            self.listening = False
+            self.capture()
+        else:
+            self.send_prompt(agent, text, voice=voice)
+
+    def send_prompt(self, agent, text, *, voice=False):
+        focused = agent is self.fleet.focused
+        if agent.role == "brain":
+            self.mind.proposal = None  # A new turn moves the conversation on.
+        agent.log("You", text)
+        if not focused:
+            self.log("System", f"Sent to {agent.label}: {text}")
+        agent.busy = True
+        agent.voice_turn = voice
+        if focused:
+            self.listening = self.followup = False
+            self.stop_speech(clear=True)
+        # Only the conversation on screen is narrated as it streams.
+        agent.reset_reply(self.voice_replies if focused else "summary")
+        agent.silence_output = False
+        self.capture()
+        if self.args.demo:
+            agent.demo_at = time.monotonic() + 0.7
+            return
+        if agent.role == "brain":
+            text = self.brain.context() + text
+        if agent.turn_voice_replies == "summary" and (self.voice or agent.role == "worker"):
+            agent.spoken_reply = SpokenReply()
+            text = agent.spoken_reply.prompt(text)
+        self.try_engine(lambda: agent.engine.prompt(text), agent)
+
+    def reply_to_speak(self, agent):
+        if agent.spoken_reply and agent.spoken_reply.summary:
+            return spoken(agent.spoken_reply.summary, 320)
+        reply = agent.last_reply
+        if not reply:
+            return ""
+        if len(reply) <= 240 and not any(marker in reply for marker in ("\n", "`", "~~~", "<", "://")):
+            return plain(reply)
+        return "I've put the full answer in the terminal."
+
+    def try_engine(self, action, agent=None):
+        agent = agent or self.fleet.focused
+        try:
+            action()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            agent.log("System", f"Engine connection error: {error}")
+            agent.busy = False
+            self.remove_requests(agent)
+            self.capture(force=True)
+
+    def who(self, request):
+        """Name the agent asking, so a spoken answer goes to the request you heard."""
+        agent = self.fleet.get(request.owner)
+        if not agent or agent.role == "brain" or len(self.fleet) == 1:
+            return ""
+        return f"{agent.label}, in {agent.workspace or agent.cwd.name}: "
+
+    def enqueue(self, request, agent):
+        request.owner = agent.id
+        self.add_request(request)
+
+    def enqueue_own(self, request):
+        """Queue an approval for something Jarvis does itself; no agent's turn can cancel it."""
+        request.owner = 0
+        self.add_request(request)
+
+    def notice(self, text):
+        """A macOS notification for when you are elsewhere. Never put commands or replies in one:
+        it can show on a locked screen."""
+        if self.notifier and self.config.read("config.json", {}).get("notifications", True) is not False:
+            self.notifier(text)
+
+    def add_request(self, request):
+        if self.mic_test:
+            self.toggle_mic_test()
+        if isinstance(request, Approval) and not request.confirm:
+            request.confirm = consent.phrase_for(request.title, request.details)
+        first = not self.requests
+        self.requests.append(request)
+        asker = self.fleet.get(request.owner)
+        who = asker.label if asker and asker.role != "brain" else "Jarvis"
+        self.notice(f"{who} has a question for you." if isinstance(request, Questions)
+                    else f"{who} is waiting for your approval.")
+        if first:
+            self.ask()
+
+    def remove_requests(self, agent, key=None):
+        """Drop one agent's pending requests and leave everyone else's in place."""
+        if not self.requests:
+            return
+        front = self.requests[0]
+        self.requests = deque(item for item in self.requests
+                              if item.owner != agent.id or (key is not None and item.key != key))
+        if not self.requests or self.requests[0] is not front:
+            self.ask()
+
+    def remind(self, words):
+        """Say how to answer, once per request, when something like an answer was not enough."""
+        if not self.reminded:
+            self.reminded = True
+            self.speak(words, prompt=True)
+
+    def ask(self):
+        self.approval_feedback = ""
+        self.reminded = False
+        if not self.requests:
+            if self.playing and self.playing[2]:
+                self.stop_speech()
+            self.capture(force=True)
+            self.pump_speech()
+            return
+        request = self.requests[0]
+        front = (request.owner, request.key)
+        if self.front not in (None, front):
+            self.front_changed_at = time.monotonic()
+        self.front = front
+        if isinstance(request, Questions):
+            question = request.current
+            options = " or ".join(option["label"] for option in question.get("options") or [])
+            self.speak(self.who(request) + spoken(f"{question['question']} {options}", 310)
+                      , prompt=True)
+            self.capture(force=True)
+            return
+        question = (spoken(request.question, 520) if request.can_allow
+                    else "I can't approve this one from here. Please decline it.")
+        self.speak(self.who(request) + question, prompt=True)
+        self.capture(force=True)
+
+    def answer_approval(self, text):
+        decision = approval_reply(text)
+        if decision is None:
+            self.approval_feedback = f'Heard “{text}”. Please answer yes or no.'
+        elif decision and not self.requests[0].can_allow:
+            self.approval_feedback = "Please decline this request."
+        else:
+            self.decide(decision)
+
+    def hear_approval(self, text):
+        """A spoken reply to an approval. Unlike a typed one, it has to be said to Jarvis to allow."""
+        request = self.requests[0]
+        if approval_reply(text) is False:
+            self.decide(False)
+        elif request.can_allow and consent.approves(text, request):
+            self.decide(True)
+        else:
+            self.approval_feedback = (f'Heard “{text}”. {consent.hint(request)}' if request.can_allow
+                                      else "Please decline this request.")
+            if request.can_allow and (approval_reply(text) or consent.addressed(text)):
+                self.remind(consent.reminder(request))
+
+    def decide(self, allow):
+        if not self.requests:
+            return
+        request = self.requests[0]
+        agent = self.fleet.get(request.owner) or self.fleet.primary
+        if isinstance(request, Questions):
+            if not allow:
+                self.requests.popleft()
+                self.try_engine(lambda: request.respond(None), agent)
+                self.ask()
+            return
+        if allow and not request.can_allow:
+            return
+        if allow and time.monotonic() - self.front_changed_at < 0.5:
+            # The request on screen only just replaced another one.
+            self.approval_feedback = "A new request just appeared. Check it, then approve."
+            return
+        if self.playing and self.playing[2]:
+            self.stop_speech()
+        self.requests.popleft()
+        verdict = "Approved once" if allow else "Declined"
+        agent.log("System", f"{verdict} · {request.title}")
+        if agent is not self.fleet.focused:
+            self.log("System", f"{verdict} · {agent.label} · {request.title}")
+        self.try_engine(lambda: request.respond(allow), agent)
+        self.ask()
+
+    def answer(self, text):
+        request = self.requests[0]
+        question = request.current
+        labels = [option["label"] for option in question.get("options") or []]
+        decisions = {label: approval_reply(label) for label in labels}
+        binary = len(labels) == 2 and set(decisions.values()) == {True, False}
+
+        def option(value):
+            if value.isascii() and value.isdecimal() and len(value) < 4:
+                index = int(value) - 1
+                if 0 <= index < len(labels):
+                    return labels[index]
+            exact = next((label for label in labels if words(label) == words(value)), None)
+            if exact:
+                return exact
+            if binary:
+                decision = approval_reply(value)
+                return next((label for label, choice in decisions.items() if choice is decision), value)
+            return value
+
+        if question.get("multiSelect"):
+            value = [option(part.strip()) for part in text.split(",") if part.strip()]
+        else:
+            value = option(text)
+        if not value:
+            return
+        if self.playing and self.playing[2]:
+            self.stop_speech()
+        request.answers.append(value)
+        if len(request.answers) == len(request.prompts):
+            self.requests.popleft()
+            agent = self.fleet.get(request.owner) or self.fleet.primary
+            self.try_engine(lambda: request.respond(request.answers), agent)
+        self.ask()
+
+    def submit_review(self, text):
+        if not self.review:
+            return
+        self.review = ""
+        self.capture(force=True)
+        self.input(text, voice=True)
+
+    def utterance(self, text, *, confidence=None, final=True, overlap=False):
+        if overlap:
+            return
+        if self.mic_test:
+            self.last_heard = text
+            self.heard = ""
+            return
+        text = as_jarvis(text)
+        normalized = words(text)
+        wake = WAKE.match(text)
+        if normalized in STOP:
+            self.announcements.clear()
+            self.silence_reply()
+            return
+        if normalized in CANCEL:
+            self.silence_reply()
+            if self.busy and self.engine and not self.requests:
+                self.conductor.interrupt(self.fleet.focused)
+            return
+        if self.is_fleet and normalized in commands.STOP_ALL:
+            self.silence_reply()
+            self.conductor.interrupt_all()
+            return
+        if self.requests:
+            if self.speaking or not final or time.monotonic() < self.approval_voice_at:
+                return
+            # A new request for Jarvis or a named agent is not an answer to the pending one.
+            if wake and self.is_fleet and confidence is not None and confidence >= 0.72:
+                rest = text[wake.end():].strip()
+                if approval_reply(rest) is None and commands.route(self, rest, voice=True):
+                    return
+            question = isinstance(self.requests[0], Questions)
+            answer = consent.addressed(text) if question else text
+            if answer is None:  # Background talk must not become the answer.
+                self.approval_feedback = f'Heard “{text}”. Start your answer with “Jarvis”, or type it.'
+                options = self.requests[0].current.get("options") or []
+                if approval_reply(text) is not None or words(text) in {words(item["label"]) for item in options}:
+                    self.remind("To answer, start with Jarvis.")
+            elif confidence is not None and confidence < 0.72:
+                self.approval_feedback = f'Heard “{text}” unclearly. Please say it again.'
+            elif question:
+                self.answer(answer)
+            else:
+                self.hear_approval(text)
+            return
+        if self.selected is None:
+            # This is an ended utterance, even when macOS only supplied a partial transcript.
+            # Engine selection uses a closed grammar and does not submit a task.
+            self.input(text, voice=True)
+            return
+        if self.mind.proposal and not self.speaking and final and confidence is not None and confidence >= 0.72:
+            decision, agreed = approval_reply(text), consent.agrees(text)
+            if decision is False or agreed:
+                self.mind.answer(agreed)
+                return
+            if decision:  # A stray "okay" neither accepts it nor becomes a request.
+                self.log("System", f'Heard “{text}”. To accept, say “Jarvis, go ahead”.')
+                return
+        if wake:
+            text = text[wake.end():].strip()
+            if not text:
+                self.called()
+                self.wake()
+                self.mind.on_wake()
+                return
+        elif not self.listening or self.review:
+            return
+        if not text:
+            return
+        self.last_heard = text
+        if self.review_enabled or not final or confidence is None or confidence < 0.72:
+            self.review = text
+            self.listening = False
+            self.capture(force=True)
+            return
+        self.review = ""
+        self.input(text, voice=True)
+
+    def on_audio(self, message):
+        event = message.get("event")
+        if event == "level":
+            self.level = float(message["value"])
+            self.level_at = time.monotonic()
+            self.wave.append(self.level)
+            if message.get("source") == "mic":
+                self.mic_db = message.get("db")
+                self.mic_at = self.level_at
+        elif event == "speaking":
+            if not self.playing or message.get("id") != self.playing[0]:
+                return
+            if not message["active"]:
+                if self.playing[2]:
+                    self.approval_voice_at = time.monotonic() + 0.35
+                self.playing = None
+                self.speaking = False
+                if self.listening:
+                    self.deadline = time.monotonic() + 15
+                self.pump_speech()
+        elif event == "barge":
+            if self.playing and message.get("id") == self.playing[0]:
+                self.barge_in(message.get("action"))
+        elif event == "microphone":
+            self.capturing = message["active"]
+            if not self.capturing:
+                self.heard = ""
+                self.transcribing = False
+        elif event == "speech_status" and self.mic:
+            self.speech_state = message["state"]
+            self.speech_message = message["message"]
+            self.can_recognize = self.speech_state == "ready"
+        elif event == "voice_note":
+            self.log("Audio", message["message"])
+        elif event == "error":
+            self.audio_problem = message["message"]
+            self.log("Audio", self.audio_problem)
+        elif message.get("epoch") == self.epoch and self.mic and not message.get("overlap"):
+            if event == "utterance":
+                self.heard = ""
+                self.transcribing = False
+                self.speech_feedback = ""
+                self.utterance(message["text"], confidence=message.get("confidence"),
+                               final=message.get("final", True))
+            elif event == "speech_activity":
+                self.transcribing = True
+                self.speech_feedback = ""
+                if self.listening:
+                    # A long recording takes longer to decode; do not close the window on it.
+                    self.deadline = time.monotonic() + max(15, message.get("wait", 0) + 2)
+            elif event == "no_transcript":
+                self.transcribing = False
+                self.speech_feedback = message["message"]
+                if self.listening:
+                    self.deadline = time.monotonic() + 15
+            elif event == "partial":
+                if self.mic_test or self.listening or self.requests or self.selected is None or WAKE.match(as_jarvis(message["text"])):
+                    self.heard = message["text"]
+                    self.transcribing = True
+                    self.speech_feedback = ""
+                if self.listening:
+                    self.deadline = max(self.deadline, time.monotonic() + 3)
+            elif event == "clap" and self.capture_mode == "wake" and handsfree.clap_enabled(self.saved_to and self.home):
+                self.called()
+                self.wake()
+
+    def on_engine(self, event, data, agent=None):
+        agent = agent or self.fleet.primary
+        focused = agent is self.fleet.focused
+        if event == "ready":
+            agent.ready = True
+            label = ENGINES[agent.engine_key][0]
+            agent.log("System", f"{label} ready." if not self.args.demo else f"{label} preview · simulated engine.")
+            if agent.role == "solo":
+                self.speak(f"{label} is ready.")
+            if agent.pending_prompts and not agent.busy:
+                self.send_prompt(agent, agent.pending_prompts.popleft())
+        elif event == "session":
+            agent.session_id = data
+            if agent.role == "brain":
+                self.memory_for(agent.mode).write("brain.json", {"session": data})
+            self.conductor.remember(agent)
+        elif event == "activity":
+            agent.activity.append(data.replace("mcp__jarvis__", "") if isinstance(data, str) else data)
+            self.narrate(agent)
+        elif event == "delta":
+            agent.partial += agent.spoken_reply.push(data) if agent.spoken_reply else data
+            if focused and agent.turn_voice_replies == "verbose" and not agent.silence_output:
+                for chunk in agent.speech_text.push(data):
+                    self.speak(chunk)
+        elif event in {"done", "segment"}:
+            self.finish_segment(agent)
+            if event == "done":
+                self.finish_turn(agent)
+        elif event in {"approval", "question"}:
+            self.enqueue(data, agent)
+        elif event == "resolved":
+            self.remove_requests(agent, data)
+        elif event == "error":
+            agent.reply_failed = True
+            if not agent.ready:
+                agent.failed = True
+            agent.log("Engine", data)
+            agent.activity.append("Engine reported an error")
+            reopening = agent.role == "brain" and agent.options and agent.options.resume and not agent.report
+            if agent.role == "worker":
+                self.memory.journal(f"{agent.label} hit an error: {data}")
+            if not (agent.silence_output or reopening):  # A failed reopen is retried, not read aloud.
+                if agent.role == "worker":
+                    self.announce(f"{agent.label} hit an error. {spoken(data, 200)}")
+                else:
+                    self.speak(spoken(data, 235))
+
+    def finish_segment(self, agent):
+        if agent.spoken_reply:
+            agent.partial += agent.spoken_reply.push(final=True)
+        if agent is self.fleet.focused and agent.turn_voice_replies == "verbose" and not agent.silence_output:
+            for chunk in agent.speech_text.push(final=True):
+                self.speak(chunk)
+        if agent.partial.strip():
+            agent.last_reply = agent.progress = agent.partial.strip()
+            summarized = agent.spoken_reply and agent.spoken_reply.summary
+            body = agent.partial.rstrip() if summarized else agent.partial
+            agent.log(agent.name or "Jarvis", body)
+            if agent.role == "secretary" and agent is not self.fleet.focused:
+                self.log(agent.name, body)  # Shown here; never part of the brain's own conversation.
+        agent.partial = ""
+
+    def finish_turn(self, agent):
+        agent.busy = False
+        agent.progress = ""
+        if agent is self.fleet.focused:
+            self.drop_narration()  # The answer replaces it.
+        self.remove_requests(agent)
+        if agent.role != "brain":  # Jarvis's own replies are conversation, not news.
+            if agent.reply_failed and not agent.silence_output:
+                self.notice(f"{agent.label} failed.")
+            elif agent.last_reply and not agent.reply_failed:
+                self.notice(f"{agent.label} finished.")
+        reply = ""
+        if agent.turn_voice_replies == "summary" and not agent.silence_output and not agent.reply_failed:
+            reply = self.reply_to_speak(agent)
+        if agent.last_reply and not agent.reply_failed:
+            agent.report = agent.last_reply
+            summary = agent.spoken_reply.summary if agent.spoken_reply else ""
+            self.conductor.finished(agent, summary or agent.report)
+        if reply:
+            if agent.role in {"worker", "secretary"} and len(self.fleet) > 1:
+                if agent is self.fleet.focused and agent.voice_turn:
+                    self.speak(f"{agent.label}: {reply}")
+                else:
+                    self.announce(f"{agent.label} is done. {reply}")
+            else:
+                self.speak(reply)
+        agent.spoken_reply = None
+        agent.last_reply = ""
+        if agent.role == "brain" and self.next_mode:
+            name, self.next_mode = self.next_mode, ""
+            waiting = list(agent.pending_prompts)
+            try:
+                self.switch_mode(name)
+            except (Refusal, OSError) as error:
+                self.log("System", str(error))
+            else:
+                self.fleet.primary.pending_prompts.extend(waiting)
+                return
+        if agent.pending_prompts:
+            self.send_prompt(agent, agent.pending_prompts.popleft(), voice=agent.role != "worker")
+        elif agent is self.fleet.focused and agent.voice_turn and self.mic and not self.review:
+            self.listening = self.followup = True
+            self.deadline = time.monotonic() + 15
+        self.capture()
+
+    def preview(self, allow, agent=None):
+        agent = agent or self.fleet.primary
+        self.on_engine("activity", "Demo approval resolved", agent)
+        if allow:
+            self.on_engine("delta", "Permission received. Voice, visuals, and approval controls are ready for a live engine.", agent)
+        else:
+            self.on_engine("delta", "Permission declined. The demonstration is complete.", agent)
+        self.on_engine("done", None, agent)
+
+    def on_process(self, agent, event, data):
+        if event == "message":
+            if agent.engine:
+                self.try_engine(lambda: agent.engine.receive(data), agent)
+        elif event == "exit":
+            if agent.role == "brain" and agent.options and agent.options.resume and not agent.report:
+                # The saved conversation could not be reopened. Start a new one.
+                waiting = list(agent.pending_prompts)
+                self.remove_requests(agent)
+                self.log("System", "The last conversation couldn't be reopened. Starting a new one.")
+                self.start_brain(resume=False)
+                self.fleet.primary.pending_prompts.extend(waiting)
+                return
+            agent.ready = agent.busy = False
+            agent.failed = True
+            self.remove_requests(agent)
+            hint = "Use /engine to reconnect." if agent.role == "solo" else "It can be resumed."
+            agent.log("Engine", f"Engine exited ({data}). {hint}")
+            if agent.activity:
+                agent.log("Engine", agent.activity[-1])
+            if agent.role != "brain":
+                self.notice(f"{agent.label} failed.")
+            if agent.role == "worker":
+                self.announce(f"{agent.label} stopped unexpectedly.")
+            self.capture(force=True)
+        elif event == "stderr":
+            agent.activity.append(data)
+
+    def update(self):
+        for _ in range(160):
+            if self.events.empty():
+                break
+            source, key, event, data = self.events.get_nowait()
+            if source == "engine":
+                agent = self.fleet.get(key)  # Events from a closed agent are dropped.
+                if agent:
+                    self.on_process(agent, event, data)
+            elif source == "tool":
+                self.brain.handle(data)
+            elif source == "window":
+                self.log("System", data)
+            elif source == "seen":
+                self.log("System", "Looked at your screen: " + data)
+            elif source == "watch":
+                self.mind.observe(data)
+            elif source == "thought":
+                self.mind.received(data)
+            elif source == "audio":
+                if event == "message":
+                    self.on_audio(data)
+                elif event == "exit":
+                    self.audio = None
+                    self.mic = self.voice = self.speaking = self.capturing = False
+                    self.playing = None
+                    self.audio_queue.clear()
+                    self.announcements.clear()
+                    self.log("Audio", f"Audio helper exited ({data}). Keyboard controls are active.")
+        self.pump_speech()
+        self.keep_full_screen()
+        if self.listen_at_start and self.speech_state == "ready" and not self.playing and not self.audio_queue:
+            self.listen_at_start = False
+            self.wake(silent=True)
+        now = time.monotonic()
+        if self.listening and not self.speaking and now > self.deadline:
+            self.listening = self.followup = False
+            self.capture()
+        self.pump_announcements()
+        self.mind.update()
+        if now - self.level_at > 0.1:
+            self.level *= 0.82
+            if now - self.last_sample > 0.045:
+                self.wave.append(self.level)
+                self.last_sample = now
+        for agent in self.fleet:
+            if agent.demo_at and now > agent.demo_at:
+                agent.demo_at = 0.0
+                self.on_engine("approval", Approval(
+                    "demo", "Run a command", "printf 'Jarvis preview\\n'\nSimulated request for this preview.",
+                    lambda allow, agent=agent: self.preview(allow, agent),
+                    "Can I print a short message for this preview?",
+                ), agent)
+
+    def cancel(self):
+        if self.mic_test:
+            self.toggle_mic_test()
+        elif self.review:
+            self.review = ""
+            self.capture(force=True)
+        elif self.speaking and not self.requests:
+            self.silence_reply()
+        elif self.demo_at:
+            self.demo_at = 0.0
+            self.on_engine("done", None)
+        elif self.requests:
+            self.decide(False)
+        elif self.busy and self.engine:
+            self.silence_reply()
+            self.conductor.interrupt(self.fleet.focused)
+        elif self.listening:
+            self.listening = False
+            self.capture()
+
+    def close(self):
+        self.mind.close()
+        self.brain.close()
+        for agent in self.fleet:
+            agent.close()
+        if self.audio:
+            self.audio.close()
