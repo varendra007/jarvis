@@ -14,6 +14,7 @@ from .conductor import Conductor, Refusal
 from .engines import ENGINES, Approval, Options, Questions, user_said
 from .memory import Memory, Store
 from .mind import Mind
+from .progress import Progress
 from .screensaver import ASK as MUSIC_QUESTION, ScreenSaver
 from .speech import SpokenReply, gist, plain
 from .usage import Ledger
@@ -138,6 +139,7 @@ class Session:
         self.conductor = Conductor(self)
         self.brain = Brain(self)
         self.ledger = Ledger()
+        self.progress = Progress(self)
         self.mind = Mind(self)
         # Without a home folder (tests and previews) nothing is written for later runs.
         self.saved_to = getattr(args, "home", None)
@@ -685,6 +687,8 @@ class Session:
         agent.reset_reply(self.voice_replies if focused else "summary")
         agent.silence_output = False
         self.capture()
+        if agent.role == "worker":
+            self.progress.start(agent)
         if self.args.demo:
             agent.demo_at = time.monotonic() + 0.7
             return
@@ -1261,6 +1265,10 @@ class Session:
         if agent is self.fleet.focused:
             self.drop_narration()  # The answer replaces it.
         self.remove_requests(agent)
+        if agent.reply_failed or agent.silence_output:
+            self.progress.drop(agent)
+        else:
+            self.progress.finish(agent)
         if agent.role != "brain":  # Jarvis's own replies are conversation, not news.
             if agent.reply_failed and not agent.silence_output:
                 self.notice(f"{agent.label} failed.")
@@ -1277,10 +1285,12 @@ class Session:
             self.conductor.finished(agent, summary or agent.report)
         if reply:
             if agent.role in {"worker", "secretary"} and len(self.fleet) > 1:
+                # A name is only needed when there is more than one piece of work to tell apart.
+                named = agent.role == "secretary" or len(self.fleet.workers()) > 1
                 if agent is self.fleet.focused and agent.voice_turn:
-                    self.speak(f"{agent.label}: {reply}")
+                    self.speak(f"{agent.label}: {reply}" if named else reply)
                 else:
-                    self.announce(f"{agent.label} is done. {reply}")
+                    self.announce(f"{agent.label} is done. {reply}" if named else f"That's done. {reply}")
             else:
                 self.speak(reply)
         agent.spoken_reply = None
@@ -1326,6 +1336,7 @@ class Session:
                 return
             agent.ready = agent.busy = False
             agent.failed = True
+            self.progress.drop(agent)
             self.remove_requests(agent)
             hint = "Use /engine to reconnect." if agent.role == "solo" else "It can be resumed."
             agent.log("Engine", f"Engine exited ({data}). {hint}")
@@ -1383,6 +1394,7 @@ class Session:
             self.listening = self.followup = False
             self.capture()
         self.pump_announcements()
+        self.progress.update()
         self.mind.update()
         if now - self.level_at > 0.1:
             self.level *= 0.82

@@ -27,6 +27,9 @@ INTERRUPT = re.compile(r"^(?:stop|cancel|interrupt|pause) (?P<name>[a-z]+(?: \d+
 SAVED = re.compile(r"^(?P<verb>fork|resume|merge|discard) (?P<name>(?:%s)(?: \d+)?)$" % "|".join(NAMES).lower())
 
 
+PROGRESS = {"how s it going", "how is it going", "how long", "how long will it take", "how much longer",
+            "how long is it going to take", "progress", "any progress", "are you done", "are you still working",
+            "what are you up to", "what are you doing", "what s happening", "what s going on", "where are we"}
 USAGE = {"usage", "token usage", "how many tokens", "how many tokens have we used"}
 BRIEF = {"brief me", "give me a briefing", "what did i miss", "briefing"}
 HUSH = {"be quiet", "quiet mode", "stop interrupting", "do not disturb"}
@@ -53,6 +56,14 @@ def route(session, text, *, voice=False):
         if phrase in STATUS:
             report(session, conductor.status(), voice=voice)
             return True
+        # While something waits on you, these words may be your answer to it.
+        if phrase.removeprefix("jarvis ") in PROGRESS and not session.requests:
+            answer = session.progress.report()
+            if answer:  # With nothing under way, it is an ordinary question for Jarvis.
+                report(session, answer, voice=voice)
+                session.listening = False
+                session.capture()
+                return True
         if phrase in USAGE:
             report(session, session.ledger.report(), voice=voice)
             return True

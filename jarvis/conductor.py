@@ -188,6 +188,7 @@ class Conductor:
         fresh.options = Options(session_id=str(uuid4()) if agent.engine_key == "claude" else "")
         focused = agent is self.fleet.focused
         self.session.remove_requests(agent)
+        self.session.progress.drop(agent)
         self.fleet.remove(agent)  # A new one, so that late events of the old process are ignored.
         self.start(fresh, task)
         if focused:
@@ -249,6 +250,7 @@ class Conductor:
         if agent.id == self.fleet.primary_id:
             raise Refusal("That is Jarvis itself. Use /quit to leave.")
         self.session.remove_requests(agent)
+        self.session.progress.drop(agent)
         self.fleet.remove(agent)
         self.session.log("System", f"{agent.label} stopped.")
         if not self.tidy(agent) and agent.worktree:
@@ -342,6 +344,7 @@ class Conductor:
     def release(self, label, worktree, agent, record, *, force=False):
         if agent:
             self.session.remove_requests(agent)
+            self.session.progress.drop(agent)
             self.fleet.remove(agent)
         worktree.remove(force=force)
         self.memory.update_session(record, worktree=None)
