@@ -89,6 +89,31 @@ Say **what is this error** and the brain looks at your screen: the front app, wi
 
 Calling Jarvis with a bare **Hey Jarvis** or a double clap brings it forward, which can cover what you want to ask about. So just before it does, Jarvis takes a picture of the display you were working on (with the app, window title and selected text), and uses it if you then ask about the screen while Jarvis is in front, naming the window it is describing. It is held in memory for two minutes and goes nowhere unless you ask about the screen. Set `"remember_screen": false` in `~/.jarvis/config.json` to switch it off. This works in iTerm2 and Terminal. It cannot help when Jarvis Wake is starting Jarvis from closed: ask in one breath then, or show the window again.
 
+## Your keyboard and mouse
+
+Say what you want done in an app, such as **write ship it in a new note**. Jarvis opens the app, asks **“May I take the keyboard and mouse to …?”**, and on your yes reads the window as named buttons and fields, clicks and types, checks the result and gives them back. While it has them the top of the screen says **HANDS ON**.
+
+**Take them back** by moving the mouse, saying **Jarvis, stop** or **give it back**, pressing **Esc** in Jarvis, or locking the screen. They also go back after two idle minutes. After you take them back, Jarvis does not ask again until you say something new. It needs **Accessibility** for your terminal.
+
+Every action passes one gate (`jarvis/gate.py`), and **/actions** or **what did you just do** shows the record, kept in `actions.json` with what you had asked for.
+
+- **Read-only:** social networks, messaging and mail (X, LinkedIn, Instagram, Facebook, Reddit, Slack, WhatsApp, Messages, Telegram, Discord, Teams, Gmail, Outlook, Mail and the like), and System Settings. Jarvis may open, look and scroll there; it does not click or type. In `config.json`, `"writable": ["Slack"]` takes one off the list and `"read_only": ["bank.example"]` adds one. In a browser whose address cannot be read, it touches nothing.
+- **Never:** it does not type into password fields, read password managers, or click or type in terminals or the app Jarvis runs in, so it cannot answer its own approvals.
+- **In writing:** pressing what sends, posts, pays, buys, deletes or grants (by the button's English name), shortcuts such as ⌘⌫, ⌘↩ and ⌘Q, and destructive commands typed into an editor wait for **F5** or a typed **yes**.
+- `"control": "off"` switches all of it off.
+
+What this does not cover: the gate governs the keyboard and mouse only, not what an agent does with commands, including scripting apps. It matches names and addresses, so an unnamed icon or a site not on the list is not caught. Words in a window could try to steer Jarvis; it is told never to take instructions from them, which is not a guarantee. And it does not recognise voices: anyone in the room, or a video, that says its name can ask it.
+
+## Looking things up
+
+Ask anything that needs the web. A separate session on Claude Code (or Codex, if you say so) searches and reads, weighs the sources and answers you aloud, with the full reasoning and links on screen. Follow-ups go to the same session. For decisions and comparisons, or when you say to dig in, both research it separately and one reconciles them, which costs more than twice as much.
+
+That session can only search and read the web. The Codex one is read-only but can read files on this Mac. What it finds is never put into the brain's conversation, so a web page cannot direct your agents; say **have Atlas use that** to hand the answer over, marked as information.
+
+## Reminders and routines
+
+**Remind me in twenty minutes**, **every weekday at nine brief me**, **at six check the build**, or **when Atlas finishes, run the tests**. **/schedule** lists them and **/schedule cancel 2** drops one. They are kept across restarts but only happen while Jarvis is running. A missed reminder is still given; something to do that is more than an hour late is reported instead. Scheduled work asks for the same approvals as any other.
+
 ## Calendar and email
 
 Ask **what's on my calendar** or **any mail from Sam**, or start with **Secretary**. A separate Claude session answers using your account's Google Calendar and Gmail connectors. It may only read: a fixed list of read tools runs, and everything else is denied without asking. It cannot send, reply, accept, edit or delete.
@@ -118,6 +143,8 @@ Jarvis keeps preferences, project notes, tasks, agent reports and a journal as p
 ## Voice and approvals
 
 When macOS prompts, allow microphone and speech recognition access for your terminal. Say **Hey Jarvis**, **Hello Jarvis**, or **Wake up buddy**. You can say the request immediately after the wake phrase or wait for **Listening** to appear. The default wake acknowledgment is silent. Two sharp claps about half a second apart also open the listening window. After a spoken turn you have about 15 seconds to ask a follow-up.
+
+Say **stay with me** (or type **/talk**) to keep talking without the wake words. Jarvis still speaks its updates, ignores murmurs and words it did not catch, and wants its name while other sound is playing. **That's all** ends it, as do five quiet minutes (`"conversation_minutes"`). While it is on, anything said in the room can be taken as a request.
 
 To stop a reply early, say **Jarvis, stop**, or **Hey Jarvis** followed by what you want instead; **Esc** and **F4** still work. While it talks, Jarvis listens only for phrases with its name, with macOS echo cancellation, on your Mac, and never through a sentence of its own that says the name. Approvals and questions are not answered during playback. This needs macOS 26. Start with `--no-voice-interrupt`, or set `"voice_interrupt": false` in `~/.jarvis/config.json`, to close the microphone during playback as before, which also gives Bluetooth headsets their better playback quality. While the engine is working silently, say **Jarvis cancel** to interrupt it.
 
