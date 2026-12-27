@@ -210,6 +210,16 @@ Allow it the **Microphone** and, when macOS asks, control of your terminal. The 
 
 The app is signed only for this Mac and opens Jarvis from the folder it was built in. After rebuilding, approve its permissions again; if you move the folder, rebuild.
 
+### Your iPhone
+
+The iPhone app is being built. The Mac side is in place: `/phone pair` shows a code to scan, `/phone` says whether the phone is connected, and `/phone forget` cuts it off.
+
+- **The link lives in Jarvis Wake** (run `./setup-wake` again to get it), so the phone can reach the Mac and start Jarvis when it is not running. A start from the phone does not open the Mac's microphone window.
+- **The key.** The code carries a random key, kept in `~/.jarvis/phone.json` and in the phone's Keychain. The connection is TLS with that key, which is never sent. There is no forward secrecy of its own: away from home, use Tailscale, which adds its own encryption. Pairing again replaces the key.
+- **What the phone may do.** What you say there goes the way speech does: it runs no `/` command. It can answer ordinary approvals and questions. What destroys work, and your keyboard and mouse, can only be turned down from the phone.
+- **Sound.** While your last request came from the phone, replies are spoken there and not on the Mac.
+- **Limits.** The Mac must be on and logged in. On charger Jarvis Wake keeps a paired Mac from idling to sleep; a sleeping Mac or a closed lid cannot be reached. Any program running as you can read the key, so Jarvis Wake refuses connections from the Mac itself and Jarvis listens only to Jarvis Wake.
+
 ### Glow visual
 
 In iTerm2, Jarvis draws the orb as real pixels by default: a glowing particle shell with filaments, spokes and dust, and a line wave that opens out as you speak. A Swift helper (`native/orb`) compiles on first use. Other terminals and tmux keep the classic Braille orb. It uses more CPU and sends more data to the terminal; `--visual classic` switches it off.
@@ -246,6 +256,8 @@ swiftc tests/native_speech_check.swift native/Transcription.swift -o .build/nati
 .build/native-speech-check
 swiftc -parse-as-library tests/native_wake_check.swift native/Transcription.swift native/wake/Detect.swift native/wake/Listener.swift -o .build/native-wake-check
 .build/native-wake-check
+swiftc -parse-as-library tests/native_link_check.swift native/link/Link.swift native/wake/PhoneServer.swift -o .build/native-link-check
+.build/native-link-check
 git --git-dir=.jarvis-git --work-tree=. log --oneline
 ```
 

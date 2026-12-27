@@ -18,6 +18,7 @@ from .hands import Hands
 from .memory import Memory, Store
 from .mind import Mind
 from .pair import Pairs, Step
+from .phone import Phone
 from .progress import Progress
 from .research import Research
 from .schedule import Schedule
@@ -159,6 +160,7 @@ class Session:
         self.gate = Gate(self)
         self.hands = Hands(self)
         self.mind = Mind(self)
+        self.phone = Phone(self)  # Listens only once the launcher starts it.
         # Without a home folder (tests and previews) nothing is written for later runs.
         self.saved_to = getattr(args, "home", None)
         self.home = Path(self.saved_to or Path.home() / ".jarvis")
@@ -322,6 +324,8 @@ class Session:
             self.log("System", self.audio_problem)
 
     def speak(self, text, *, prompt=False, path=None):
+        if self.phone.speaks(text):  # You are talking from the phone, so it is said there only.
+            return
         if not self.voice or not self.audio or not (text or path):
             return
         job = (text, prompt, path)
@@ -671,6 +675,7 @@ class Session:
             return
         command = text.lower()
         self.screensaver.engaged()
+        self.phone.away = False  # You are at the Mac.
         if command == "/mic-test":
             self.toggle_mic_test()
         elif self.mic_test:
@@ -776,7 +781,7 @@ class Session:
             self.brain.asked = text
             text = self.brain.message(text)
         if (agent.turn_voice_replies == "summary" and agent.role != "partner"
-                and (self.voice or agent.role == "worker")):
+                and (self.voice or self.phone.connected or agent.role == "worker")):
             agent.spoken_reply = SpokenReply()
             text = agent.spoken_reply.prompt(text)
         self.try_engine(lambda: agent.engine.prompt(text), agent)
@@ -1179,6 +1184,7 @@ class Session:
                 return
         if wake or self.listening:
             self.screensaver.engaged()
+            self.phone.away = False
         if wake:
             text = text[wake.end():].strip()
             if not text:
@@ -1435,7 +1441,8 @@ class Session:
                 return
         if agent.pending_prompts:
             self.send_prompt(agent, agent.pending_prompts.popleft(), voice=agent.role != "worker")
-        elif agent is self.fleet.focused and agent.voice_turn and self.mic and not self.review:
+        elif (agent is self.fleet.focused and agent.voice_turn and self.mic and not self.review
+              and not self.phone.away):  # A turn from the phone does not open the Mac's microphone.
             self.listening = self.followup = True
             self.deadline = time.monotonic() + 15
         self.capture()
@@ -1543,6 +1550,7 @@ class Session:
         self.pump_announcements()
         self.pairs.update()
         self.hands.update()
+        self.phone.update()
         self.research.update()
         self.schedule.update()
         self.progress.update()
@@ -1585,6 +1593,7 @@ class Session:
 
     def close(self):
         self.hands.release(by_you=False)
+        self.phone.close()
         if self.player:
             self.player.close()
         self.mind.close()

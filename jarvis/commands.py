@@ -14,7 +14,7 @@ HELP = ("/spawn <workspace> <task> [--codex] [--pair|--solo] · /focus <name> ·
         "/mode <name> · /remember <fact> · /tasks [add <task> | done <number>]\n"
         "/brief · /quiet · /thoughts · /usage · /workspace test <name> <command>\n"
         "/actions shows what Jarvis did with the keyboard and mouse · /hands off takes them back\n"
-        "/schedule [cancel <number>] · /talk\n"
+        "/schedule [cancel <number>] · /talk · /phone [pair|forget]\n"
         "Start with an agent's name to talk to it: “Atlas, run the tests” or “Secretary, what's today?”")
 STOP_ALL = {"jarvis stop all", "hey jarvis stop all", "jarvis stop everyone", "jarvis stop everything"}
 
@@ -281,6 +281,10 @@ def usage(session, arguments):
     session.log("Jarvis", session.ledger.report())
 
 
+def phone(session, arguments):
+    session.phone.command(" ".join(arguments).lower())
+
+
 def quiet(session, arguments):
     session.mind.quiet = not session.mind.quiet
     session.log("System", "Quiet: Jarvis won't speak up on its own." if session.mind.quiet
@@ -297,5 +301,5 @@ COMMANDS = {
     "/mode": mode, "/remember": remember, "/tasks": tasks,
     "/spawn": spawn, "/focus": focus, "/stop": stop, "/agents": agents, "/status": agents,
     "/fork": fork, "/resume": resume, "/merge": merge, "/discard": discard,
-    "/workspace": workspace, "/workspaces": workspace, "/projects": projects_folder,
+    "/workspace": workspace, "/workspaces": workspace, "/projects": projects_folder, "/phone": phone,
 }

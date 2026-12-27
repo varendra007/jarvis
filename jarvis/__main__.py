@@ -118,6 +118,8 @@ def main():
         session.screensaver.judge = lambda reply: consent.judge_music(reply, session.engine_environment("claude"))
     program = os.environ.get("TERM_PROGRAM", "")
     tty = os.ttyname(0)
+    if running:  # One Jarvis answers the phone: the one that holds the running lock.
+        session.phone.start(args.home)
     if args.music and not args.demo and not args.mic_test:
         try:
             session.player = music.Player()
