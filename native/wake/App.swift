@@ -1,4 +1,5 @@
 // Jarvis Wake: a menu bar app that waits for "Hey Jarvis", "Hello Jarvis" or a double clap and opens Jarvis.
+// It also holds the link to a paired iPhone, which can start Jarvis when it is not running.
 import AppKit
 import AVFoundation
 import ServiceManagement
@@ -85,6 +86,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var problem = ""
     private var state = ""
     private var timers: [Timer] = []
+    private let phone = PhoneServer(home: jarvisHome)
+    private let stats = MacStats()
+    private var awake: NSObjectProtocol? // Held so that a Mac on charger does not idle to sleep while paired.
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         log("Started")
@@ -104,6 +108,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         engine.audioIsPlaying = { AudioDevices.outputInUse() }
         watchForAbsence()
         firstRun()
+        linkPhone()
         jarvis = runningJarvis()
         timers = [
             Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
@@ -141,6 +146,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        phone.stop()
         microphone.stop()
         engine.stop()
         log("Quit")
@@ -156,6 +162,49 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             log("Added to login items")
         } catch {
             log("Could not add the login item: \(error.localizedDescription)")
+        }
+    }
+
+    private func linkPhone() {
+        phone.log = { log($0) }
+        phone.startJarvis = { [weak self] done in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { done(self?.startForPhone() ?? "Jarvis Wake is quitting.") }
+            }
+        }
+        phone.status = { [weak self] done in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self = self else { return }
+                    var value = self.stats.read()
+                    value["running"] = self.jarvis != nil
+                    value["starting"] = self.launching != nil
+                    value["problem"] = self.problem
+                    value["locked"] = self.away.contains("screen locked")
+                    done(value)
+                }
+            }
+        }
+        phone.start()
+    }
+
+    /// The phone asked for Jarvis. Returns "" or why it could not be opened; nothing pops up on the Mac.
+    private func startForPhone() -> String {
+        jarvis = runningJarvis()
+        guard jarvis == nil, launching == nil else { return "" }
+        let failure = start(listen: false)
+        refresh()
+        return failure
+    }
+
+    private func stayAwake() {
+        let wanted = phone.isPaired && MacStats.battery().plugged
+        if wanted, awake == nil {
+            awake = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled,
+                                                          reason: "A paired iPhone can reach Jarvis")
+        } else if !wanted, let held = awake {
+            ProcessInfo.processInfo.endActivity(held)
+            awake = nil
         }
     }
 
@@ -211,6 +260,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSSound.beep()
         }
         if let until = pausedUntil, until < Date() { pausedUntil = nil }
+        stayAwake()
         refresh()
     }
 
@@ -293,21 +343,21 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             jarvis = running
             raise(running)
         } else if launching == nil {
-            start()
+            let failure = start(listen: true)
+            if !failure.isEmpty { complain(failure) }
         }
         refresh()
     }
 
-    private func start() {
+    private func start(listen: Bool) -> String {
         let root = (settings.root.isEmpty ? Bundle.main.object(forInfoDictionaryKey: "JarvisRoot") as? String ?? ""
                     : settings.root).expandingTilde
         guard FileManager.default.isExecutableFile(atPath: root + "/run-jarvis") else {
-            complain("Jarvis was not found in “\(root)”. Set \"root\" in \(settingsFile.path) to the Jarvis folder.")
-            return
+            return "Jarvis was not found in “\(root)”. Set \"root\" in \(settingsFile.path) to the Jarvis folder."
         }
         let application = NSWorkspace.shared.urlForApplication(withBundleIdentifier: iTerm) == nil ? terminal : iTerm
         let command = launchCommand(root: root, workspace: settings.workspace.expandingTilde,
-                                    arguments: settings.arguments)
+                                    arguments: settings.arguments, listen: listen)
         launching = Date()
         problem = ""
         microphone.stop() // Free it before Jarvis asks for it.
@@ -318,10 +368,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } catch let failure as ScriptFailure {
             launching = nil
             quietUntil = Date().addingTimeInterval(5)
-            complain(failure.code == -1743
+            return failure.code == -1743
                 ? "Allow Jarvis Wake to control your terminal in System Settings → Privacy & Security → Automation."
-                : "Could not open Jarvis: \(failure.message)")
+                : "Could not open Jarvis: \(failure.message)"
         } catch {}
+        return ""
     }
 
     private func raise(_ running: RunningJarvis) {
@@ -375,6 +426,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(entry)
         }
         add(state, nil)
+        if phone.isPaired { add("An iPhone is paired (/phone forget in Jarvis)", nil) }
         if !problem.isEmpty { add(String(problem.prefix(90)), nil) }
         if state == "Listening" && settings.clap && settings.ignoreClapsWhilePlaying && AudioDevices.outputInUse() {
             add("Claps are ignored while audio plays", nil)
@@ -458,7 +510,7 @@ private func removeTraces() {
         _ = output("/usr/bin/tccutil", ["reset", "All", bundle])
         UserDefaults.standard.removePersistentDomain(forName: bundle)
     }
-    for name in ["wake.json", "show", "fullscreen"] {
+    for name in ["wake.json", "show", "fullscreen", "phone.json", "phone.sock"] {
         try? FileManager.default.removeItem(at: jarvisHome.appendingPathComponent(name))
     }
     try? FileManager.default.removeItem(at: logFile)

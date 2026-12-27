@@ -43,7 +43,8 @@ mkdir -p "$app/Contents/MacOS"
 cp "$root/native/wake/Info.plist" "$app/Contents/Info.plist"
 /usr/bin/plutil -replace JarvisRoot -string "$root" "$app/Contents/Info.plist"
 /usr/bin/swiftc -O -parse-as-library -module-cache-path "$root/.build/modules" \
-    "$root/native/Transcription.swift" "$root"/native/wake/*.swift -o "$app/Contents/MacOS/JarvisWake"
+    "$root/native/Transcription.swift" "$root"/native/link/*.swift "$root"/native/wake/*.swift \
+    -o "$app/Contents/MacOS/JarvisWake"
 /usr/bin/codesign --force --sign - "$app"
 
 mkdir -p "$work/image"

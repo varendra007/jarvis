@@ -206,9 +206,10 @@ struct Settings: Codable, Equatable {
 }
 
 /// The line typed into a new terminal window to start Jarvis.
-func launchCommand(root: String, workspace: String, arguments: [String]) -> String {
+/// `listen` opens the listening window on the Mac. A start from the phone leaves it closed.
+func launchCommand(root: String, workspace: String, arguments: [String], listen: Bool = true) -> String {
     func quoted(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-    let run = ([root + "/run-jarvis", "--listen"] + arguments).map(quoted).joined(separator: " ")
+    let run = ([root + "/run-jarvis"] + (listen ? ["--listen"] : []) + arguments).map(quoted).joined(separator: " ")
     return "cd \(quoted(workspace.isEmpty ? root : workspace)) && \(run)"
 }
 
