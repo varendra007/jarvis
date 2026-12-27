@@ -300,6 +300,8 @@ class Conductor:
         return True
 
     def interrupt(self, agent):
+        if agent.role == "research":  # A question being looked into twice stops too.
+            self.session.research.cancel()
         pair = self.session.pairs.of(agent)
         if pair:  # Stopping the work stops both.
             self.session.pairs.cancel(pair)

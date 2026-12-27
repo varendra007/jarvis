@@ -424,7 +424,7 @@ def look_up(session, arguments):
 
 
 def release_control(session, _):
-    session.hands.release()
+    session.hands.release(by_you=False)
     return "Given back."
 
 
@@ -455,6 +455,7 @@ class Brain:
         self.told = {}  # The state this conversation has been given.
         self.handoff = ""
         self.asked = ""
+        self.turns = 0  # Messages sent to this brain.
 
     def options(self, resume=""):
         if not self.bridge:
@@ -522,6 +523,7 @@ class Brain:
     def message(self, text):
         """``text`` as it is sent: with the state, and a note from the conversation before this new one."""
         handoff, self.handoff = self.handoff, ""
+        self.turns += 1
         return self.context(self.told) + handoff + text
 
     def open(self):

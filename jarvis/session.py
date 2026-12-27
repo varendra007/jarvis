@@ -273,7 +273,7 @@ class Session:
         primary = self.fleet.primary
         if primary.role == "brain" and primary.busy:
             raise Refusal("Wait for me to finish, then switch.")
-        self.hands.release()
+        self.hands.release(by_you=False)
         self.research.cancel()
         self.mode = name
         self.config.write("config.json", {**self.config.read("config.json", {}), "mode": name})
@@ -1414,6 +1414,8 @@ class Session:
                 self.speak(reply)
         agent.spoken_reply = None
         agent.last_reply = ""
+        if agent.role == "brain" and self.hands.waiting:  # Its turn is over, so nobody is waiting for them.
+            self.hands.release(by_you=False)
         if agent.role == "worker" and not agent.pending_prompts:
             self.schedule.agent_finished(agent, agent.reply_failed or agent.silence_output)
         if agent.role == "brain" and self.next_mode:
@@ -1459,7 +1461,7 @@ class Session:
             agent.failed = True
             self.remove_requests(agent)
             if agent.role == "brain":
-                self.hands.release()
+                self.hands.release(by_you=False)
             if agent.role == "partner":
                 agent.log("Engine", f"Engine exited ({data}).")
                 self.research.gone(agent)
@@ -1555,7 +1557,8 @@ class Session:
                 ), agent)
 
     def cancel(self):
-        self.hands.release()
+        if self.hands.granted:  # A question about them that is still open is declined like any other.
+            self.hands.release()
         if self.mic_test:
             self.toggle_mic_test()
         elif self.review:
@@ -1576,7 +1579,7 @@ class Session:
             self.capture()
 
     def close(self):
-        self.hands.release()
+        self.hands.release(by_you=False)
         if self.player:
             self.player.close()
         self.mind.close()

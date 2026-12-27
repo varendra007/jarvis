@@ -71,6 +71,8 @@ class Hands:
         self.elements = {}
         self.looked = ""  # The application the elements belong to.
         self.waiting = None  # (request key, tool call) while you are being asked.
+        self.confirming = {}  # Tool calls waiting on your written answer, by request key.
+        self.stopped_turn = None  # The turn during which you took them back.
         self.process = None
         self.numbers = itertools.count(1)
         self.lock = threading.Lock()  # One thing at a time.
@@ -114,6 +116,8 @@ class Hands:
             call.reply("You already have them.")
         elif self.waiting:
             call.reply("The user is already being asked.", error=True)
+        elif self.stopped_turn == self.session.brain.turns:
+            call.reply(TAKEN_BACK, error=True)
         else:
             reason = " ".join(str(arguments.get("reason", "")).split())[:120] or "do this for you"
             reason = reason[0].lower() + reason[1:].rstrip(".?")
@@ -140,14 +144,20 @@ class Hands:
         call.reply("You have the keyboard and mouse. Look with screen_elements before you act, and call "
                    "release_control when you are done." + said)
 
-    def release(self, why=""):
-        """Give them back, or stop asking for them. False when there was nothing to give back."""
-        asked = False
+    def release(self, why="", *, by_you=True):
+        """Give them back, and drop anything being asked about them. False when there was nothing to do.
+        When it is you taking them back, they are not asked for again until you next say something."""
+        asked = bool(self.waiting or self.confirming)
+        if by_you and (asked or self.granted):
+            self.stopped_turn = self.session.brain.turns
         if self.waiting:
             (key, call), self.waiting = self.waiting, None
             self.session.withdraw(key)
             call.reply("The user did not give you the keyboard and mouse.", error=True)
-            asked = True
+        confirming, self.confirming = self.confirming, {}
+        for key, call in confirming.items():
+            self.session.withdraw(key)
+            call.reply(TAKEN_BACK, error=True)
         if not self.granted:
             return asked
         self.granted = False
@@ -161,7 +171,7 @@ class Hands:
     def update(self):
         if self.granted and not self.lock.locked() and not self.session.requests:
             if self.session.screen_locked or time.monotonic() - self.used > IDLE:
-                self.release()
+                self.release(by_you=False)
 
     # Looking ------------------------------------------------------------------
 
@@ -304,6 +314,8 @@ class Hands:
         generation = self.generation
 
         def respond(allow):
+            if not self.confirming.pop(key, None):
+                return
             if not allow:
                 self.session.gate.record(action, "you said no")
                 call.reply("The user said no.", error=True)
@@ -327,6 +339,7 @@ class Hands:
 
             self.session.in_background(work)
 
+        self.confirming[key] = call
         self.session.enqueue_own(Approval(
             key, f"Let Jarvis {saying} in {where}", f"{reason}\nIn: {action.app} {action.window} {action.url}".strip(),
             respond, f"{reason} Should I go ahead?", destructive=True))

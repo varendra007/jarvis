@@ -142,6 +142,25 @@ class Controlling(unittest.TestCase):
         self.assertFalse(self.session.hands.granted)
         self.assertIn("take_control", self.said(self.use("type_text", text="hello")))
 
+    def test_they_are_not_asked_for_again_until_you_speak(self):
+        self.grant()
+        self.session.utterance("Jarvis, stop", confidence=0.95)
+        call = self.use("take_control", reason="carry on")
+        self.assertIn("do not ask again", self.said(call))
+        self.assertFalse(self.session.requests)
+        self.session.brain.message("carry on please")
+        self.assertIsNone(self.said(self.use("take_control", reason="carry on")))
+
+    def test_stopping_drops_a_question_about_deleting(self):
+        self.grant()
+        self.use("screen_elements")
+        call = self.use("click", element="0.2")
+        self.assertTrue(self.session.requests)
+        self.session.utterance("Jarvis, stop", confidence=0.95)
+        self.assertFalse(self.session.requests)
+        self.assertTrue(call.is_error)
+        self.assertEqual(self.desk.acted(), [])
+
     def test_saying_give_it_back_takes_them_back(self):
         self.grant()
         self.session.input("give it back")
