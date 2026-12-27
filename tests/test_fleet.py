@@ -21,8 +21,8 @@ class Fleet(unittest.TestCase):
 
     def test_colliding_approval_ids_answer_the_agent_that_asked(self):
         state = self.session
-        codex_command(self.atlas, "ls")
-        codex_command(self.nova, "pwd")
+        codex_command(self.atlas, "make")
+        codex_command(self.nova, "make check")
         state.decide(True)
         self.assertEqual(self.decisions(self.atlas), ["accept"])
         self.assertEqual(self.decisions(self.nova), [])
@@ -31,11 +31,11 @@ class Fleet(unittest.TestCase):
 
     def test_one_agent_finishing_keeps_the_other_agents_requests(self):
         state = self.session
-        codex_command(self.atlas, "ls")
-        codex_command(self.nova, "pwd")
+        codex_command(self.atlas, "make")
+        codex_command(self.nova, "make check")
         state.on_engine("done", None, self.atlas)
         self.assertEqual([request.owner for request in state.requests], [self.nova.id])
-        codex_command(self.atlas, "ls")
+        codex_command(self.atlas, "make")
         state.on_engine("resolved", 1, self.atlas)
         self.assertEqual([request.owner for request in state.requests], [self.nova.id])
         state.events.put(("engine", self.nova.id, "exit", 1))
@@ -53,7 +53,7 @@ class Fleet(unittest.TestCase):
 
     def test_approve_right_after_the_request_changes_is_ignored(self):
         state = self.session
-        codex_command(self.atlas, "ls")
+        codex_command(self.atlas, "make")
         codex_command(self.nova, "rm -r build")
         state.on_engine("done", None, self.atlas)  # Nova's request takes its place.
         state.decide(True, written=True)  # F5: deleting files is approved in writing.
@@ -65,7 +65,7 @@ class Fleet(unittest.TestCase):
 
     def test_spoken_approval_names_the_agent_and_folder(self):
         state = self.session
-        codex_command(self.atlas, "ls")
+        codex_command(self.atlas, "make")
         self.assertTrue(state.spoken()[-1].startswith(f"Atlas, in {self.project.name}: "))
 
     def test_names_route_requests_and_status_stays_local(self):
@@ -86,7 +86,7 @@ class Fleet(unittest.TestCase):
 
     def test_a_voice_request_can_be_spoken_while_an_approval_waits(self):
         state = self.session
-        codex_command(self.atlas, "ls")
+        codex_command(self.atlas, "make")
         state.finish_speaking()
         state.utterance("Hey Jarvis, Nova, write the docs", confidence=0.95)
         self.assertIn(("You", "write the docs"), self.nova.notes)
@@ -96,7 +96,7 @@ class Fleet(unittest.TestCase):
 
     def test_a_typed_answer_with_jarvis_in_front_still_answers(self):
         state = self.session
-        codex_command(self.atlas, "ls")
+        codex_command(self.atlas, "make")
         state.input("Jarvis, go ahead")
         self.assertEqual(self.decisions(self.atlas), ["accept"])
 

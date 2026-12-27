@@ -18,7 +18,8 @@ from pathlib import Path
 if __package__ in (None, ""):  # Run as a script by Claude Code. Import from Jarvis, never from the project.
     sys.path[0] = str(Path(__file__).resolve().parent.parent)
 
-from jarvis import consent  # noqa: E402
+from jarvis import consent, reading  # noqa: E402
+from jarvis.shellwords import Body, Word, tokens  # noqa: E402
 
 REASON = "Jarvis: this can destroy work."
 MATCHER = "Bash|PowerShell|Write|mcp__.*"
@@ -45,134 +46,9 @@ CODE_WRITES = re.compile(rf"(?:\bopen\(\s*(?P<open>{ARGUMENT}),\s*(?:mode\s*=\s*
                          r"(?P<other>\.write_(?:text|bytes)\())")
 CLOUD_CODE = re.compile(r"\b(?:delete|terminate|destroy|purge|deregister|remove)_\w+\s*\(")
 TOOL_REMOVES = {"delete", "remove", "trash", "destroy", "drop", "purge", "terminate", "discard", "wipe", "send"}
-TOOL_READS = {"get", "list", "search", "read", "describe", "find"}
+TOOL_READS = {"get", "list", "search", "read", "describe", "find", "fetch", "view", "show"}
 REDIRECTS = {">", ">|", "&>"}
 SEPARATORS = {";", "&", "&&", "||", "|", "|&", "(", ")", "\n", ";;"}
-
-
-class Word(str):
-    """One shell word, and the commands substituted into it."""
-    inner = ()
-
-
-HEREDOC = re.compile(r"<<-?[ \t]*\\?([\"']?)([\w.-]+)\1")
-
-
-def closing(text, start):
-    """The index of the bracket closing the one just before ``start``."""
-    depth, quote, index = 1, "", start
-    while index < len(text):
-        char = text[index]
-        if char == "\\" and quote != "'":
-            index += 1
-        elif quote:
-            quote = "" if char == quote else quote
-        elif char in "\"'":
-            quote = char
-        elif char == "<" and HEREDOC.match(text, index):
-            match = HEREDOC.match(text, index)
-            end = re.compile(rf"^[ \t]*{re.escape(match[2])}[ \t]*$", re.M).search(text, match.end())
-            if not end:
-                raise ValueError("unclosed here-document")
-            index = end.end() - 1
-        elif char in "()":
-            depth += 1 if char == "(" else -1
-            if not depth:
-                return index
-        index += 1
-    raise ValueError("unclosed substitution")
-
-
-def tokens(text):
-    """Words and operators, the way a shell would cut them. Operators are plain strings."""
-    result, word, inner, started, quote, index = [], [], [], False, "", 0
-    heredocs = []
-
-    def finish():
-        nonlocal started
-        if started:
-            item = Word("".join(word))
-            item.inner = tuple(inner)
-            result.append(item)
-        word.clear()
-        inner.clear()
-        started = False
-
-    while index < len(text):
-        char = text[index]
-        if quote == "'":
-            if char == "'":
-                quote = ""
-            else:
-                word.append(char)
-        elif char == "\\":
-            if index + 1 < len(text) and text[index + 1] != "\n":
-                word.append(text[index + 1])
-                started = True
-            index += 1
-        elif char == "$" and text.startswith("$(", index):
-            end = closing(text, index + 2)
-            inner.append(text[index + 2:end])
-            word.append("$()")
-            started, index = True, end
-        elif char == "`":
-            end = text.index("`", index + 1)
-            inner.append(text[index + 1:end])
-            word.append("$()")
-            started, index = True, end
-        elif quote == '"':
-            if char == '"':
-                quote = ""
-            else:
-                word.append(char)
-        elif char in "\"'":
-            quote, started = char, True
-        elif char in " \t\r":
-            finish()
-        elif char == "#" and not started:
-            end = text.find("\n", index)
-            index = (len(text) if end < 0 else end) - 1
-        elif char == "<" and text.startswith("<<", index) and not text.startswith("<<<", index):
-            finish()
-            match = HEREDOC.match(text, index)
-            if not match:
-                raise ValueError("unreadable here-document")
-            heredocs.append(match[2])
-            result.append("<<")
-            index = match.end() - 1
-        elif char in ";&|<>()\n":
-            if char in "<>" and started and "".join(word).isdigit():
-                word.clear()  # The 2 of 2> names a stream.
-                started = False
-            finish()
-            operator = next(op for op in (">>", "&>>", "&>", ">&", "<&", ">|", "&&", "||", "|&", ";;", "<<<", char)
-                            if text.startswith(op, index))
-            result.append(operator)
-            index += len(operator) - 1
-            if operator == "\n":
-                for delimiter in heredocs:  # Their bodies follow this line.
-                    body = []
-                    while index + 1 < len(text):
-                        end = text.find("\n", index + 1)
-                        end = len(text) if end < 0 else end
-                        line, index = text[index + 1:end], end
-                        if line.strip() == delimiter:
-                            break
-                        body.append(line)
-                    result.append(Body("\n".join(body)))
-                heredocs.clear()
-        else:
-            word.append(char)
-            started = True
-        index += 1
-    if quote:
-        raise ValueError("unclosed quote")
-    finish()
-    return result
-
-
-class Body(str):
-    """The text of a here-document: data, unless what reads it runs it."""
 
 
 class Shell:
@@ -291,6 +167,8 @@ class Shell:
         words = list(words)
         while words:
             first = words[0]
+            if first == "command" and words[1:2] in (["-v"], ["-V"]):
+                return False  # It only says where something is.
             if re.match(r"[A-Za-z_]\w*\+?=", first):
                 self.assign(words.pop(0))
             elif first in {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time", "nohup",
@@ -393,6 +271,8 @@ class Shell:
         if name in CLOUD:
             if "--delete" in flags or (name == "terraform" and "apply" in plain):
                 return True
+            if reading.cloud_verb_reads(name, args):
+                return False
             return any(REMOVES.match(arg) for arg in plain)
         if name in DATABASES:
             return any(SQL.search(item) for item in [*args, *bodies])
@@ -530,6 +410,8 @@ def destroys(tool, arguments, cwd=None, scratch=None):
     arguments = arguments if isinstance(arguments, dict) else {}
     if tool in {"Bash", "PowerShell"}:
         command = str(arguments.get("command", ""))
+        if tool == "Bash" and reading.read_only(command, cwd):
+            return False
         try:
             return Shell(cwd, scratch).destroys(command)
         except Exception:  # Something it cannot follow: fall back to the wider net used for voice.

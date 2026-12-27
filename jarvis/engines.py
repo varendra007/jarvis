@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
-from . import guard
+from . import guard, reading
 from .transport import JsonProcess
 
 
@@ -44,6 +44,17 @@ class Questions:
     @property
     def current(self):
         return self.prompts[len(self.answers)]
+
+
+def only_reads(tool, payload, cwd):
+    """Whether a Claude tool call is clearly only reading."""
+    if tool in {"Read", "Grep", "Glob", "LS", "NotebookRead", "WebSearch", "ListMcpResourcesTool", "ReadMcpResourceTool"}:
+        return True
+    if tool == "WebFetch":
+        return reading.web_address(str(payload.get("url", "")))
+    if tool == "Bash":
+        return reading.read_only(str(payload.get("command", "")), cwd)
+    return tool.startswith("mcp__") and reading.mcp(tool)
 
 
 def describe(value):
@@ -228,6 +239,12 @@ class Codex(Engine):
         if method == "item/commandExecution/requestApproval":
             network = params.get("networkApprovalContext")
             command = params.get("command") or item.get("command")
+            # Saying yes runs it outside the sandbox, so only what is plainly a reader passes unasked.
+            if (can_allow and command and not params.get("additionalPermissions")
+                    and reading.read_only(command, params.get("cwd") or item.get("cwd") or self.cwd, outside=True)):
+                self.emit("activity", f"Reading without asking: {command}")
+                self.send({"id": key, "result": {"decision": "accept"}})
+                return
             title = "Network access" if network else "Run a command"
             target = (
                 f"{network.get('protocol', 'network')} access to {network.get('host', '')}"
@@ -475,6 +492,11 @@ class Claude(Engine):
                 respond(False)
             return
         destructive = request.get("decision_reason") == guard.REASON or guard.destroys(tool, payload, self.cwd)
+        # Reading needs no answer, unless a rule of yours is what asks for one.
+        if not destructive and request.get("decision_reason_type") != "rule" and only_reads(tool, payload, self.cwd):
+            self.emit("activity", f"Reading without asking: {tool}")
+            respond(True)
+            return
         approval = Approval(key, f"Use {tool}", describe(details or payload), respond,
                             approval_question(description or request.get("reason"), fallback), destructive=destructive)
         self.emit("approval", approval)

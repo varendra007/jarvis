@@ -20,7 +20,7 @@ class EnginePermissions(unittest.TestCase):
         engine = self.engine(Codex)
         engine.receive({
             "id": 9, "method": "item/commandExecution/requestApproval",
-            "params": {"command": "pwd", "availableDecisions": ["accept", "acceptForSession", "decline"]},
+            "params": {"command": "make", "availableDecisions": ["accept", "acceptForSession", "decline"]},
         })
         event, request = self.events.pop()
         self.assertEqual(event, "approval")
@@ -30,7 +30,7 @@ class EnginePermissions(unittest.TestCase):
 
         engine.receive({
             "id": 10, "method": "item/commandExecution/requestApproval",
-            "params": {"command": "pwd", "availableDecisions": ["acceptForSession", "cancel"]},
+            "params": {"command": "make", "availableDecisions": ["acceptForSession", "cancel"]},
         })
         _, request = self.events.pop()
         self.assertFalse(request.can_allow)
@@ -52,7 +52,7 @@ class EnginePermissions(unittest.TestCase):
 
     def test_claude_passes_original_tool_input_only_after_allow(self):
         engine = self.engine(Claude)
-        payload = {"command": "pwd"}
+        payload = {"command": "make"}
         engine.receive({"type": "control_request", "request_id": "req", "request": {
             "subtype": "can_use_tool", "tool_name": "Bash", "input": payload,
         }})
