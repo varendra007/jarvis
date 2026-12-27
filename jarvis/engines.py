@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
+from . import guard
 from .transport import JsonProcess
 
 
@@ -329,7 +330,8 @@ class Claude(Engine):
             "--permission-mode", options.permission_mode, "--permission-prompts", options.prompts,
         ]
         if options.prompts == "host":
-            argv += ["--permission-prompt-tool", "stdio"]
+            # Auto mode and allow rules would let destructive calls through without asking.
+            argv += ["--permission-prompt-tool", "stdio", "--settings", guard.settings()]
         if options.resume:
             # Render the system prompt again so refreshed project notes reach a resumed session.
             argv += ["--resume", options.resume, "--system-prompt-snapshot", "off"]
@@ -472,8 +474,9 @@ class Claude(Engine):
             else:
                 respond(False)
             return
+        destructive = request.get("decision_reason") == guard.REASON or guard.destroys(tool, payload, self.cwd)
         approval = Approval(key, f"Use {tool}", describe(details or payload), respond,
-                            approval_question(description or request.get("reason"), fallback))
+                            approval_question(description or request.get("reason"), fallback), destructive=destructive)
         self.emit("approval", approval)
 
 
