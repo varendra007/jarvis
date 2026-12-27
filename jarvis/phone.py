@@ -652,7 +652,7 @@ class Phone:
 
             def work():
                 address, name = tailscale_address(), local_name()
-                hosts = [host for host in (address, f"{name}.local" if name else "") if host]
+                hosts = [host for host in (f"{name}.local" if name else "", address) if host]  # Nearest first.
                 if not hosts:
                     self.later(lambda: session.log("System", "I couldn't find an address for this Mac."))
                     return

@@ -70,6 +70,7 @@ final class Live {
         speaker.stop()
         channel?.close()
         channel = nil
+        attempt = 0 // Next time, the local address is tried first again.
         clear()
         model.link = pairing == nil ? .unpaired : .offline
     }
@@ -90,8 +91,9 @@ final class Live {
         retry?.invalidate()
         guard open, channel == nil, let pairing = pairing, let secret = pairing.secret,
               let port = NWEndpoint.Port(rawValue: pairing.port) else { return }
-        // Away from home the first address works, and on a bad day the next one.
-        let host = pairing.hosts[attempt % pairing.hosts.count]
+        // The Mac's name on this network first, which needs nothing else; then the address for when you are away.
+        let hosts = pairing.hosts.sorted { $0.hasSuffix(".local") && !$1.hasSuffix(".local") }
+        let host = hosts[attempt % hosts.count]
         let channel = Channel(NWConnection(host: NWEndpoint.Host(host), port: port,
                                            using: Link.parameters(key: secret)))
         self.channel = channel
@@ -116,7 +118,9 @@ final class Live {
                 self.recorder.cancel()
                 self.clear()
                 self.model.link = .offline
-                self.retry = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self] _ in
+                // The next address at once; a pause only after every one of them has failed.
+                let wait = self.attempt % hosts.count == 0 ? 2 : 0.2
+                self.retry = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in
                     MainActor.assumeIsolated { self?.connect() }
                 }
             }
@@ -192,6 +196,8 @@ final class Live {
     private func tick() {
         // The Mac says something every two seconds; silence means the line is dead.
         if model.link == .online, Date().timeIntervalSince(heardAt) > 9 { channel?.close() }
+        // Looking up a name that is not on this network can hang; do not wait long for it.
+        if model.link == .connecting, Date().timeIntervalSince(heardAt) > 5 { channel?.close() }
         if !model.notice.isEmpty, Date().timeIntervalSince(noticeAt) > 6 { model.notice = "" }
         if recorder.recording, !recorder.running { send(recording: recorder.stop()) }
         let level = recorder.recording ? recorder.level : speaker.level

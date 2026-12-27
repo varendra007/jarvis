@@ -66,8 +66,8 @@ for device in json.load(open(sys.argv[1]))["result"]["devices"]:
             printf '%s\n' 'Turn on Developer Mode on the iPhone first: Settings > Privacy & Security > Developer Mode.' >&2
             exit 1
         fi
-        build -destination "generic/platform=iOS" -allowProvisioningUpdates DEVELOPMENT_TEAM="$team"
-        xcrun devicectl device install app --device "$identifier" "$work/Build/Products/Debug-iphoneos/Jarvis.app"
+        build -configuration Release -destination "generic/platform=iOS" -allowProvisioningUpdates DEVELOPMENT_TEAM="$team"
+        xcrun devicectl device install app --device "$identifier" "$work/Build/Products/Release-iphoneos/Jarvis.app"
         printf '%s\n' 'Installed. Open Jarvis on the phone, then type /phone pair in Jarvis on this Mac.' ;;
     *)
         printf 'Usage: %s [simulator]\n' "$0" >&2
