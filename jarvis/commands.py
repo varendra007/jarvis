@@ -12,7 +12,7 @@ HELP = ("/spawn <workspace> <task> [--codex] · /focus <name> · /stop <name|all
         "/fork <name> [task] · /resume [name] · /merge <name> · /discard <name>\n"
         "/workspaces · /workspace add <name> [path] · /workspace remove <name> · /projects [folder]\n"
         "/mode <name> · /remember <fact> · /tasks [add <task> | done <number>]\n"
-        "/brief · /quiet · /thoughts · /workspace test <name> <command>\n"
+        "/brief · /quiet · /thoughts · /usage · /workspace test <name> <command>\n"
         "Start with an agent's name to talk to it: “Atlas, run the tests” or “Secretary, what's today?”")
 STOP_ALL = {"jarvis stop all", "hey jarvis stop all", "jarvis stop everyone", "jarvis stop everything"}
 
@@ -27,6 +27,7 @@ INTERRUPT = re.compile(r"^(?:stop|cancel|interrupt|pause) (?P<name>[a-z]+(?: \d+
 SAVED = re.compile(r"^(?P<verb>fork|resume|merge|discard) (?P<name>(?:%s)(?: \d+)?)$" % "|".join(NAMES).lower())
 
 
+USAGE = {"usage", "token usage", "how many tokens", "how many tokens have we used"}
 BRIEF = {"brief me", "give me a briefing", "what did i miss", "briefing"}
 HUSH = {"be quiet", "quiet mode", "stop interrupting", "do not disturb"}
 SPEAK_UP = {"you can speak", "you can talk", "speak up", "end quiet mode"}
@@ -51,6 +52,9 @@ def route(session, text, *, voice=False):
     try:
         if phrase in STATUS:
             report(session, conductor.status(), voice=voice)
+            return True
+        if phrase in USAGE:
+            report(session, session.ledger.report(), voice=voice)
             return True
         if phrase in BRIEF:
             report(session, session.mind.briefing(), voice=voice)
@@ -232,6 +236,10 @@ def brief(session, arguments):
     report(session, session.mind.briefing(), voice=True)
 
 
+def usage(session, arguments):
+    session.log("Jarvis", session.ledger.report())
+
+
 def quiet(session, arguments):
     session.mind.quiet = not session.mind.quiet
     session.log("System", "Quiet: Jarvis won't speak up on its own." if session.mind.quiet
@@ -244,7 +252,7 @@ def thoughts(session, arguments):
 
 
 COMMANDS = {
-    "/brief": brief, "/quiet": quiet, "/thoughts": thoughts,
+    "/usage": usage, "/brief": brief, "/quiet": quiet, "/thoughts": thoughts,
     "/mode": mode, "/remember": remember, "/tasks": tasks,
     "/spawn": spawn, "/focus": focus, "/stop": stop, "/agents": agents, "/status": agents,
     "/fork": fork, "/resume": resume, "/merge": merge, "/discard": discard,

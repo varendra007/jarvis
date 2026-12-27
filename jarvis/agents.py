@@ -36,6 +36,7 @@ class Agent:
         self.ready = False
         self.busy = False
         self.failed = False
+        self.context = 0  # Tokens in the conversation at the last model call.
         self.notes = deque(maxlen=500)
         self.activity = deque(maxlen=10)
         self.partial = ""

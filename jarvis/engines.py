@@ -120,6 +120,7 @@ class Codex(Engine):
         self.turn = None
         self.items = {}
         self.streamed = {}
+        self.counted = None  # The thread's token total already passed on.
 
     def start(self, incoming):
         self.transport = JsonProcess(["codex", "app-server", "--stdio"], self.cwd, incoming,
@@ -192,7 +193,11 @@ class Codex(Engine):
                 callback(message.get("result") or {})
             return
 
-        if method == "item/agentMessage/delta":
+        if method == "thread/tokenUsage/updated":
+            self.tokens(params.get("tokenUsage") or {})
+        elif method == "thread/compacted":
+            self.emit("compacted", None)
+        elif method == "item/agentMessage/delta":
             key = params.get("itemId")
             delta = params.get("delta", "")
             self.streamed.setdefault(key, []).append(delta)
@@ -228,6 +233,19 @@ class Codex(Engine):
             self.emit("resolved", params.get("requestId"))
         elif method == "error" and params.get("willRetry"):
             self.emit("activity", (params.get("error") or {}).get("message", "Retrying Codex"))
+
+    def tokens(self, usage):
+        """Codex counts for the whole thread; pass on only what is new since the last count."""
+        def split(part):
+            cached = part.get("cachedInputTokens", 0)
+            return {"fresh": part.get("inputTokens", 0) - cached, "cached": cached,
+                    "output": part.get("outputTokens", 0)}
+
+        total, last = split(usage.get("total") or {}), split(usage.get("last") or {})
+        before = self.counted or {name: total[name] - last[name] for name in total}  # A resumed thread has a past.
+        self.counted = total
+        self.emit("context", (usage.get("last") or {}).get("inputTokens", 0))
+        self.emit("usage", {name: max(0, total[name] - before[name]) for name in total})
 
     def approval(self, key, method, params):
         item = self.items.get(params.get("itemId"), {})
@@ -405,6 +423,8 @@ class Claude(Engine):
                     self.emit("done", None)
         elif kind == "system":
             session = message.get("session_id")
+            if message.get("subtype") == "compact_boundary":
+                self.emit("compacted", None)
             if message.get("subtype") == "init" and session and session != self.session:
                 self.session = session
                 self.emit("session", session)
@@ -432,9 +452,20 @@ class Claude(Engine):
                     if final.startswith(sent):
                         self.text(final[len(sent):])
             if not message.get("parent_tool_use_id"):
+                used = message.get("message", {}).get("usage")
+                if used:
+                    self.emit("context", sum(used.get(name) or 0 for name in
+                                             ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")))
                 self.emit("segment", None)
                 self.streamed.clear()
         elif kind == "result":
+            used = message.get("usage")
+            if used:
+                self.emit("usage", {
+                    "fresh": (used.get("input_tokens") or 0) + (used.get("cache_creation_input_tokens") or 0),
+                    "cached": used.get("cache_read_input_tokens") or 0,
+                    "output": used.get("output_tokens") or 0,
+                })
             result = message.get("result")
             if message.get("is_error"):
                 error = describe(result or message.get("errors") or "Claude Code reported an error.")

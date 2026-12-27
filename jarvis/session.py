@@ -16,6 +16,7 @@ from .memory import Memory, Store
 from .mind import Mind
 from .screensaver import ASK as MUSIC_QUESTION, ScreenSaver
 from .speech import SpokenReply, gist, plain
+from .usage import Ledger
 from .workspaces import Workspaces
 
 
@@ -134,6 +135,7 @@ class Session:
         self.fleet.set_primary(Agent(None, args.cwd, role="solo", voice_replies=self.voice_replies))
         self.conductor = Conductor(self)
         self.brain = Brain(self)
+        self.ledger = Ledger()
         self.mind = Mind(self)
         # Without a home folder (tests and previews) nothing is written for later runs.
         self.saved_to = getattr(args, "home", None)
@@ -1178,6 +1180,12 @@ class Session:
             if agent.role == "brain":
                 self.memory_for(agent.mode).write("brain.json", {"session": data})
             self.conductor.remember(agent)
+        elif event == "context":
+            self.ledger.context(agent, data)
+        elif event == "usage":
+            self.ledger.add(agent, data)
+        elif event == "compacted":
+            self.ledger.compacted(agent)
         elif event == "activity":
             agent.activity.append(data.replace("mcp__jarvis__", "") if isinstance(data, str) else data)
             self.narrate(agent)
