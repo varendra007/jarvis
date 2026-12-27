@@ -60,6 +60,25 @@ Only one agent writes to a checkout. A second agent in the same git repository g
 - **Discard Nova** asks before permanently deleting the copy.
 - **Resume Atlas** (`/resume Atlas`) reopens a saved conversation, also after restarting Jarvis. Stopping an agent keeps any copy that contains work.
 
+### While it works
+
+You deal with Jarvis, not with the steps behind it. It says what it is doing as each stage begins, and says it is still on it after a quiet minute, less often the longer that lasts. Once three pieces of work of a kind have finished, it also says how long that kind has usually taken. Ask **how's it going** or **how long** at any time; the answer comes from Jarvis itself and uses no tokens. **Be quiet** keeps the updates on screen only, and so does music while it plays.
+
+### Two models on one job
+
+On substantial work, such as a design decision, a risky change or a hard bug, a second model joins: Codex when Claude leads, Claude when Codex does. Each forms its own view, the second challenges the plan (at most twice), the lead builds, and the second reviews the change once. You hear and see only one job. What you say meanwhile is passed to the lead at its next step, and stopping the work stops both.
+
+- Claude leads unless you say **let Codex lead**. Say **pair on this** or **work alone** to decide yourself, or use `/spawn … --pair` or `--solo`.
+- In `~/.jarvis/config.json`, `"collaboration"` is `"auto"` (Jarvis decides, the default), `"always"` or `"off"`.
+- It costs much more. In one small trial the pair caught two edge cases a single agent missed, and took about ten times as long and several times the tokens.
+- The second model only reads. Claude gets `Read`, `Grep` and `Glob`. Codex runs in a read-only sandbox with its connected tools and plugins off; it can read files outside the project, and commands you have told Codex to always allow (`~/.codex/rules`) still run.
+- It gets your task, the lead's plan and the git diff of the work, and Codex sends what it reads to OpenAI. If it is missing, fails or takes over ten minutes on a step, the work carries on without it.
+- Its exchange is in the agents' conversations: `/focus Atlas`, or `/focus Atlas partner` while the work runs.
+
+### Tokens
+
+A long conversation is read again at every step, so Jarvis keeps them short. Agents compact at about 150,000 tokens and the brain at 100,000 (`"compact_at": {"worker": 150000, "brain": 100000}`; `0` leaves the CLI's own limit; Claude takes nothing under 100,000). The brain starts a new conversation after a day idle (`"brain_fresh_hours": 24`) or when the saved one is over its limit, carrying its notes and the last three exchanges, and each request tells it only what changed. Unrelated work sent to a running agent starts that agent's conversation afresh. `/usage` shows each agent's context and tokens for this run; the short one-shot calls are not counted.
+
 ## Your Mac and your screen
 
 When you are not looking at Jarvis, a macOS notification tells you that an approval or a question is waiting, or that an agent finished or failed. It names the agent only, never the command or the reply, because notifications can show on a locked screen; you still approve in Jarvis. macOS lists these under **Script Editor** in **System Settings → Notifications**. Set `"notifications": false` in `~/.jarvis/config.json` to switch them off.
