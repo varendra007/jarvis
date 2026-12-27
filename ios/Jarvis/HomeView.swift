@@ -15,6 +15,9 @@ struct HomeView: View {
                     spoken
                     UnsureCard(model: model, actions: actions)
                     ForEach(model.requests) { RequestCard(request: $0, actions: actions) }
+                    if !model.requests.isEmpty, !model.later.isEmpty {
+                        Caption(text: "then \(model.later.joined(separator: ", "))", color: .amber)
+                    }
                     agents
                 } else {
                     offline

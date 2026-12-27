@@ -176,6 +176,7 @@ class Session:
         self.deadline = 0.0
         self.requests = deque()
         self.front = None
+        self.several = False  # More than one request has waited at once, so each answer is acknowledged.
         self.front_changed_at = float("-inf")  # The monotonic clock can start near zero.
         self.audio_queue = deque()
         self.announcements = deque(maxlen=12)
@@ -324,7 +325,7 @@ class Session:
             self.log("System", self.audio_problem)
 
     def speak(self, text, *, prompt=False, path=None):
-        if self.phone.speaks(text):  # You are talking from the phone, so it is said there only.
+        if self.phone.speaks(text, prompt):  # You are talking from the phone, so it is said there only.
             return
         if not self.voice or not self.audio or not (text or path):
             return
@@ -841,11 +842,10 @@ class Session:
         self.screensaver.interrupted()
         first = not self.requests
         self.requests.append(request)
-        who = asker.label if asker and asker.role != "brain" else "Jarvis"
-        self.notice(f"{who} has a question for you." if isinstance(request, Questions)
-                    else f"{who} is waiting for your approval.")
         if first:
             self.ask()
+        else:  # One at a time: it is mentioned when its turn comes.
+            self.several = True
 
     def withdraw(self, key):
         """Take back something Jarvis itself asked."""
@@ -870,17 +870,56 @@ class Session:
             self.reminded = True
             self.speak(words, prompt=True)
 
-    def ask(self):
+    def asker_name(self, request):
+        agent = self.fleet.get(request.owner)
+        return agent.label if agent and agent.role != "brain" else "Jarvis"
+
+    def acknowledgement(self, request, said):
+        """What to say about an answer before moving on, while there are several to get through."""
+        if not self.several:
+            return ""
+        name = self.asker_name(request)
+        if said is None:  # A question.
+            return "Got it." if name == "Jarvis" else f"Got it, I told {name}."
+        if name == "Jarvis":
+            return "Okay, going ahead." if said else "Okay, I won't."
+        return f"Okay, {name} is going ahead." if said else f"Okay, I told {name} no."
+
+    def introduction(self, request, previous):
+        """Who is asking, worded as the next in line when another was just answered."""
+        who = self.who(request)
+        if previous is None:
+            return who
+        if request.owner == previous:
+            return "There is one more. " if not who else f"{self.asker_name(request)} has one more. "
+        if not who:
+            return "And one from me. "
+        agent = self.fleet.get(request.owner)
+        more = "has a question as well" if isinstance(request, Questions) else "is waiting on you as well"
+        return f"Now {agent.label}, in {agent.workspace or agent.cwd.name}, {more}. "
+
+    def ask(self, after="", previous=None):
+        """Put the request at the head of the line to you. ``after`` acknowledges the one just answered,
+        and ``previous`` is who that was."""
         self.approval_feedback = ""
         self.reminded = False
         self.judging += 1  # A reading still under way was about an earlier request.
         if not self.requests:
             if self.playing and self.playing[2]:
                 self.stop_speech()
+            self.several = False
+            if after:
+                self.speak(f"{after} That was the last one.")
             self.capture(force=True)
             self.pump_speech()
             return
         request = self.requests[0]
+        if not getattr(request, "announced", False):
+            request.announced = True
+            name = self.asker_name(request)
+            self.notice(f"{name} has a question for you." if isinstance(request, Questions)
+                        else f"{name} is waiting for your approval.")
+        lead = f"{after} {self.introduction(request, previous)}".lstrip()
         front = (request.owner, request.key)
         if self.front not in (None, front):
             self.front_changed_at = time.monotonic()
@@ -888,14 +927,14 @@ class Session:
         if isinstance(request, Questions):
             question = request.current
             options = " or ".join(option["label"] for option in question.get("options") or [])
-            self.speak(self.who(request) + spoken(f"{question['question']} {options}", 310), prompt=True)
+            self.speak(lead + spoken(f"{question['question']} {options}", 310), prompt=True)
             self.capture(force=True)
             return
         question = (spoken(request.question, 520) if request.can_allow
                     else "I can't approve this one from here. Please decline it.")
-        self.asked_words = consent.words(question)
+        self.asked_words = consent.words(lead + question)
         self.asked_at = time.monotonic()
-        self.speak(self.who(request) + question, prompt=True)
+        self.speak(lead + question, prompt=True)
         self.capture(force=True)
 
     def answer_approval(self, text):
@@ -980,8 +1019,11 @@ class Session:
         if meaning == "approve" and request.can_allow:
             self.decide(True, written=written, note=said if remark else "")
         elif meaning == "change":
-            self.decide(False, note=said)
-            self.speak("I haven't allowed that as it is. I passed on what you said.")
+            passed_on = "I haven't allowed that as it is. I passed on what you said."
+            queued = self.several
+            self.decide(False, note=said, ack=passed_on)
+            if not queued:  # With others waiting it is said on the way to the next one.
+                self.speak(passed_on)
         elif meaning == "decline":
             self.decide(False, note=said if remark else "")
         else:
@@ -993,7 +1035,7 @@ class Session:
         note = user_said(allowed, request.note)
         self.dispatch(agent, f"About “{request.title}”: {note}", voice=True)
 
-    def decide(self, allow, *, written=False, note=""):
+    def decide(self, allow, *, written=False, note="", ack=""):
         """``written`` means it came from the keyboard: the only way to allow what destroys work."""
         if not self.requests:
             return
@@ -1001,9 +1043,11 @@ class Session:
         agent = self.fleet.get(request.owner) or self.fleet.primary
         if isinstance(request, Questions):
             if not allow:
+                after = self.acknowledgement(request, False)
+                self.phone.hush()
                 self.requests.popleft()
                 self.try_engine(lambda: request.respond(None), agent)
-                self.ask()
+                self.ask(after, request.owner)
             return
         if allow and not request.can_allow:
             return
@@ -1017,6 +1061,10 @@ class Session:
             return
         if self.playing and self.playing[2]:
             self.stop_speech()
+        after = self.acknowledgement(request, allow)
+        if ack and after:
+            after = ack
+        self.phone.hush()
         self.requests.popleft()
         verdict = "Approved once" if allow else "Declined"
         agent.log("System", f"{verdict} · {request.title}")
@@ -1026,7 +1074,7 @@ class Session:
         self.try_engine(lambda: request.respond(allow), agent)
         if note and not request.delivered:
             self.pass_on(agent, request, allow)
-        self.ask()
+        self.ask(after, request.owner)
 
     def answer(self, text):
         request = self.requests[0]
@@ -1057,11 +1105,15 @@ class Session:
         if self.playing and self.playing[2]:
             self.stop_speech()
         request.answers.append(value)
-        if len(request.answers) == len(request.prompts):
-            self.requests.popleft()
-            agent = self.fleet.get(request.owner) or self.fleet.primary
-            self.try_engine(lambda: request.respond(request.answers), agent)
-        self.ask()
+        self.phone.hush()
+        if len(request.answers) < len(request.prompts):
+            self.ask()
+            return
+        after = self.acknowledgement(request, None)
+        self.requests.popleft()
+        agent = self.fleet.get(request.owner) or self.fleet.primary
+        self.try_engine(lambda: request.respond(request.answers), agent)
+        self.ask(after, request.owner)
 
     def submit_review(self, text):
         if not self.review:

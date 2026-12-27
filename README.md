@@ -41,7 +41,7 @@ Each agent is its own Codex or Claude Code process with its own folder, conversa
 - Start a request with a name to reach that agent: **Atlas, run the tests**.
 - **Status** lists what everyone is doing. **Focus Nova**, or **Tab**, changes which conversation is on screen. **Back to Jarvis** returns.
 - **Stop Atlas** interrupts it, **dismiss Atlas** closes it, and **Jarvis stop all** interrupts everyone.
-- Approvals from all agents share one queue. Jarvis names the agent and folder before each question, and ignores an approval for half a second after a new request replaces the one on screen.
+- Approvals from all agents share one queue, and Jarvis takes them one at a time: it asks, waits for your decision, says what it did with it, then says who is next. It names the agent and folder, notifies you of a request only when its turn comes, and ignores an approval for half a second after a new request replaces the one on screen.
 
 ### Any folder
 

@@ -19,6 +19,31 @@ class Fleet(unittest.TestCase):
     def decisions(self, agent):
         return [message["result"]["decision"] for message in self.session.sent[agent.id] if "result" in message]
 
+    def test_requests_are_asked_one_at_a_time_and_each_answer_is_acknowledged(self):
+        state = self.session
+        codex_command(self.atlas, "make")
+        asked = len(state.spoken())
+        codex_command(self.nova, "make check")
+        self.assertEqual(len(state.spoken()), asked, "the second waits its turn")
+        state.finish_speaking()
+        state.decide(True)
+        said = state.spoken()[-1]
+        self.assertTrue(said.startswith("Okay, Atlas is going ahead. Now Nova, in "), said)
+        self.assertIn("is waiting on you as well", said)
+        state.finish_speaking()
+        state.front_changed_at = float("-inf")
+        state.decide(False)
+        state.finish_speaking()
+        self.assertEqual(state.spoken()[-1], "Okay, I told Nova no. That was the last one.")
+
+    def test_a_lone_request_is_answered_without_a_speech(self):
+        state = self.session
+        codex_command(self.atlas, "make")
+        state.finish_speaking()
+        before = len(state.spoken())
+        state.decide(True)
+        self.assertEqual(len(state.spoken()), before)
+
     def test_colliding_approval_ids_answer_the_agent_that_asked(self):
         state = self.session
         codex_command(self.atlas, "make")

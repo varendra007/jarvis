@@ -18,6 +18,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import deque
 from contextlib import suppress
 from pathlib import Path
 
@@ -232,6 +233,8 @@ class Phone:
         self.sent = ""
         self.sampled_at = float("-inf")
         self.used = {}  # Agent id to (cpu, megabytes).
+        self.held = deque(maxlen=6)  # Remarks that wait until nothing is waiting on you.
+        self.answering = False  # A reply to what you just asked is never held back.
         self.numbers = itertools.count(1)
         self.voice = Voice(lambda: session.args.voice, self.deliver_speech)
         self.trusted = is_wake
@@ -328,6 +331,7 @@ class Phone:
         self.connected = self.away = False
         self.watching = None
         self.sent = ""
+        self.held.clear()
         self.voice.hush()
 
     def close(self):
@@ -456,7 +460,7 @@ class Phone:
                 yes_or_no = consent.plain_reply(text)
             question = isinstance(request, Questions)
             # A new request for Jarvis or an agent is not an answer to the one that waits.
-            if yes_or_no is None and not question and session.is_fleet and commands.route(session, text, voice=True):
+            if yes_or_no is None and not question and session.is_fleet and self.route(text):
                 return
             if target and target.id != request.owner and yes_or_no is None and not question:
                 session.dispatch(target, text, voice=True)
@@ -473,12 +477,19 @@ class Phone:
             return
         if target and target is not session.fleet.primary:
             session.dispatch(target, text, voice=True)
-        elif session.is_fleet and commands.route(session, text, voice=True):
+        elif session.is_fleet and self.route(text):
             return
         elif session.mind.proposal and approval_reply(text) is not None:
             session.mind.answer(approval_reply(text))
         else:
             session.dispatch(session.fleet.primary, text, voice=True)
+
+    def route(self, text):
+        self.answering = True
+        try:
+            return commands.route(self.session, text, voice=True)
+        finally:
+            self.answering = False
 
     def answer(self, number, allow, text=None):
         """A tap on a waiting request. It names the request, so that a newer one is never answered by mistake."""
@@ -506,12 +517,22 @@ class Phone:
 
     # What the phone hears and sees ----------------------------------------------
 
-    def speaks(self, text):
+    def speaks(self, text, prompt=False):
         """Send what Jarvis is saying to the phone. True when the Mac should not say it as well."""
         if not self.connected or not text:
             return False
-        self.voice.say(clip(plain(text) or text, SPOKEN))
+        line = clip(plain(text) or text, SPOKEN)
+        if self.session.requests and not prompt and not self.answering:
+            self.held.append(line)  # One thing at a time: the request first.
+        else:
+            self.voice.say(line)
         return self.away
+
+    def hush(self):
+        """Stop the phone part way through a question that has just been answered."""
+        if self.connected:
+            self.voice.hush()
+            self.send({"type": "hush"})
 
     def deliver_speech(self, text, sound):
         self.later(lambda: self.send({"type": "speech", "text": text,
@@ -520,6 +541,8 @@ class Phone:
     def update(self):
         if not self.connected:
             return
+        while self.held and not self.session.requests:
+            self.voice.say(self.held.popleft())
         now = time.monotonic()
         if now - self.sampled_at >= SAMPLE:
             self.sampled_at = now
@@ -595,8 +618,11 @@ class Phone:
         session = self.session
         agents = [self.agent_view(agent, detail=agent.id in {session.fleet.primary_id, self.watching})
                   for agent in session.fleet.visible()]
+        waiting = list(session.requests)
         return {"type": "state", "mode": session.mode, "agents": agents,
-                "requests": [self.request_view(request) for request in list(session.requests)[:8]],
+                # One at a time, as on the Mac. The rest are only named.
+                "requests": [self.request_view(request) for request in waiting[:1]],
+                "later": [session.asker_name(request) for request in waiting[1:]],
                 "feedback": session.approval_feedback}
 
     # Pairing -------------------------------------------------------------------

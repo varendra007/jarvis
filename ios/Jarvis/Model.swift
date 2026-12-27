@@ -87,7 +87,8 @@ final class Model {
     var mac = MacInfo()
     var mode = ""
     var agents: [AgentInfo] = []
-    var requests: [WaitingRequest] = []
+    var requests: [WaitingRequest] = [] // Only the one whose turn it is.
+    var later: [String] = [] // Who is in line behind it.
     var talk = TalkState.idle
     var level = 0.0 // 0 to 1: your voice while listening, Jarvis's while speaking.
     var said = "" // The last thing Jarvis said to this phone.

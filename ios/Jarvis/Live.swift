@@ -7,6 +7,7 @@ private struct State: Decodable {
     var mode: String
     var agents: [AgentInfo]
     var requests: [WaitingRequest]
+    var later: [String]?
 }
 
 private func decode<T: Decodable>(_ type: T.Type, _ message: [String: Any]) -> T? {
@@ -77,6 +78,7 @@ final class Live {
         model.mac = MacInfo()
         model.agents = []
         model.requests = []
+        model.later = []
         model.talk = .idle
         model.level = 0
         model.said = ""
@@ -141,6 +143,7 @@ final class Live {
             model.mode = state.mode
             model.agents = state.agents
             model.requests = state.requests
+            model.later = state.later ?? []
 #if DEBUG && targetEnvironment(simulator)
             // To check the whole path without a voice: -say "what is everyone doing"
             if let text = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["say"] as? String,
@@ -168,6 +171,9 @@ final class Live {
             } else {
                 model.unsure = Unsure(text: text, agent: message["agent"] as? Int)
             }
+        case "hush":
+            speaker.stop()
+            if model.talk == .speaking { model.talk = .idle }
         case "notice":
             tell(message["text"] as? String ?? "")
         case "error":

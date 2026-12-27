@@ -126,6 +126,26 @@ class Remote(unittest.TestCase):
         self.assertTrue(any("No agents" in line for line in self.voiced))
         self.assertNotIn("yes or no", " ".join(self.voiced))
 
+    def test_the_phone_is_given_one_request_at_a_time(self):
+        self.say("hello")
+        _first, first = self.ask()
+        _second, second = self.ask()
+        self.voiced.clear()
+        view = self.phone.snapshot()
+        self.assertEqual(len(view["requests"]), 1)
+        self.assertEqual(view["later"], ["Jarvis"])
+        self.session.speak("Atlas is done.")
+        self.assertEqual(self.voiced, [], "other news waits while you decide")
+        self.say("yes")
+        self.assertEqual((first, second), ([True], []))
+        self.assertIn({"type": "hush"}, self.received)
+        self.assertTrue(self.voiced[-1].startswith("Okay, going ahead."))
+        self.session.front_changed_at = float("-inf")
+        self.say("no")
+        self.session.update()
+        self.assertEqual(second, [False])
+        self.assertIn("Atlas is done.", self.voiced)
+
     def test_what_destroys_work_is_only_declined_from_the_phone(self):
         request, answers = self.ask(destructive=True)
         view = self.phone.request_view(request)
