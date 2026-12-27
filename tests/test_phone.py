@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import socket
@@ -6,6 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from jarvis import phone
 from jarvis.engines import Approval, Questions
@@ -75,6 +77,25 @@ class Remote(unittest.TestCase):
         self.session.speak("Right here.")
         self.assertIn("Right here.", self.session.spoken())
         self.assertIn("Right here.", self.voiced)
+
+    def record(self, words, confidence):
+        self.session.in_background = lambda run: run()
+        sound = base64.b64encode(b"RIFF....WAVE").decode()
+        with mock.patch.object(phone, "whisper_config", return_value={"binary": "w", "model": "m"}), \
+                mock.patch.object(phone, "transcribe", return_value=(words, confidence)):
+            self.phone.receive({"type": "audio", "data": sound})
+        self.session.update()
+
+    def test_a_recording_is_heard_on_the_mac_and_acted_on(self):
+        self.record("what are my tasks", 0.93)
+        self.assertIn({"type": "heard", "text": "what are my tasks", "sure": True, "agent": None}, self.received)
+        self.assertIn("what are my tasks", self.asked())
+
+    def test_words_heard_unclearly_are_shown_and_not_acted_on(self):
+        _request, answers = self.ask()
+        self.record("yes", 0.4)
+        self.assertIn({"type": "heard", "text": "yes", "sure": False, "agent": None}, self.received)
+        self.assertEqual(answers, [])
 
     def test_slash_commands_are_not_run(self):
         ran = []

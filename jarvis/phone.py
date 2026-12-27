@@ -22,7 +22,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import commands, consent, mac
-from .audio import ROOT
+from .audio import ROOT, whisper_config
 from .engines import Approval, Questions
 from .speech import plain
 from .usage import Count
@@ -34,6 +34,8 @@ REFRESH = 0.7  # Seconds between snapshots.
 SAMPLE = 3.0  # Seconds between readings of what the agents' processes use.
 SPOKEN = 900  # Characters of one reply read out on the phone.
 NOT_HERE = "That one has to be answered at the Mac."
+SURE = 0.72  # Below this, what was heard is shown on the phone to be checked before anything is done.
+LONGEST = 6_000_000  # Bytes of one recording, about three minutes.
 
 
 def pairing_file(home):
@@ -131,6 +133,28 @@ def processes():
             with suppress(ValueError, IndexError):
                 table[int(fields[0])] = (int(fields[1]), float(fields[2]), int(fields[3]))
     return table
+
+
+def transcribe(sound, names, config):
+    """(words, confidence) for a WAV recording, with the Mac's own Whisper."""
+    with tempfile.TemporaryDirectory() as directory:
+        audio, result = Path(directory) / "speech.wav", Path(directory) / "result"
+        audio.write_bytes(sound)
+        subprocess.run([config["binary"], "-m", config["model"], "-f", str(audio), "-l", "en", "-ojf",
+                        "-of", str(result), "-np", "-t", "4", "--prompt", names],
+                       capture_output=True, timeout=120, check=True)
+        heard = json.loads(result.with_suffix(".json").read_text(encoding="utf-8", errors="replace"))
+    words, scores = [], []
+    for segment in heard.get("transcription", []):
+        text = str(segment.get("text", "")).strip()
+        if not text or text[0] in "[(":  # Noises, such as [BLANK_AUDIO].
+            continue
+        words.append(text)
+        for token in segment.get("tokens", []):
+            content = str(token.get("text", ""))
+            if not content.startswith("[") and any(map(str.isalnum, content)) and "p" in token:
+                scores.append(float(token["p"]))
+    return " ".join(words), sum(scores) / len(scores) if scores else 0.0
 
 
 def process_of(agent):
@@ -327,6 +351,8 @@ class Phone:
             return
         if kind == "say":
             self.say(str(message.get("text", "")), message.get("agent"))
+        elif kind == "audio":
+            self.hear(message.get("data"), message.get("agent"))
         elif kind == "answer":
             self.answer(message.get("request"), message.get("allow"), message.get("text"))
         elif kind == "watch":
@@ -342,6 +368,43 @@ class Phone:
 
     def tell(self, text):
         self.send({"type": "notice", "text": text})
+
+    def hear(self, data, agent=None):
+        """A recording from the phone. It is turned into words here and then taken like anything said."""
+        config = whisper_config()
+        if not config:
+            self.tell("Run ./setup-whisper on the Mac, so that it can understand the phone.")
+            return
+        try:
+            sound = base64.b64decode(data, validate=True)
+        except (TypeError, ValueError):
+            sound = b""
+        if not sound.startswith(b"RIFF") or len(sound) > LONGEST:
+            self.tell("That recording could not be read.")
+            return
+        connection = self.connection
+        self.away = True
+        self.voice.hush()
+        self.session.stop_speech(clear=True)
+        names = "Jarvis. " + " ".join(agent.label for agent in self.session.fleet.visible())
+
+        def work():
+            try:
+                text, confidence = transcribe(sound, names, config)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                text, confidence = "", 0.0
+
+            def done():
+                if connection is not self.connection:  # The phone went while this was being read.
+                    return
+                sure = confidence >= SURE
+                self.send({"type": "heard", "text": text, "sure": sure, "agent": agent})
+                if text and sure:
+                    self.say(text, agent)
+
+            self.later(done)
+
+        self.session.in_background(work)
 
     def say(self, text, agent=None):
         """What was said on the phone. Tapping to talk there is as good as saying Jarvis's name."""
