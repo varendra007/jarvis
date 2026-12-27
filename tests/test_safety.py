@@ -141,6 +141,18 @@ class Background(Base):
             self.hear("Jarvis, okay")
             self.assertEqual(self.decisions, [True], message)
 
+    def test_the_extension_tells_the_music_tab_from_other_tabs(self):
+        player = mock.Mock(report={"noise": False}, connected=lambda: True, playing=lambda: False)
+        self.session.player = player
+        self.session.chrome_audio = True  # The paused music may still hold Chrome's output open.
+        self.approval()
+        self.hear("okay")
+        self.assertEqual(self.decisions, [True])
+        player.report = {"noise": True}
+        self.approval(details="make docs")
+        self.hear("okay")
+        self.assertEqual(self.decisions, [True])
+
     def test_talk_that_does_not_start_like_an_answer_is_ignored_and_stays_here(self):
         self.approval()
         for phrase in ("see you on Monday", "the build was okay yesterday", "I told Jarvis yes"):

@@ -839,7 +839,7 @@ final class Audio {
         playbackRequest = nil
     }
 
-    /// So that a call or a video in another application is not taken for your answer.
+    /// So that thinking music is not started over a call or a video in another application.
     private func reportOtherAudio() {
         guard clock - otherAudioChecked >= 1 else { return }
         otherAudioChecked = clock
