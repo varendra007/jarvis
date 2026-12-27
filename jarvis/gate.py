@@ -1,0 +1,219 @@
+"""The one place everything Jarvis does with your keyboard and mouse goes through, and the record of it.
+
+Each action is put to a list of rules. A rule may refuse it, ask for your written approval, or say
+nothing. The rules here are fixed text matching; something that judges an action against what you asked
+for (``action.request``) can be added to ``Gate.rules`` without touching anything else.
+"""
+
+import os
+import re
+import subprocess
+import time
+from dataclasses import dataclass
+from urllib.parse import urlparse
+
+from . import consent
+
+LOG = "actions.json"
+KEPT = 500
+
+# Where you let Jarvis read and nothing else: social networks, messaging and mail.
+# ``"writable"`` in config.json takes entries out, ``"read_only"`` adds your own.
+READ_ONLY_APPS = (
+    "Slack", "WhatsApp", "Messages", "Telegram", "Discord", "Signal", "Mail", "Microsoft Teams", "Microsoft Outlook",
+    "X", "Twitter", "LinkedIn", "Instagram", "Facebook", "Messenger", "System Settings",
+)
+READ_ONLY_SITES = (
+    "x.com", "twitter.com", "linkedin.com", "instagram.com", "facebook.com", "messenger.com", "threads.net",
+    "threads.com", "reddit.com", "tiktok.com", "snapchat.com", "bsky.app", "mastodon.social", "whatsapp.com",
+    "telegram.org", "slack.com", "discord.com", "mail.google.com", "outlook.live.com", "outlook.office.com",
+    "teams.microsoft.com",
+)
+# Never touched. What is typed into a terminal runs without any of the checks on agents' commands, and
+# the terminal Jarvis runs in holds its approvals.
+NO_TOUCH_BUNDLES = (
+    "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty",
+    "dev.warp.Warp-Stable", "io.alacritty", "com.github.wez.wezterm", "co.zeit.hyper", "com.apple.ScriptEditor2",
+    "com.apple.Automator", "com.apple.SecurityAgent", "com.apple.loginwindow",
+)
+# Not even read: their contents are secrets.
+HIDDEN_BUNDLES = (
+    "com.apple.keychainaccess", "com.apple.Passwords", "com.1password.1password", "com.agilebits.onepassword7",
+    "com.bitwarden.desktop", "com.lastpass.LastPass", "com.dashlane.dashlanephonefinal",
+)
+BROWSERS = (
+    "com.apple.Safari", "com.google.Chrome", "com.brave.Browser", "company.thebrowser.Browser",
+    "company.thebrowser.dia", "com.microsoft.edgemac", "org.mozilla.firefox", "com.vivaldi.Vivaldi",
+    "com.operasoftware.Opera",
+)
+# Editors have terminals inside them.
+EDITORS = ("com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92", "dev.zed.Zed", "com.apple.dt.Xcode",
+           "com.jetbrains.", "com.exafunction.windsurf")
+
+# Buttons and links that send, spend, grant or destroy. Pressing one is approved in writing.
+WEIGHTY = re.compile(
+    r"\b(send|post|publish|tweet|repost|delete|remove|erase|discard|trash|empty|format|reset|uninstall|unsubscribe|"
+    r"pay|buy|purchase|order now|place order|checkout|check out|transfer|merge|deploy|terminate|destroy|drop|revoke|"
+    r"authori[sz]e|allow|grant|sign out|log out|don.t save|replace)\b", re.I)
+WEIGHTY_KEYS = {"cmd+delete", "cmd+forwarddelete", "cmd+shift+delete", "cmd+option+delete", "cmd+return",
+                "cmd+enter", "cmd+shift+d"}
+# What still works where Jarvis only reads: moving through a page, and leaving it.
+READING_KEYS = {"up", "down", "pageup", "pagedown", "home", "end", "cmd+t", "cmd+w", "cmd+[", "cmd+]"}
+
+
+@dataclass
+class Action:
+    """One thing Jarvis is about to do, and what was in front at the time."""
+
+    kind: str  # "look", "click", "type", "key", "scroll" or "window".
+    app: str = ""
+    bundle: str = ""
+    url: str = ""
+    window: str = ""
+    label: str = ""  # Of what is clicked, or what has the keyboard.
+    default_button: str = ""  # What return would press.
+    text: str = ""  # What would be typed.
+    keys: str = ""  # Such as "cmd+t".
+    request: str = ""  # Your words that led to this.
+
+    @property
+    def site(self):
+        return (urlparse(self.url).hostname or "").lower()
+
+    def target(self):
+        """What it acts on, in a few words."""
+        if self.kind == "type":
+            return f"“{self.text[:80]}”"
+        if self.kind == "key":
+            return self.keys
+        return self.label[:80]
+
+
+@dataclass
+class Verdict:
+    refused: str = ""
+    ask: str = ""  # Why it needs your written approval.
+
+
+def refuse(reason):
+    return Verdict(refused=reason)
+
+
+def ask(reason):
+    return Verdict(ask=reason)
+
+
+def host_applications():
+    """Bundle ids and names of the application Jarvis itself runs in, so that it cannot act on it."""
+    found = {os.environ.get("__CFBundleIdentifier", "")}
+    process = os.getpid()
+    for _ in range(20):
+        try:
+            line = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(process)], capture_output=True, text=True,
+                                  timeout=5, check=False).stdout.strip()
+            parent, command = line.split(None, 1)
+            process = int(parent)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            break
+        match = re.search(r"/([^/]+)\.app/", command)
+        if match:
+            found.add(match[1])
+        if process <= 1:
+            break
+    return {item for item in found if item}
+
+
+def bundled(bundle, known):
+    return any(bundle == item or (item.endswith(".") and bundle.startswith(item)) for item in known)
+
+
+class Gate:
+    def __init__(self, session):
+        self.session = session
+        self.own = None  # Found the first time it is needed.
+        self.rules = [self.secrets, self.no_touch, self.read_only, self.weighty]
+
+    def listed(self, key, defaults):
+        config = self.session.config.read("config.json", {})
+        taken = {str(item).lower() for item in config.get("writable", [])}
+        extra = [str(item) for item in config.get(key, [])]
+        sites = key == "read_only_sites"
+        extra = [item for item in config.get("read_only", []) if ("." in str(item)) == sites] + extra
+        return {item.lower() for item in (*defaults, *extra) if item.lower() not in taken}
+
+    def read_only_place(self, action):
+        """The name of the read-only app or site in front, or ""."""
+        if action.app.lower() in self.listed("read_only_apps", READ_ONLY_APPS):
+            return action.app
+        site = action.site
+        for domain in self.listed("read_only_sites", READ_ONLY_SITES):
+            if site == domain or site.endswith("." + domain):
+                return domain
+        return ""
+
+    # The rules ------------------------------------------------------------------
+
+    def secrets(self, action):
+        if bundled(action.bundle, HIDDEN_BUNDLES):
+            return refuse(f"{action.app} holds passwords, so Jarvis does not read or touch it.")
+
+    def no_touch(self, action):
+        if action.kind == "look":
+            return None
+        if self.own is None:
+            self.own = host_applications()
+        if action.bundle in self.own or action.app in self.own:
+            return refuse(f"{action.app} is what Jarvis runs in, so it does not click or type there.")
+        if bundled(action.bundle, NO_TOUCH_BUNDLES):
+            return refuse(f"Jarvis does not click or type in {action.app}. An agent can run commands there instead.")
+
+    def read_only(self, action):
+        if action.kind in {"look", "scroll"} or (action.kind == "key" and action.keys in READING_KEYS):
+            return None
+        place = self.read_only_place(action)
+        if place:
+            return refuse(f"{place} is read-only for Jarvis. It can look and scroll there, nothing else.")
+        if bundled(action.bundle, BROWSERS) or action.bundle.startswith("com.google.Chrome.app."):
+            if not action.url:
+                return refuse("Which site is open could not be read, so nothing was touched. "
+                              "Open the address with open_url and look again.")
+
+    def weighty(self, action):
+        if action.kind == "click" and WEIGHTY.search(action.label):
+            return ask(f"It presses “{action.label[:60]}”.")
+        if action.kind == "key":
+            if action.keys in WEIGHTY_KEYS:
+                return ask(f"{action.keys} can send or delete.")
+            if action.keys.split("+")[-1] in {"return", "enter", "space"}:
+                for label in (action.label, action.default_button):
+                    if label and len(label) <= 40 and WEIGHTY.search(label):
+                        return ask(f"{action.keys} would press “{label}”.")
+        if action.kind == "type" and bundled(action.bundle, EDITORS) and consent.destructive("Type", action.text):
+            return ask("It types what looks like a destructive command into an editor, which may have a terminal.")
+
+    # Deciding and recording -------------------------------------------------------
+
+    def check(self, action):
+        asked = ""
+        for rule in self.rules:
+            verdict = rule(action)
+            if verdict and verdict.refused:
+                return verdict
+            if verdict and verdict.ask:
+                asked = asked or verdict.ask
+        return Verdict(ask=asked)
+
+    def record(self, action, outcome):
+        memory = self.session.memory
+        entry = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "kind": action.kind, "app": action.app,
+                 "site": action.site, "target": action.target(), "asked": " ".join(action.request.split())[:200],
+                 "outcome": outcome}
+        memory.write(LOG, [*memory.read(LOG, []), entry][-KEPT:])
+
+    def recent(self, limit=20):
+        lines = []
+        for item in self.session.memory.read(LOG, [])[-limit:]:
+            where = item["site"] or item["app"]
+            lines.append(f"{item['at']} {item['kind']} {item['target']} in {where}: {item['outcome']}"
+                         f" (asked: {item['asked'] or 'nothing'})")
+        return "\n".join(lines) or "Jarvis has not used the keyboard or mouse."

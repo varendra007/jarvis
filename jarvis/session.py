@@ -13,6 +13,7 @@ from .agents import Agent, Fleet
 from .brain import Brain
 from .conductor import Conductor, Refusal
 from .engines import ENGINES, Approval, Options, Questions, user_said
+from .gate import Gate
 from .memory import Memory, Store
 from .mind import Mind
 from .pair import Pairs, Step
@@ -143,6 +144,7 @@ class Session:
         self.ledger = Ledger()
         self.progress = Progress(self)
         self.pairs = Pairs(self)
+        self.gate = Gate(self)
         self.mind = Mind(self)
         # Without a home folder (tests and previews) nothing is written for later runs.
         self.saved_to = getattr(args, "home", None)
