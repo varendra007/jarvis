@@ -81,6 +81,8 @@ struct WebCheck {
         server.webRoot = page
         server.startJarvis = { done in started += 1; done("") }
         server.status = { $0(["running": true]) }
+        var noted: [String] = []
+        server.log = { noted.append($0) }
         server.start()
 
         func pairing(_ code: String, expires: Double = Date().timeIntervalSince1970 + 300) {
@@ -142,6 +144,11 @@ struct WebCheck {
         check("a long recording arrives whole", (jarvis.received("audio")?["data"] as? String)?.count == 900_000)
         jarvis.send(["type": "speech", "audio": String(repeating: "B", count: 600_000)])
         check("and so does a reply's audio", (phone.received("speech")?["audio"] as? String)?.count == 600_000)
+        phone.send(["type": "report", "problem": "playing was refused\nfaked line"])
+        check("what the page could not do is noted on the Mac",
+              noted.contains("Phone: playing was refusedfaked line"))
+        check("and not passed to Jarvis", jarvis.received("report") == nil)
+        check("a reply may be played", (front.headers["Content-Security-Policy"] as? String)?.contains("media-src blob:") == true)
         phone.send(["type": "start"])
         check("the phone can ask to start Jarvis", started == 1)
 

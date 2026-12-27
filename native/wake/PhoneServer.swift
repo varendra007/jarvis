@@ -218,6 +218,10 @@ final class PhoneServer {
                     self?.tick()
                 }
             }
+        case "report": // What the page could not do, such as play a reply.
+            if let problem = message["problem"] as? String {
+                log("Phone: " + problem.prefix(120).filter { !$0.isNewline })
+            }
         case "phone", nil:
             break // "phone" is how this server speaks to Jarvis; the phone cannot send it.
         default:

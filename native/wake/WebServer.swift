@@ -105,7 +105,7 @@ final class WebServer {
     fileprivate func respond(to method: String, _ path: String) -> Data {
         let socket = pairing.origin.replacingOccurrences(of: "http", with: "ws", options: .anchored)
         let policy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
-            + "connect-src 'self' \(socket); manifest-src 'self'; worker-src 'self'; base-uri 'none'; "
+            + "connect-src 'self' \(socket); media-src blob:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; "
             + "form-action 'none'; frame-ancestors 'none'"
         var status = "200 OK", type = "text/plain; charset=utf-8", body = Data()
         if method != "GET" && method != "HEAD" {

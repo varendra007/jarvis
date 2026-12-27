@@ -228,10 +228,10 @@ To pair:
 
 `/phone` says whether the phone is connected, and `/phone forget` cuts it off and takes the page down.
 
-- **Who can reach it.** Jarvis Wake serves the page on the Mac's loopback address only, and `tailscale serve` offers it over HTTPS to your own devices. It never uses Funnel, which would open it to the internet.
+- **Who can reach it.** Jarvis Wake serves the page on the Mac's loopback address only, and `tailscale serve` offers it over HTTPS to your own devices. It never uses Funnel, which would open it to the internet. The page's files are read from `web/` in this folder, as Jarvis itself is, so a change there reaches the phone without rebuilding anything.
 - **The key.** The phone makes its own key pair. The private half cannot be read out of the browser, and the Mac keeps only the public half, in `~/.jarvis/phone-device.json`. A program on the Mac therefore cannot pose as the phone by reading a file. Pairing again replaces it.
 - **What the phone may do.** What you say there goes the way speech does: it runs no `/` command. It can answer ordinary approvals and questions. What destroys work, and your keyboard and mouse, can only be turned down from the phone.
-- **Sound.** While your last request came from the phone, replies are spoken there and not on the Mac. The iPhone may ask for the microphone again after the page has been closed.
+- **Sound.** While your last request came from the phone, replies are spoken there and not on the Mac. An iPhone lets a page make sound only once it has been touched, so after opening it, the first reply may wait for a tap. It may also ask for the microphone again after the page has been closed.
 - **Limits.** The Mac must be on, logged in and on Tailscale. On charger Jarvis Wake keeps a paired Mac from idling to sleep; a sleeping Mac or a closed lid cannot be reached. It sends no notifications.
 
 **The iPhone app** (`ios/`) is the same thing built natively. It needs Xcode, an Apple signing identity and Developer Mode: `./setup-phone` installs it on a connected iPhone (`./setup-phone simulator` in the Simulator), and `/phone pair app` pairs it. It connects over TLS with a shared key kept in `~/.jarvis/phone.json`, on the same network or over Tailscale. Only one of the two can be paired at a time.

@@ -167,7 +167,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func linkPhone() {
         phone.log = { log($0) }
-        phone.webRoot = Bundle.main.resourceURL?.appendingPathComponent("web", isDirectory: true)
+        // From the folder Jarvis runs from, like Jarvis itself, so a change to the page needs no rebuild here.
+        phone.webRoot = (Bundle.main.object(forInfoDictionaryKey: "JarvisRoot") as? String)
+            .map { URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent("web", isDirectory: true) }
         phone.startJarvis = { [weak self] done in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { done(self?.startForPhone() ?? "Jarvis Wake is quitting.") }

@@ -177,6 +177,7 @@ async function received(message) {
         if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
       }
       attempt = 0;
+      speaker.told = false;
       model.link = "online";
       if (model.open !== null) send({ type: "watch", agent: model.open });
       break;
@@ -201,6 +202,7 @@ async function received(message) {
       break;
     case "speech":
       model.said = message.text || "";
+      if (!message.audio) report("a reply came without sound");
       if (message.audio && !recorder.active) {
         model.talk = "speaking";
         speaker.play(bytesOf(message.audio));
@@ -258,18 +260,37 @@ async function enterCode(typed) {
 }
 
 // Sound --------------------------------------------------------------------------
+// Replies are played by an audio element. On an iPhone, Web Audio can fall silent after the microphone has been
+// used, or with the ringer off; it is only used here to measure voices.
 
 let audio = null;
+const player = new Audio();
+let blessed = false; // The player has been started by a tap, so it may now start by itself.
+let silence = null;
 
 // A phone only lets a page make sound once you have touched it.
 function unlock() {
   if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
   if (audio.state !== "running") audio.resume().catch(() => undefined);
+  if (speaker.refused) {
+    speaker.refused = false;
+    speaker.next();
+  } else if (!blessed && !speaker.busy) {
+    silence = silence || URL.createObjectURL(new Blob([wavBytes(new Float32Array(800))], { type: "audio/wav" }));
+    player.onended = player.onerror = null;
+    player.src = silence;
+    player.play().then(() => { blessed = true; }, () => undefined);
+  }
 }
 
 function session(type) {
   // Where the phone has it: play even with the ringer off, and use the loud speaker.
   if (navigator.audioSession) navigator.audioSession.type = type;
+}
+
+// Said to the Mac's log, so that a silent phone can be explained. Never anything that was said.
+function report(problem) {
+  send({ type: "report", problem });
 }
 
 function meterOf(node) {
@@ -278,7 +299,6 @@ function meterOf(node) {
   node.connect(analyser);
   const samples = new Uint8Array(analyser.fftSize);
   return {
-    analyser,
     read() {
       analyser.getByteTimeDomainData(samples);
       let sum = 0;
@@ -288,62 +308,79 @@ function meterOf(node) {
   };
 }
 
+// How loud a reply is, twenty times a second, for the sphere to beat to.
+async function loudness(bytes) {
+  const buffer = await audio.decodeAudioData(bytes.slice().buffer);
+  const samples = buffer.getChannelData(0), step = Math.floor(buffer.sampleRate / 20);
+  const levels = [];
+  for (let at = 0; at + step <= samples.length; at += step) {
+    let sum = 0;
+    for (let i = at; i < at + step; i++) sum += samples[i] ** 2;
+    levels.push(Math.min(1, Math.sqrt(sum / step) * 4));
+  }
+  return levels;
+}
+
 const speaker = {
-  waiting: [], source: null, meter: null, generation: 0, busy: false,
+  waiting: [], busy: false, refused: false, url: "", levels: [], generation: 0, told: false,
   play(bytes) {
-    unlock();
     this.waiting.push(bytes);
-    if (!this.busy) this.next();
+    if (!this.busy && !this.refused) this.next();
   },
   async next() {
     const bytes = this.waiting.shift();
     if (!bytes) {
       this.busy = false;
-      this.meter = null;
+      this.levels = [];
       if (model.talk === "speaking") { model.talk = "idle"; render(); }
       return;
     }
     this.busy = true;
-    if (audio.state !== "running") tell("Tap to hear Jarvis."); // Until you touch the page it may not make a sound.
     const generation = this.generation;
-    let buffer;
+    session("playback");
+    if (this.url) URL.revokeObjectURL(this.url);
+    this.url = URL.createObjectURL(new Blob([bytes], { type: "audio/mp4" }));
+    player.onended = () => { if (generation === this.generation) this.next(); };
+    player.onerror = () => {
+      if (generation !== this.generation) return;
+      report(`the reply could not be read (${player.error ? player.error.code : "?"})`);
+      this.next();
+    };
+    player.src = this.url;
     try {
-      session("playback");
-      buffer = await audio.decodeAudioData(bytes.buffer);
+      await player.play();
     } catch (error) {
-      if (generation === this.generation) this.next();
+      if (generation !== this.generation) return;
+      report(`playing was refused: ${error.name}`);
+      if (error.name !== "NotAllowedError") return; // onerror has moved on.
+      this.waiting.unshift(bytes); // It plays at your next tap.
+      this.busy = false;
+      this.refused = true;
+      tell("Tap to hear Jarvis.");
       return;
     }
-    if (generation !== this.generation) return;
-    const source = audio.createBufferSource();
-    source.buffer = buffer;
-    this.meter = meterOf(source);
-    this.meter.analyser.connect(audio.destination);
-    source.onended = () => { if (generation === this.generation) this.next(); };
-    this.source = source;
-    source.start();
+    blessed = true;
+    if (!this.told) { this.told = true; report("a reply is playing"); }
+    if (audio) {
+      loudness(bytes).then((levels) => { if (generation === this.generation) this.levels = levels; },
+        () => undefined);
+    }
+  },
+  level() {
+    return this.busy ? this.levels[Math.floor(player.currentTime * 20)] || 0 : 0;
   },
   stop() {
     this.generation += 1;
     this.waiting = [];
-    this.busy = false;
-    this.meter = null;
-    if (this.source) {
-      try { this.source.stop(); } catch (error) { /* It had not started. */ }
-      this.source = null;
-    }
+    this.busy = this.refused = false;
+    this.levels = [];
+    player.onended = player.onerror = null;
+    player.pause();
   },
 };
 
-// 16 kHz, one channel, 16 bit: what the Mac's Whisper reads.
-async function wavOf(blob) {
-  const decoded = await audio.decodeAudioData(await blob.arrayBuffer());
-  const offline = new OfflineAudioContext(1, Math.max(1, Math.ceil(decoded.duration * 16000)), 16000);
-  const source = offline.createBufferSource();
-  source.buffer = decoded;
-  source.connect(offline.destination);
-  source.start();
-  const samples = (await offline.startRendering()).getChannelData(0);
+// One channel, 16 bit WAV.
+function wavBytes(samples) {
   const view = new DataView(new ArrayBuffer(44 + samples.length * 2));
   const text = (at, value) => [...value].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
   text(0, "RIFF");
@@ -359,7 +396,19 @@ async function wavOf(blob) {
   text(36, "data");
   view.setUint32(40, samples.length * 2, true);
   samples.forEach((value, i) => view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, value)) * 32767, true));
-  return { bytes: view.buffer, seconds: decoded.duration };
+  return view.buffer;
+}
+
+// 16 kHz: what the Mac's Whisper reads.
+async function wavOf(blob) {
+  const decoded = await audio.decodeAudioData(await blob.arrayBuffer());
+  const offline = new OfflineAudioContext(1, Math.max(1, Math.ceil(decoded.duration * 16000)), 16000);
+  const source = offline.createBufferSource();
+  source.buffer = decoded;
+  source.connect(offline.destination);
+  source.start();
+  const samples = (await offline.startRendering()).getChannelData(0);
+  return { bytes: wavBytes(samples), seconds: decoded.duration };
 }
 
 const recorder = {
@@ -816,7 +865,7 @@ function frame(now) {
   requestAnimationFrame(frame);
   if (now - drawn < 32 || document.hidden) return; // Half the frames are plenty, and kinder to the battery.
   drawn = now;
-  const level = recorder.active ? recorder.taking.meter.read() : speaker.meter ? speaker.meter.read() : 0;
+  const level = recorder.active ? recorder.taking.meter.read() : speaker.level();
   for (const orb of orbs) {
     if (screen.name === "home") orb.level = level;
     orb.draw(now / 1000);
@@ -845,7 +894,9 @@ setInterval(() => {
   }
 }, 3000);
 
-document.addEventListener("pointerdown", unlock, { capture: true });
+// Not "pointerdown": a finger touching the screen does not count as a tap until it lifts.
+document.addEventListener("touchend", unlock, { capture: true });
+document.addEventListener("click", unlock, { capture: true });
 document.addEventListener("visibilitychange", () => (document.hidden ? leave() : connect()));
 window.addEventListener("pagehide", leave);
 window.addEventListener("pageshow", connect);
