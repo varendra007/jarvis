@@ -501,7 +501,12 @@ class Session:
         folder = self.memory.root / "brain" if self.memory.root else self.args.cwd
         agent = Agent("claude", folder, role="brain", voice_replies=self.voice_replies)
         agent.mode = self.mode
-        previous = self.memory.read("brain.json", {}).get("session", "") if resume else ""
+        if resume:
+            previous = self.brain.open()
+        else:  # The saved conversation could not be reopened.
+            previous = ""
+            self.brain.told.clear()
+            self.brain.hand_over()
         self.fleet.set_primary(agent)
         self.fleet.focus_id = agent.id
         if not self.args.demo:
@@ -684,7 +689,8 @@ class Session:
             agent.demo_at = time.monotonic() + 0.7
             return
         if agent.role == "brain":
-            text = self.brain.context() + text
+            self.brain.asked = text
+            text = self.brain.message(text)
         if agent.turn_voice_replies == "summary" and (self.voice or agent.role == "worker"):
             agent.spoken_reply = SpokenReply()
             text = agent.spoken_reply.prompt(text)
@@ -1187,14 +1193,18 @@ class Session:
         elif event == "session":
             agent.session_id = data
             if agent.role == "brain":
-                self.memory_for(agent.mode).write("brain.json", {"session": data})
+                self.brain.saved(self.memory_for(agent.mode), session=data)
             self.conductor.remember(agent)
         elif event == "context":
             self.ledger.context(agent, data)
+            if agent.role == "brain":
+                self.brain.saved(self.memory_for(agent.mode), context=data)
         elif event == "usage":
             self.ledger.add(agent, data)
         elif event == "compacted":
             self.ledger.compacted(agent)
+            if agent.role == "brain":
+                self.brain.told.clear()  # The summary may have dropped some of the state.
         elif event == "activity":
             agent.activity.append(data.replace("mcp__jarvis__", "") if isinstance(data, str) else data)
             self.narrate(agent)
@@ -1215,6 +1225,8 @@ class Session:
             self.dispatch(agent, data, voice=True)
         elif event == "error":
             agent.reply_failed = True
+            if agent.role == "brain":
+                self.brain.told.clear()  # What was just sent may never have arrived.
             if not agent.ready:
                 agent.failed = True
             agent.log("Engine", data)
@@ -1260,6 +1272,8 @@ class Session:
         if agent.last_reply and not agent.reply_failed:
             agent.report = agent.last_reply
             summary = agent.spoken_reply.summary if agent.spoken_reply else ""
+            if agent.role == "brain":
+                self.brain.finished(self.memory_for(agent.mode), summary or agent.report)
             self.conductor.finished(agent, summary or agent.report)
         if reply:
             if agent.role in {"worker", "secretary"} and len(self.fleet) > 1:

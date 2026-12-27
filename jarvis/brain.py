@@ -1,6 +1,7 @@
 """The brain: a Claude Code session that directs the agents through Jarvis's own tools."""
 
 import threading
+import time
 from pathlib import Path
 
 from . import mac, projects
@@ -342,6 +343,9 @@ class Brain:
     def __init__(self, session):
         self.session = session
         self.bridge = None
+        self.told = {}  # The state this conversation has been given.
+        self.handoff = ""
+        self.asked = ""
 
     def options(self, resume=""):
         if not self.bridge:
@@ -352,24 +356,23 @@ class Brain:
             allowed=("mcp__jarvis",), setting_sources="", compact_at=self.session.compact_at("brain"),
         )
 
-    def context(self):
-        """What Jarvis knows right now, put in front of each request."""
+    def sections(self):
+        """What Jarvis knows right now, in parts that change separately."""
         session = self.session
-        lines = [f"Mode: {session.mode}", f"Launch folder: {session.args.cwd}",
-                 f"New projects go in: {projects.default_folder(session)}"]
+        setting = [f"Mode: {session.mode}", f"Launch folder: {session.args.cwd}",
+                   f"New projects go in: {projects.default_folder(session)}"]
+        parts = {"setting": "\n".join(setting)}
         names = ", ".join(session.workspaces.all())
-        if names:
-            lines.append("Workspaces: " + names)
-        if session.memory.notes():
-            lines.append("User preferences:\n" + session.memory.notes()[-1500:])
+        parts["workspaces"] = f"Workspaces: {names or 'none'}"
+        parts["preferences"] = "User preferences:\n" + (session.memory.notes()[-1500:] or "none")
         tasks = session.memory.tasks()
-        if tasks:
-            lines.append("Open tasks: " + "; ".join(f"{task['number']}. {clip(task['text'], 80)}" for task in tasks[-8:]))
-        if session.memory.recent():
-            lines.append("Recent events, newest last:\n" + "\n".join(clip(entry, 200) for entry in session.memory.recent()))
+        parts["tasks"] = "Open tasks: " + ("; ".join(f"{task['number']}. {clip(task['text'], 80)}" for task in tasks[-8:])
+                                           or "none")
+        parts["events"] = [clip(entry, 200) for entry in session.memory.recent()]
         # Your own earlier messages may describe agents and approvals that no longer exist.
         waiting = [request.title for request in session.requests]
-        lines.append("Approvals waiting now: " + ("; ".join(waiting) if waiting else "none"))
+        parts["approvals"] = "Approvals waiting now: " + ("; ".join(waiting) if waiting else "none")
+        lines = []
         if not session.fleet.workers():
             lines.append("Agents running now: none. Any mentioned earlier have stopped; resume_agent can bring one back.")
         else:
@@ -379,7 +382,64 @@ class Brain:
             if agent.report and not agent.busy:
                 line += f", reported: {clip(agent.report, 200)}"
             lines.append(line)
+        parts["agents"] = "\n".join(lines)
+        return parts
+
+    def context(self, told=None):
+        """The state put in front of a request. With ``told``, what the conversation has already been given,
+        only what changed since is repeated, and ``told`` is brought up to date."""
+        parts = self.sections()
+        first = not told
+        lines = []
+        for name, value in parts.items():
+            if name == "events":
+                seen = [] if first else told.get(name, [])
+                new = [entry for entry in value if entry not in seen]
+                if new:
+                    lines.append("Recent events, newest last:\n" + "\n".join(new))
+            elif name == "approvals" or (first and not value.endswith(": none")) or (not first and told.get(name) != value):
+                lines.append(value)
+        if not first:
+            lines.append("Anything not listed here is unchanged since your last message.")
+        if told is not None:
+            told.clear()
+            told.update(parts)
         return "<jarvis-state>\n" + "\n".join(lines) + "\n</jarvis-state>\n\n"
+
+    def message(self, text):
+        """``text`` as it is sent: with the state, and a note from the conversation before this new one."""
+        handoff, self.handoff = self.handoff, ""
+        return self.context(self.told) + handoff + text
+
+    def open(self):
+        """The saved conversation to continue, or "" to start a new one, which costs far less to carry than
+        a long or stale one. A new one is given the last exchanges."""
+        self.told.clear()
+        self.handoff = ""
+        saved = self.session.memory.read("brain.json", {})
+        session = saved.get("session", "")
+        hours = self.session.config.read("config.json", {}).get("brain_fresh_hours", 24)
+        limit = self.session.compact_at("brain")
+        stale = bool(hours and saved.get("used") and time.time() - saved["used"] > hours * 3600)
+        large = bool(limit and saved.get("context", 0) > limit)
+        if session and not (stale or large):
+            return session
+        self.hand_over()
+        return ""
+
+    def hand_over(self):
+        exchanges = self.session.memory.read("brain.json", {}).get("handoff", [])
+        if exchanges:
+            self.handoff = ("The last exchanges of your previous conversation, for continuity:\n"
+                            + "\n".join(f"User: {asked}\nYou: {replied}" for asked, replied in exchanges) + "\n\n")
+
+    def saved(self, memory, **fields):
+        memory.write("brain.json", {**memory.read("brain.json", {}), **fields, "used": time.time()})
+
+    def finished(self, memory, reply):
+        """Keep the last few exchanges, in case the next conversation starts fresh."""
+        exchanges = memory.read("brain.json", {}).get("handoff", [])
+        self.saved(memory, handoff=[*exchanges, [clip(self.asked, 300), clip(reply, 300)]][-3:])
 
     def handle(self, call):
         if call.tool in DEFERRED:

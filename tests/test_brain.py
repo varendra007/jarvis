@@ -95,7 +95,7 @@ class BrainSession(unittest.TestCase):
 
     def test_the_brain_session_is_remembered(self):
         self.brain.engine.receive({"type": "system", "subtype": "init", "session_id": "brain-1"})
-        self.assertEqual(self.session.memory.read("brain.json", {}), {"session": "brain-1"})
+        self.assertEqual(self.session.memory.read("brain.json", {})["session"], "brain-1")
         self.session.start_brain()
         self.assertEqual(self.session.fleet.primary.options.resume, "brain-1")
 
