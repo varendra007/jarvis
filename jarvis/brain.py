@@ -20,6 +20,7 @@ in the background and report to the user directly, so never wait for them or pol
 it offers several or only similar ones, ask which. For something new, call create_project. Never guess a path.
 - Give each agent a complete, self-contained task. It cannot see this conversation.
 - Run independent pieces of work as separate agents in parallel.
+- Continue the same piece of work with send_agent. Give a running agent unrelated work with new_topic set.
 - Think for yourself: point out risks, say when you disagree and suggest the next step. The user decides.
 - For anything about calendar or email, call ask_secretary. The secretary answers the user directly and you \
 will not see the answer.
@@ -60,7 +61,9 @@ TOOLS = [
          workspace=text("Workspace name or folder path."), task=text("The complete task."),
          engine=text("Which CLI runs it.", enum=["claude", "codex"])),
     tool("send_agent", "Send a follow-up to a running agent. It is queued if the agent is busy.",
-         ("agent", "message"), agent=AGENT, message=text("What to tell it.")),
+         ("agent", "message"), agent=AGENT, message=text("What to tell it."),
+         new_topic={"type": "boolean", "description": "True when this is unrelated to what the agent has been doing: "
+                    "it starts a new conversation, which uses far fewer tokens. The message must then stand alone."}),
     tool("check_agent", "Read an agent's state, last report, recent activity and changed files.",
          ("agent",), agent=AGENT),
     tool("fork_agent", "Start a second agent with the first one's conversation, on its own copy.", ("agent",),
@@ -175,6 +178,9 @@ def spawn_agent(session, arguments):
 
 def send_agent(session, arguments):
     agent = worker(session, arguments["agent"])
+    if arguments.get("new_topic"):
+        session.conductor.renew(agent, arguments["message"])
+        return f"{agent.label} started a new conversation on it."
     if agent.failed:
         raise Refusal(f"{agent.label} is offline. Use resume_agent after stopping it.")
     session.dispatch(agent, arguments["message"])

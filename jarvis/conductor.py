@@ -176,6 +176,24 @@ class Conductor:
         agent.options = Options(resume=record["session"])
         return self.start(agent, task)
 
+    def renew(self, agent, task):
+        """The same agent in the same folder with a new conversation, for unrelated work: what it carried
+        along would be read again at every step. The project's notes and earlier reports go with it."""
+        if agent.busy:
+            raise Refusal(f"Wait for {agent.label} to finish, or stop it, before giving it other work.")
+        fresh = Agent(agent.engine_key, agent.cwd, role="worker", name=agent.name, workspace=agent.workspace)
+        fresh.worktree = agent.worktree
+        if agent.worktree:
+            fresh.record = agent.record  # The copy stays with one record.
+        fresh.options = Options(session_id=str(uuid4()) if agent.engine_key == "claude" else "")
+        focused = agent is self.fleet.focused
+        self.session.remove_requests(agent)
+        self.fleet.remove(agent)  # A new one, so that late events of the old process are ignored.
+        self.start(fresh, task)
+        if focused:
+            self.focus(fresh)
+        return fresh
+
     def start(self, agent, task):
         agent.mode = self.session.mode
         agent.options.instructions = self.memory.briefing_for(agent.workspace)

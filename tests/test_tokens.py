@@ -63,5 +63,21 @@ class BrainTokens(unittest.TestCase):
                                                                             "Answer to fix the login bug"]]})
 
 
+class NewTopic(unittest.TestCase):
+    def test_unrelated_work_gets_a_new_conversation_under_the_same_name(self):
+        session = FakeSession(arguments(cwd=folder(self)))
+        old = session.conductor.spawn(folder(self), "fix the tests")
+        old.engine.receive({"type": "system", "subtype": "init", "session_id": "first"})
+        session.on_engine("done", None, old)
+        new = session.conductor.renew(old, "write the docs")
+        self.assertEqual((new.name, new.cwd, new.task), (old.name, old.cwd, "write the docs"))
+        self.assertNotIn("--resume", new.engine.arguments())
+        self.assertEqual(session.fleet.workers(), [new])
+        self.assertEqual({record["task"] for record in session.memory.sessions()}, {"fix the tests", "write the docs"})
+        session.events.put(("engine", old.id, "exit", 0))
+        session.update()
+        self.assertFalse(new.failed)
+
+
 if __name__ == "__main__":
     unittest.main()
