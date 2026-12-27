@@ -8,7 +8,7 @@ from . import projects
 from .agents import NAMES
 from .conductor import Refusal
 
-HELP = ("/spawn <workspace> <task> [--codex] · /focus <name> · /stop <name|all> · /agents · Tab switches agent\n"
+HELP = ("/spawn <workspace> <task> [--codex] [--pair|--solo] · /focus <name> · /stop <name|all> · /agents · Tab switches agent\n"
         "/fork <name> [task] · /resume [name] · /merge <name> · /discard <name>\n"
         "/workspaces · /workspace add <name> [path] · /workspace remove <name> · /projects [folder]\n"
         "/mode <name> · /remember <fact> · /tasks [add <task> | done <number>]\n"
@@ -136,17 +136,19 @@ def slash(session, text):
 
 
 def spawn(session, arguments):
-    engine = "claude"
+    engine, pair = "claude", None
     words = []
     for argument in arguments:
         if argument in {"--codex", "--claude"}:
             engine = argument[2:]
+        elif argument in {"--pair", "--solo"}:
+            pair = argument == "--pair"
         else:
             words.append(argument)
     if not words:
         raise Refusal("Use /spawn <workspace> <task>.")
     directory, workspace = session.conductor.folder(words[0])
-    agent = session.conductor.spawn(directory, " ".join(words[1:]), engine=engine, workspace=workspace)
+    agent = session.conductor.spawn(directory, " ".join(words[1:]), engine=engine, workspace=workspace, pair=pair)
     session.conductor.focus(agent)
 
 

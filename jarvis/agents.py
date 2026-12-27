@@ -15,7 +15,8 @@ _ids = itertools.count(1)
 class Agent:
     """Everything that belongs to a single conversation.
 
-    ``role`` is "solo" (one engine, no conductor), "brain", "worker" or "secretary".
+    ``role`` is "solo" (one engine, no conductor), "brain", "worker", "secretary" or "partner" (a second model
+    reading along with a worker, which stays behind the scenes).
     """
 
     def __init__(self, engine_key, cwd, *, role="worker", name="", workspace="", voice_replies="summary"):
@@ -49,6 +50,7 @@ class Agent:
 
     def reset_reply(self, voice_replies):
         self.speech_text = SpeechText()
+        self.turn_text = []  # Everything said in this turn, piece by piece.
         self.turn_voice_replies = voice_replies
         self.spoken_reply = None
         self.last_reply = ""
@@ -123,6 +125,10 @@ class Fleet:
             return self.primary
         return next((agent for agent in self if agent.name.lower() == name), None)
 
+    def visible(self):
+        """The agents you are shown: all but partners."""
+        return [agent for agent in self if agent.role != "partner"]
+
     def workers(self):
         return [agent for agent in self if agent.role == "worker"]
 
@@ -135,7 +141,7 @@ class Fleet:
                     return candidate
 
     def cycle(self, step=1):
-        order = list(self.agents)
-        position = order.index(self.focused.id)
+        order = [agent.id for agent in self.visible()]
+        position = order.index(self.focused.id) if self.focused.id in order else 0
         self.focus_id = order[(position + step) % len(order)]
         return self.focused

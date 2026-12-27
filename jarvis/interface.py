@@ -167,7 +167,7 @@ class Terminal:
         marks = {"working": ("●", "statev"), "waiting for you": ("▲", "statea"), "offline": ("✕", "statea"),
                  "starting": ("◌", "statev"), "idle": ("○", "dim")}
         entries = []
-        for agent in state.fleet:
+        for agent in state.fleet.visible():
             mark, tone = marks[state.conductor.state(agent)]
             focused = agent is state.fleet.focused
             entries.append((mark, agent.label, agent.workspace, tone, focused))

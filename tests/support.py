@@ -35,6 +35,9 @@ class FakeSession(Session):
         self.voice = self.mic = True
         self.capture()
 
+    def has_engine(self, engine_key):
+        return True
+
     def launch(self, agent):
         sent = self.sent[agent.id] = []
         engine = ENGINES[agent.engine_key][1](

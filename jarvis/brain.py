@@ -20,6 +20,7 @@ in the background and report to the user directly, so never wait for them or pol
 it offers several or only similar ones, ask which. For something new, call create_project. Never guess a path.
 - Give each agent a complete, self-contained task. It cannot see this conversation.
 - Run independent pieces of work as separate agents in parallel.
+- Claude leads unless the user asks for Codex. Set pair on substantial work; do not ask the user about it.
 - Continue the same piece of work with send_agent. Give a running agent unrelated work with new_topic set.
 - Think for yourself: point out risks, say when you disagree and suggest the next step. The user decides.
 - For anything about calendar or email, call ask_secretary. The secretary answers the user directly and you \
@@ -47,6 +48,9 @@ def text(description, **extra):
 
 
 AGENT = text("Agent name, such as Atlas.")
+PAIR = {"type": "boolean", "description": "True to have a second model challenge the plan and review the result. "
+        "Worth its extra tokens for design decisions, risky or wide changes, hard bugs and anything about security; "
+        "false for small or routine work, or when the user says to work alone."}
 
 TOOLS = [
     tool("list_workspaces", "List the project folders Jarvis knows by name."),
@@ -58,15 +62,16 @@ TOOLS = [
          "it. Never reuses a folder that has something in it.", ("name",), name=text("The project's name."),
          task=text("The complete task. Omit only if the user asked for just the folder."),
          location=text("Only if the user said where: a workspace name or the path of an existing folder."),
-         engine=text("Which CLI runs it.", enum=["claude", "codex"])),
+         engine=text("Which CLI leads it.", enum=["claude", "codex"]), pair=PAIR),
     tool("list_agents", "List running agents and saved conversations that can be resumed."),
     tool("spawn_agent", "Start a new background agent on a task. Returns at once.", ("workspace", "task"),
          workspace=text("Workspace name or folder path."), task=text("The complete task."),
-         engine=text("Which CLI runs it.", enum=["claude", "codex"])),
+         engine=text("Which CLI leads it.", enum=["claude", "codex"]), pair=PAIR),
     tool("send_agent", "Send a follow-up to a running agent. It is queued if the agent is busy.",
          ("agent", "message"), agent=AGENT, message=text("What to tell it."),
          new_topic={"type": "boolean", "description": "True when this is unrelated to what the agent has been doing: "
-                    "it starts a new conversation, which uses far fewer tokens. The message must then stand alone."}),
+                    "it starts a new conversation, which uses far fewer tokens. The message must then stand alone."},
+         pair=PAIR),
     tool("check_agent", "Read an agent's state, last report, recent activity and changed files.",
          ("agent",), agent=AGENT),
     tool("fork_agent", "Start a second agent with the first one's conversation, on its own copy.", ("agent",),
@@ -163,7 +168,8 @@ def create_project(session, arguments):
     if not task:
         return f"Created {name} at {folder} and registered it. No agent was started."
     try:
-        agent = session.conductor.spawn(folder, task, workspace=name, engine=arguments.get("engine") or "claude")
+        agent = session.conductor.spawn(folder, task, workspace=name, engine=arguments.get("engine") or "claude",
+                                        pair=arguments.get("pair"))
     except Refusal as error:
         raise Refusal(f"Created {name} at {folder} and registered it, but no agent started: {error}") from error
     return f"Created {name} at {folder}. {agent.label} started there. It will report to the user."
@@ -174,7 +180,7 @@ def spawn_agent(session, arguments):
     if not session.workspaces.find(arguments["workspace"]):
         projects.allow(session, directory)
     agent = session.conductor.spawn(directory, arguments["task"], workspace=workspace,
-                                    engine=arguments.get("engine") or "claude")
+                                    engine=arguments.get("engine") or "claude", pair=arguments.get("pair"))
     copy = " on its own copy of the repository" if agent.worktree else ""
     forecast = session.progress.forecast(agent)
     return f"{agent.label} started in {workspace}{copy}. It will report to the user. {forecast}".strip()
@@ -183,11 +189,11 @@ def spawn_agent(session, arguments):
 def send_agent(session, arguments):
     agent = worker(session, arguments["agent"])
     if arguments.get("new_topic"):
-        session.conductor.renew(agent, arguments["message"])
-        return f"{agent.label} started a new conversation on it."
+        fresh = session.conductor.renew(agent, arguments["message"], arguments.get("pair"))
+        return f"{fresh.label} started a new conversation on it. {session.progress.forecast(fresh)}".strip()
     if agent.failed:
         raise Refusal(f"{agent.label} is offline. Use resume_agent after stopping it.")
-    session.dispatch(agent, arguments["message"])
+    session.conductor.give(agent, arguments["message"], arguments.get("pair"))
     return f"Sent to {agent.label}."
 
 

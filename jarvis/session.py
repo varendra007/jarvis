@@ -2,6 +2,7 @@
 
 import queue
 import re
+import shutil
 import threading
 import time
 from collections import deque
@@ -14,6 +15,7 @@ from .conductor import Conductor, Refusal
 from .engines import ENGINES, Approval, Options, Questions, user_said
 from .memory import Memory, Store
 from .mind import Mind
+from .pair import Pairs, Step
 from .progress import Progress
 from .screensaver import ASK as MUSIC_QUESTION, ScreenSaver
 from .speech import SpokenReply, gist, plain
@@ -140,6 +142,7 @@ class Session:
         self.brain = Brain(self)
         self.ledger = Ledger()
         self.progress = Progress(self)
+        self.pairs = Pairs(self)
         self.mind = Mind(self)
         # Without a home folder (tests and previews) nothing is written for later runs.
         self.saved_to = getattr(args, "home", None)
@@ -236,6 +239,9 @@ class Session:
         value = self.config.read("config.json", {}).get("compact_at", {})
         value = value.get(role, COMPACT_AT[role]) if isinstance(value, dict) else value
         return value if isinstance(value, int) and value >= 0 else COMPACT_AT[role]
+
+    def has_engine(self, engine_key):
+        return shutil.which(engine_key) is not None
 
     def engine_environment(self, engine_key):
         """Extra variables for this mode, such as a separate account for work."""
@@ -393,6 +399,8 @@ class Session:
     def narrate(self, agent):
         """Say what the agent on screen is doing. Only the newest note waits its turn."""
         note, agent.progress = gist(agent.progress), ""
+        if self.pairs.of(agent):  # Its notes are about the steps between the two; progress.py speaks instead.
+            return
         if (not note or agent is not self.fleet.focused or agent.turn_voice_replies != "summary"
                 or agent.silence_output or self.listening or self.transcribing or self.review
                 or self.requests or self.screensaver.asking or self.mic_test):
@@ -532,7 +540,7 @@ class Session:
         if self.args.demo:
             self.on_engine("ready", None, agent)
             return True
-        if agent.role != "secretary":  # Mail is read there, so it stays locked down.
+        if agent.role not in {"secretary", "partner"}:  # Those two stay locked down.
             agent.options = agent.options or Options(compact_at=self.compact_at(agent.role))
             agent.options.permission_mode = getattr(self.args, "permission_mode", "auto")
         engine = ENGINES[agent.engine_key][1](
@@ -544,7 +552,8 @@ class Session:
             agent.engine = None
             agent.failed = True
             agent.log("System", str(error))
-            self.speak("Sorry, I couldn't start that one.")
+            if agent.role != "partner":  # The work carries on without one.
+                self.speak("Sorry, I couldn't start that one.")
             return False
         return True
 
@@ -656,6 +665,8 @@ class Session:
 
     def dispatch(self, agent, text, *, voice=False):
         """Hand one request to an agent now, or queue it until it can take it."""
+        if self.pairs.hold(agent, text):
+            return
         focused = agent is self.fleet.focused
         if not agent.ready and (agent.role == "solo" or agent.failed):
             self.log("System", "Waiting for the engine. Use /engine to retry or switch."
@@ -675,12 +686,15 @@ class Session:
         focused = agent is self.fleet.focused
         if agent.role == "brain":
             self.mind.proposal = None  # A new turn moves the conversation on.
-        agent.log("You", text)
-        if not focused:
-            self.log("System", f"Sent to {agent.label}: {text}")
+        internal = isinstance(text, Step)  # Part of working on something, not a request of yours.
+        shown = text.shown if internal else text
+        if shown:
+            agent.log("You", shown)
+            if not focused:
+                self.log("System", f"Sent to {agent.label}: {shown}")
         agent.busy = True
         agent.voice_turn = voice
-        if focused:
+        if focused and not internal:
             self.listening = self.followup = False
             self.stop_speech(clear=True)
         # Only the conversation on screen is narrated as it streams.
@@ -695,7 +709,8 @@ class Session:
         if agent.role == "brain":
             self.brain.asked = text
             text = self.brain.message(text)
-        if agent.turn_voice_replies == "summary" and (self.voice or agent.role == "worker"):
+        if (agent.turn_voice_replies == "summary" and agent.role != "partner"
+                and (self.voice or agent.role == "worker")):
             agent.spoken_reply = SpokenReply()
             text = agent.spoken_reply.prompt(text)
         self.try_engine(lambda: agent.engine.prompt(text), agent)
@@ -728,6 +743,9 @@ class Session:
         return f"{agent.label}, in {agent.workspace or agent.cwd.name}: "
 
     def enqueue(self, request, agent):
+        if agent.role == "partner":  # It only reads, so there is nothing for you to allow.
+            request.respond(None if isinstance(request, Questions) else False)
+            return
         request.owner = agent.id
         self.add_request(request)
 
@@ -1238,7 +1256,8 @@ class Session:
             reopening = agent.role == "brain" and agent.options and agent.options.resume and not agent.report
             if agent.role == "worker":
                 self.memory.journal(f"{agent.label} hit an error: {data}")
-            if not (agent.silence_output or reopening):  # A failed reopen is retried, not read aloud.
+            # A failed reopen is retried, and a partner's trouble is not yours: neither is read aloud.
+            if not (agent.silence_output or reopening or agent.role == "partner"):
                 if agent.role == "worker":
                     self.announce(f"{agent.label} hit an error. {spoken(data, 200)}")
                 else:
@@ -1254,6 +1273,7 @@ class Session:
             agent.last_reply = agent.progress = agent.partial.strip()
             summarized = agent.spoken_reply and agent.spoken_reply.summary
             body = agent.partial.rstrip() if summarized else agent.partial
+            agent.turn_text.append(body.strip())
             agent.log(agent.name or "Jarvis", body)
             if agent.role == "secretary" and agent is not self.fleet.focused:
                 self.log(agent.name, body)  # Shown here; never part of the brain's own conversation.
@@ -1265,6 +1285,14 @@ class Session:
         if agent is self.fleet.focused:
             self.drop_narration()  # The answer replaces it.
         self.remove_requests(agent)
+        if self.pairs.turn_done(agent):  # One step of two models working together, not news yet.
+            if not agent.busy:
+                if agent.pending_prompts:
+                    self.send_prompt(agent, agent.pending_prompts.popleft())
+                else:
+                    agent.spoken_reply, agent.last_reply = None, ""
+            self.capture()
+            return
         if agent.reply_failed or agent.silence_output:
             self.progress.drop(agent)
         else:
@@ -1336,8 +1364,13 @@ class Session:
                 return
             agent.ready = agent.busy = False
             agent.failed = True
-            self.progress.drop(agent)
             self.remove_requests(agent)
+            if agent.role == "partner":
+                agent.log("Engine", f"Engine exited ({data}).")
+                self.pairs.gone(agent)
+                return
+            self.pairs.gone(agent)
+            self.progress.drop(agent)
             hint = "Use /engine to reconnect." if agent.role == "solo" else "It can be resumed."
             agent.log("Engine", f"Engine exited ({data}). {hint}")
             if agent.activity:
@@ -1394,6 +1427,7 @@ class Session:
             self.listening = self.followup = False
             self.capture()
         self.pump_announcements()
+        self.pairs.update()
         self.progress.update()
         self.mind.update()
         if now - self.level_at > 0.1:
