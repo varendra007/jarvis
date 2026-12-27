@@ -14,6 +14,8 @@ PERSONA = """\
 You are Jarvis, the user's assistant and the conductor of their coding agents. You run inside a voice \
 terminal, so most requests are spoken and may contain transcription mistakes.
 
+- The user talks naturally and does not know any commands. Work out what they mean and use your tools; \
+never ask them to say particular words or type a command. Ask only when you truly cannot tell what they want.
 - You do not edit files or run commands yourself. Delegate work to agents with the jarvis tools. Agents run \
 in the background and report to the user directly, so never wait for them or poll them.
 - When the workspace, the goal or the agent meant is unclear, ask with AskUserQuestion before acting.
@@ -139,6 +141,19 @@ TOOLS = [
                       "Or 'all', 'main', 'other' (not the default one), 'left', 'right', 'top', 'bottom', or a "
                       "number from the connected displays: the second screen is '2'.")),
     tool("system_status", "Battery, disk space and load of this Mac."),
+    tool("jarvis_setting", "Change how you yourself behave, when the user says so in any words.", ("what", "value"),
+         what=text("conversation: keep listening without the wake word (on/off). quiet: no unprompted remarks or "
+                   "spoken updates (on/off). speech: speaking aloud at all (on/off). replies: how agents' answers are "
+                   "read (brief/full). lookup: stop the research under way (off).",
+                   enum=["conversation", "quiet", "speech", "replies", "lookup"]),
+         value=text("The new setting.", enum=["on", "off", "brief", "full"])),
+    tool("music", "Play, pause or stop music on YouTube Music, or set its volume.", ("action",),
+         action=text("What to do.", enum=["play", "pause", "stop", "volume"]),
+         query=text("For play: the artist, song or mood. Omit for the user's usual."),
+         volume={"type": "integer", "description": "For volume: 0 to 100."}),
+    tool("briefing", "Give the user your briefing: agents, things noticed in their projects and open tasks. It is "
+         "said to them directly."),
+    tool("status_report", "How long the work under way has been going and usually takes, and the tokens used."),
     tool("open_app", "Open or bring forward an application.", ("name",), name=text("Application name.")),
     tool("open_url", "Open a web address in the default browser.", ("url",), url=text("http or https address.")),
     tool("open_path", "Open a file or folder. Anything that could run code asks the user first.", ("path",),
@@ -418,6 +433,61 @@ def cancel_schedule(session, arguments):
     return f"Cancelled: {dropped}"
 
 
+def jarvis_setting(session, arguments):
+    what, value = arguments["what"], arguments["value"]
+    wanted = {"replies": {"brief", "full"}, "lookup": {"off"}}.get(what, {"on", "off"})
+    if value not in wanted:
+        raise Refusal(f"{what} takes {' or '.join(sorted(wanted))}.")
+    if what == "conversation":
+        if value == "on" and not session.mic:
+            raise Refusal("The microphone is off.")
+        session.converse(value == "on", say=False)
+    elif what == "quiet":
+        session.mind.quiet = value == "on"
+    elif what == "speech":
+        if session.voice != (value == "on"):
+            session.toggle_voice()
+    elif what == "replies":
+        session.voice_replies = "verbose" if value == "full" else "summary"
+    else:
+        session.research.stop()
+    return f"{what} is now {value}."
+
+
+def music(session, arguments):
+    saver, action = session.screensaver, arguments["action"]
+    if action == "stop":
+        saver.stop()
+        return "Music stopped."
+    if action == "pause":
+        saver.hush()
+        return "Paused; it comes back after a quiet while."
+    if action == "volume":
+        level = arguments.get("volume")
+        if level is None or not 0 <= level <= 100:
+            raise Refusal("Give a volume from 0 to 100.")
+        saver.command(str(level))
+        return f"Volume {level}."
+    if not (session.player and getattr(session.args, "music", True) and saver.reachable()):
+        raise Refusal("Music is not available: it needs the Jarvis extension in YouTube Music, and is off when "
+                      "Jarvis was started with --no-music.")
+    if not saver.enabled():  # You asked, so an earlier "off" no longer stands.
+        saver.command("on")
+    saver.yes(" ".join(arguments.get("query", "").split()))
+    return "Starting it."
+
+
+def briefing(session, _):
+    said = session.mind.briefing()
+    session.fleet.primary.log("Jarvis", said)
+    session.speak(said)
+    return "The user has been given the briefing. Do not repeat it."
+
+
+def status_report(session, _):
+    return (session.progress.report() or "Nothing is being worked on.") + "\n" + session.ledger.report()
+
+
 def look_up(session, arguments):
     session.research.ask(arguments["question"], deep=bool(arguments.get("deep")), engine=arguments.get("engine", ""))
     return "Looking into it. The answer goes straight to the user; you will not see it."
@@ -445,7 +515,8 @@ HANDLERS = {item.__name__: item for item in (
     check_agent, fork_agent, resume_agent, interrupt_agent, stop_agent, focus_agent, merge_agent, discard_agent, relay_report,
     remember, recall, add_task, list_tasks, finish_task, switch_mode, system_status, open_app, open_url,
     open_path, notify, ask_secretary, release_control, recent_actions, look_up,
-    schedule, list_schedule, cancel_schedule)}
+    schedule, list_schedule, cancel_schedule,
+    jarvis_setting, music, briefing, status_report)}
 
 
 class Brain:
@@ -495,6 +566,10 @@ class Brain:
         parts["agents"] = "\n".join(lines)
         if session.research.question:
             parts["research"] = "Last looked up for the user: " + clip(session.research.question, 200)
+        if session.conversing:
+            parts["conversation"] = "Conversation mode is on: the user is talking without the wake word."
+        else:
+            parts["conversation"] = "Conversation mode is off."
         parts["hands"] = ("You have the user's keyboard and mouse." if session.hands.granted
                           else "You do not have the keyboard and mouse.")
         return parts

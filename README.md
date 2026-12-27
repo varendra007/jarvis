@@ -32,6 +32,8 @@ The brain cannot run commands or edit files. It has Jarvis's own tools for start
 
 To talk to a single engine as before, use `--engine codex`, `--engine claude` or `--picker`, or `/engine` while running. Without Claude Code installed, Jarvis opens the picker.
 
+**Just talk.** You do not need to learn phrases or commands: say what you want in your own words and the brain works out what to do, including keeping the conversation open, going quiet, playing music, giving you a briefing or stopping a lookup. The phrases and slash commands in this file are shortcuts that answer at once and use no tokens. What stays fixed, on purpose, is waking it, approvals, and **Jarvis, stop**. While it has your mouse, any sentence with **stop**, **wait**, **hold on** or **cancel** gives it back.
+
 ## Several agents at once
 
 Each agent is its own Codex or Claude Code process with its own folder, conversation and approvals. Start one with `/spawn <folder> <task>`; add `--codex` to use Codex. Up to four run at a time (`--max-agents`).

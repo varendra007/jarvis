@@ -37,6 +37,8 @@ COMPACT_AT = {"brain": 100_000, "worker": 150_000}
 SAYS_NAME = re.compile(r"\b(?:jarv|jerv|javi|java)", re.I)
 # How the recognizer writes "Javis", "Javas" and "Javi"; only a name right after a greeting counts.
 ALIKE = re.compile(r"^(hey|hello)([ ,]+)(?:javis|javies|javez|javas|javaas|javers|javavis|javi)\b(?!['’])", re.I)
+# While Jarvis has your mouse, any of these gives it back, however the sentence goes.
+HALT = re.compile(r"\b(?:stop|wait|hold on|hang on|cancel)\b")
 STOP = {"jarvis stop", "jarvis pause", "hey jarvis stop", "hey jarvis pause"}
 # "Stay with me" keeps Jarvis listening without its name until you end it or go quiet.
 CONVERSE = {"stay with me", "keep listening", "conversation mode", "let s talk", "lets talk"}
@@ -446,17 +448,18 @@ class Session:
         still speak up; it only waits while you are speaking."""
         return self.listening and not self.conversing
 
-    def converse(self, on, why=""):
+    def converse(self, on, why="", *, say=True):
         if on == self.conversing:
             return
         self.conversing, self.conversed = on, time.monotonic()
         self.listening = self.followup = False
         if on:
             self.log("System", "Conversation on: talk without saying my name. “That's all” ends it.")
-            self.speak("I'm with you.")
+            if say:
+                self.speak("I'm with you.")
         else:
             self.log("System", "Conversation off." + (f" {why}" if why else ""))
-            if not why:
+            if say and not why:
                 self.speak("Okay.")
         self.capture()
 
@@ -1114,6 +1117,8 @@ class Session:
         if music and (self.listening or self.screensaver.playing or consent.addressed(text) is not None):
             self.screensaver.command("on" if (music["after"] or music["before"]) == "on" else "off")
             return
+        if self.hands.granted and not self.requests and HALT.search(normalized):
+            self.hands.release()  # Then it is heard as usual.
         if self.screensaver.asking and (normalized in STOP or normalized in CANCEL):
             self.screensaver.no()
             return
