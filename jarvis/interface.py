@@ -220,6 +220,8 @@ class Terminal:
                     hint = "Voice detected · transcribing…"
                 else:
                     hint = "Say a follow-up" if state.followup else "Say your request"
+                    if state.conversing:
+                        hint = "Talk freely · “that's all” to finish"
             return "LISTENING", hint, "m", "listen"
         if state.busy:
             return "WORKING", label, "v", "work"

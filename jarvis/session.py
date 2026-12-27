@@ -37,6 +37,11 @@ SAYS_NAME = re.compile(r"\b(?:jarv|jerv|javi|java)", re.I)
 # How the recognizer writes "Javis", "Javas" and "Javi"; only a name right after a greeting counts.
 ALIKE = re.compile(r"^(hey|hello)([ ,]+)(?:javis|javies|javez|javas|javaas|javers|javavis|javi)\b(?!['’])", re.I)
 STOP = {"jarvis stop", "jarvis pause", "hey jarvis stop", "hey jarvis pause"}
+# "Stay with me" keeps Jarvis listening without its name until you end it or go quiet.
+CONVERSE = {"stay with me", "keep listening", "conversation mode", "let s talk", "lets talk"}
+CONVERSED = {"that s all", "that is all", "that s it for now", "stop listening", "go to sleep", "end conversation"}
+CONVERSATION_MINUTES = 5  # Quiet minutes after which it ends; "conversation_minutes" in config.json.
+MURMURS = {"um", "uh", "hmm", "mm", "mhm", "ah", "er"}
 CANCEL = {"jarvis cancel", "hey jarvis cancel"}
 ENGINE_NAMES = {
     "1": "codex", "one": "codex", "codex": "codex", "openai codex": "codex", "code x": "codex",
@@ -160,6 +165,8 @@ class Session:
         self.default_voice = getattr(args, "voice", "auto")
         self.open_memory()
         self.listening = False
+        self.conversing = False  # Listening without the name until you end it.
+        self.conversed = 0.0  # When the conversation last did anything.
         self.deadline = 0.0
         self.requests = deque()
         self.front = None
@@ -414,7 +421,7 @@ class Session:
         if self.pairs.of(agent):  # Its notes are about the steps between the two; progress.py speaks instead.
             return
         if (not note or agent is not self.fleet.focused or agent.turn_voice_replies != "summary"
-                or agent.silence_output or self.listening or self.transcribing or self.review
+                or agent.silence_output or self.awaiting() or self.transcribing or self.review
                 or self.requests or self.screensaver.asking or self.mic_test):
             return
         self.drop_narration()
@@ -428,9 +435,45 @@ class Session:
             self.pump_announcements()
 
     def pump_announcements(self):
-        if (self.announcements and not (self.playing or self.audio_queue or self.listening or self.transcribing
+        if (self.announcements and not (self.playing or self.audio_queue or self.awaiting() or self.transcribing
                                         or self.requests or self.screensaver.asking or self.review or self.mic_test)):
             self.speak(self.announcements.popleft())
+
+    def awaiting(self):
+        """Whether Jarvis is holding its tongue for what you are about to say. In a conversation it may
+        still speak up; it only waits while you are speaking."""
+        return self.listening and not self.conversing
+
+    def converse(self, on, why=""):
+        if on == self.conversing:
+            return
+        self.conversing, self.conversed = on, time.monotonic()
+        self.listening = self.followup = False
+        if on:
+            self.log("System", "Conversation on: talk without saying my name. “That's all” ends it.")
+            self.speak("I'm with you.")
+        else:
+            self.log("System", "Conversation off." + (f" {why}" if why else ""))
+            if not why:
+                self.speak("Okay.")
+        self.capture()
+
+    def keep_conversing(self, now):
+        if not self.conversing:
+            return
+        if not self.mic or self.screen_locked or self.mic_test:
+            self.converse(False, "The microphone or the screen went off.")
+            return
+        if self.speaking or self.transcribing or self.requests or self.fleet.primary.busy:
+            self.conversed = now
+        minutes = self.config.read("config.json", {}).get("conversation_minutes", CONVERSATION_MINUTES)
+        if now - self.conversed > minutes * 60:
+            self.converse(False, "It went quiet.")
+        elif not self.review and not self.screensaver.playing:
+            self.deadline = now + 60
+            if not self.listening:
+                self.listening = self.followup = True
+                self.capture()
 
     def silence_reply(self):
         self.silence_output = True
@@ -639,7 +682,12 @@ class Session:
                 self.select(None)
         elif command == "/wake":
             self.wake(silent=True)
+        elif command == "/talk" or (words(text).removeprefix("jarvis ") in CONVERSE and self.mic):
+            self.converse(True if command != "/talk" else not self.conversing)
+        elif self.conversing and words(text).removeprefix("jarvis ") in CONVERSED:
+            self.converse(False)
         elif command == "/sleep":
+            self.conversing = False
             self.listening = self.followup = False
             self.review = ""
             self.capture()
@@ -652,6 +700,7 @@ class Session:
                      "/voice summary or /voice verbose sets how Jarvis reads replies\n"
                      "/music on, off, 0-100 or after SECONDS sets the music offer\n"
                      "/engine picks an engine · /mic-test checks speech · /wake listens · /sleep returns to standby · /quit exits\n"
+                     "/talk (or “stay with me”) listens without the name until “that's all”\n"
                      + commands.HELP)
         elif command.startswith("/") and commands.slash(self, text):
             return
@@ -1132,9 +1181,20 @@ class Session:
                 return
         elif not self.listening or self.review:
             return
+        elif self.conversing:
+            heard = words(text).split()
+            if self.background_audio():  # Something else is talking; without the name it is not for Jarvis.
+                self.speech_feedback = "Other sound is playing: start with “Jarvis”."
+                return
+            if not heard or set(heard) <= MURMURS:
+                return
+            if not self.review_enabled and (confidence is None or confidence < 0.72):
+                self.speech_feedback = f'Didn’t catch that: “{text}”.'
+                return
         if not text:
             return
         self.last_heard = text
+        self.conversed = time.monotonic()
         if self.review_enabled or not final or confidence is None or confidence < 0.72:
             self.review = text
             self.listening = False
@@ -1466,6 +1526,7 @@ class Session:
         if self.listening and not self.speaking and now > self.deadline:
             self.listening = self.followup = False
             self.capture()
+        self.keep_conversing(now)
         self.pump_announcements()
         self.pairs.update()
         self.hands.update()
