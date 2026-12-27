@@ -19,6 +19,7 @@ from .memory import Memory, Store
 from .mind import Mind
 from .pair import Pairs, Step
 from .progress import Progress
+from .research import Research
 from .screensaver import ASK as MUSIC_QUESTION, ScreenSaver
 from .speech import SpokenReply, gist, plain
 from .usage import Ledger
@@ -145,6 +146,7 @@ class Session:
         self.ledger = Ledger()
         self.progress = Progress(self)
         self.pairs = Pairs(self)
+        self.research = Research(self)
         self.gate = Gate(self)
         self.hands = Hands(self)
         self.mind = Mind(self)
@@ -263,12 +265,13 @@ class Session:
         if primary.role == "brain" and primary.busy:
             raise Refusal("Wait for me to finish, then switch.")
         self.hands.release()
+        self.research.cancel()
         self.mode = name
         self.config.write("config.json", {**self.config.read("config.json", {}), "mode": name})
         self.open_memory()
         self.args.voice = self.mode_settings().get("voice", self.default_voice)
         for agent in self.fleet:
-            if agent.role == "secretary":  # It belongs to the account of the mode you left.
+            if agent.role in {"secretary", "research"}:  # They belong to the account of the mode you left.
                 self.remove_requests(agent)
                 self.fleet.remove(agent)
         if primary.role == "brain":
@@ -549,7 +552,7 @@ class Session:
         if self.args.demo:
             self.on_engine("ready", None, agent)
             return True
-        if agent.role not in {"secretary", "partner"}:  # Those two stay locked down.
+        if agent.role not in {"secretary", "research", "partner"}:  # Those stay locked down.
             agent.options = agent.options or Options(compact_at=self.compact_at(agent.role))
             agent.options.permission_mode = getattr(self.args, "permission_mode", "auto")
         engine = ENGINES[agent.engine_key][1](
@@ -710,8 +713,8 @@ class Session:
         agent.reset_reply(self.voice_replies if focused else "summary")
         agent.silence_output = False
         self.capture()
-        if agent.role == "worker":
-            self.progress.start(agent)
+        if agent.role in {"worker", "research"}:
+            self.progress.start(agent, "research" if agent.role == "research" else "solo")
         if self.args.demo:
             agent.demo_at = time.monotonic() + 0.7
             return
@@ -752,7 +755,7 @@ class Session:
         return f"{agent.label}, in {agent.workspace or agent.cwd.name}: "
 
     def enqueue(self, request, agent):
-        if agent.role == "partner":  # It only reads, so there is nothing for you to allow.
+        if agent.role in {"research", "partner"}:  # They only read, so there is nothing for you to allow.
             request.respond(None if isinstance(request, Questions) else False)
             return
         request.owner = agent.id
@@ -1293,8 +1296,9 @@ class Session:
             body = agent.partial.rstrip() if summarized else agent.partial
             agent.turn_text.append(body.strip())
             agent.log(agent.name or "Jarvis", body)
-            if agent.role == "secretary" and agent is not self.fleet.focused:
-                self.log(agent.name, body)  # Shown here; never part of the brain's own conversation.
+            if agent.role in {"secretary", "research"} and agent is not self.fleet.focused:
+                # Shown here; never part of the brain's own conversation.
+                self.log(agent.name if agent.role == "secretary" else "Jarvis", body)
         agent.partial = ""
 
     def finish_turn(self, agent):
@@ -1303,6 +1307,9 @@ class Session:
         if agent is self.fleet.focused:
             self.drop_narration()  # The answer replaces it.
         self.remove_requests(agent)
+        if self.research.turn_done(agent):
+            self.capture()
+            return
         if self.pairs.turn_done(agent):  # One step of two models working together, not news yet.
             if not agent.busy:
                 if agent.pending_prompts:
@@ -1319,7 +1326,7 @@ class Session:
             if agent.reply_failed and not agent.silence_output:
                 self.notice(f"{agent.label} failed.")
             elif agent.last_reply and not agent.reply_failed:
-                self.notice(f"{agent.label} finished.")
+                self.notice("Your answer is ready." if agent.role == "research" else f"{agent.label} finished.")
         reply = ""
         if agent.turn_voice_replies == "summary" and not agent.silence_output and not agent.reply_failed:
             reply = self.reply_to_speak(agent)
@@ -1328,8 +1335,12 @@ class Session:
             summary = agent.spoken_reply.summary if agent.spoken_reply else ""
             if agent.role == "brain":
                 self.brain.finished(self.memory_for(agent.mode), summary or agent.report)
+            if agent.role == "research":
+                self.research.finished(agent, agent.report)
             self.conductor.finished(agent, summary or agent.report)
-        if reply:
+        if reply and agent.role == "research":
+            self.announce(reply)  # When you are not in the middle of saying something.
+        elif reply:
             if agent.role in {"worker", "secretary"} and len(self.fleet) > 1:
                 # A name is only needed when there is more than one piece of work to tell apart.
                 named = agent.role == "secretary" or len(self.fleet.workers()) > 1
@@ -1387,7 +1398,14 @@ class Session:
                 self.hands.release()
             if agent.role == "partner":
                 agent.log("Engine", f"Engine exited ({data}).")
+                self.research.gone(agent)
                 self.pairs.gone(agent)
+                return
+            if agent.role == "research":
+                self.progress.drop(agent)
+                self.log("System", f"The lookup stopped unexpectedly ({data}).")
+                self.announce("I couldn't finish looking that up.")
+                self.capture(force=True)
                 return
             self.pairs.gone(agent)
             self.progress.drop(agent)
@@ -1451,6 +1469,7 @@ class Session:
         self.pump_announcements()
         self.pairs.update()
         self.hands.update()
+        self.research.update()
         self.progress.update()
         self.mind.update()
         if now - self.level_at > 0.1:

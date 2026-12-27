@@ -17,7 +17,7 @@ STAGES = {  # What is said on entering a stage. A stage without a line passes qu
     "review": "The work is in. Giving it a second look before I call it done.",
     "fix": "That turned up something to tighten. Fixing it now.",
 }
-DOING = {"think": "working out the approach", "revise": "working out the approach", "review": "checking it over",
+DOING = {"research": "looking into it", "think": "working out the approach", "revise": "working out the approach", "review": "checking it over",
          "fix": "fixing what the check turned up"}
 
 

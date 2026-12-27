@@ -15,8 +15,8 @@ _ids = itertools.count(1)
 class Agent:
     """Everything that belongs to a single conversation.
 
-    ``role`` is "solo" (one engine, no conductor), "brain", "worker", "secretary" or "partner" (a second model
-    reading along with a worker, which stays behind the scenes).
+    ``role`` is "solo" (one engine, no conductor), "brain", "worker", "secretary", "research" (web lookups) or
+    "partner" (a second model helping a worker or a lookup, which stays behind the scenes).
     """
 
     def __init__(self, engine_key, cwd, *, role="worker", name="", workspace="", voice_replies="summary"):
@@ -126,8 +126,8 @@ class Fleet:
         return next((agent for agent in self if agent.name.lower() == name), None)
 
     def visible(self):
-        """The agents you are shown: all but partners."""
-        return [agent for agent in self if agent.role != "partner"]
+        """The agents you are shown: all but partners and lookups."""
+        return [agent for agent in self if agent.role not in {"partner", "research"}]
 
     def workers(self):
         return [agent for agent in self if agent.role == "worker"]

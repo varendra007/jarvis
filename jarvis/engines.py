@@ -114,6 +114,7 @@ class Options:
     env: Optional[dict] = None  # Extra environment variables.
     compact_at: int = 0  # Compact the conversation at about this many tokens; 0 leaves the CLI's own limit.
     read_only: bool = False  # Codex: a sandbox that writes nothing, no way out of it and no connected tools.
+    web_search: bool = False  # Codex: live web search.
 
 
 class Engine:
@@ -147,6 +148,8 @@ class Codex(Engine):
 
     def start(self, incoming):
         flags = without_tools(self.cwd, self.environment()) if self.options.read_only else []
+        if self.options.web_search:
+            flags += ["-c", 'web_search="live"']
         self.transport = JsonProcess(["codex", *flags, "app-server", "--stdio"], self.cwd, incoming,
                                      env=self.environment())
         self.request("initialize", {

@@ -313,6 +313,7 @@ class Conductor:
             self.session.try_engine(agent.engine.interrupt, agent)
 
     def interrupt_all(self):
+        self.session.research.cancel()
         for agent in self.fleet:
             self.session.remove_requests(agent)
             self.interrupt(agent)
