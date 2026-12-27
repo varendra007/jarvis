@@ -100,15 +100,6 @@ Jarvis keeps preferences, project notes, tasks, agent reports and a journal as p
 
 When macOS prompts, allow microphone and speech recognition access for your terminal. Say **Hey Jarvis**, **Hello Jarvis**, or **Wake up buddy**. You can say the request immediately after the wake phrase or wait for **Listening** to appear. The default wake acknowledgment is silent. Two sharp claps about half a second apart also open the listening window. After a spoken turn you have about 15 seconds to ask a follow-up.
 
-While Jarvis works on an answer it can play **YouTube Music**, through the web app that Chrome installs and the **Jarvis** browser extension in `extension/jarvis`. To set it up once:
-
-1. In the Chrome profile that has the YouTube Music app, open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and pick the `extension/jarvis` folder. If you loaded it before from `extension/youtube-music`, remove that entry first.
-2. Quit and reopen YouTube Music, restart Jarvis, and have a song queued.
-
-It needs no macOS permission (no Accessibility or Automation). Developer mode is the one browser setting, because Chrome only loads an extension from a folder with it on. The extension runs on `music.youtube.com` only and talks only to Jarvis on this Mac, over `127.0.0.1:47615`. Music control is its only feature so far; [extension/jarvis/README.md](extension/jarvis/README.md) says how to add another.
-
-The music pauses before Jarvis speaks, while you talk to it, and while an approval or question waits. Jarvis resumes only what it paused itself: music you were listening to comes back afterwards, and music it started stops when it has finished thinking. A pause you make stays until you press play or type **/music on**. It does not start a song over sound from another tab or app. **/music off** or **/music on** (or say **music off**) switches it, **/music 30** sets the volume of the music Jarvis starts, **/music default** leaves YouTube Music's own volume, and `--no-music` turns it off for one run.
-
 To stop a reply early, say **Jarvis, stop**, or **Hey Jarvis** followed by what you want instead; **Esc** and **F4** still work. While it talks, Jarvis listens only for phrases with its name, with macOS echo cancellation, on your Mac, and never through a sentence of its own that says the name. Approvals and questions are not answered during playback. This needs macOS 26. Start with `--no-voice-interrupt`, or set `"voice_interrupt": false` in `~/.jarvis/config.json`, to close the microphone during playback as before, which also gives Bluetooth headsets their better playback quality. While the engine is working silently, say **Jarvis cancel** to interrupt it.
 
 By default, Codex or Claude Code writes its full reply to the terminal and gives Jarvis a short conversational summary to read aloud when the turn finishes. While it works, Jarvis also reads the opening of each progress note from the conversation on screen. The microphone pauses while it talks, and **Esc** silences the rest of that turn. Type `/voice verbose` to hear the full prose as it streams, or `/voice summary` to switch back. You can also launch with `--voice-replies verbose`. Verbose mode points you to the terminal for code blocks.
@@ -134,6 +125,23 @@ Claude Code runs in **auto mode**: most edits and commands go ahead without aski
 - **Ctrl+D** or `/quit` exits.
 - `--no-mic` and `--mute` set the initial audio state. `--text-only` skips the voice helper. `--reduced-motion` freezes the orbital field.
 - Play a local wake acknowledgment with `./run-jarvis --wake-audio /path/to/recording.wav`. Jarvis uses live macOS speech for replies and approvals.
+
+### Music
+
+Music works like a screen saver. After a quiet minute Jarvis asks **“Would you like some music?”**, and plays **YouTube Music** only if you say yes. It goes through the web app that Chrome installs and the **Jarvis** browser extension in `extension/jarvis`. To set it up once:
+
+1. In the Chrome profile that has the YouTube Music app, open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and pick the `extension/jarvis` folder.
+2. Quit and reopen YouTube Music, then restart Jarvis. **/music** shows whether they are connected.
+
+After updating Jarvis, press the reload button on the extension and quit and reopen YouTube Music: an open window keeps the old scripts.
+
+It needs no macOS permission (no Accessibility or Automation). Developer mode is the one browser setting, because Chrome only loads an extension from a folder with it on. The extension runs on `music.youtube.com` only and talks only to Jarvis on this Mac, over `127.0.0.1:47615`. [extension/jarvis/README.md](extension/jarvis/README.md) says how to add another feature.
+
+**When it asks.** A minute with nothing said to Jarvis and no use of the keyboard or mouse (**/music after 120** changes it). Agents working in the background do not count as activity. It asks once, then not again until you have come back, and at least ten minutes later. No answer in 20 seconds means no. After a “no” or a “stop” it stays quiet for an hour. It does not ask while an approval or question waits, while any application is playing sound or has a microphone open (a call), while the screen is locked, or with voice or the microphone off. Jarvis can tell all of this without a permission prompt; it learns only *that* the keyboard or mouse was used.
+
+**Answering.** “Yes”, “sure, go ahead” and the like play what was already there; otherwise your Liked music; otherwise the first pick on the home page. “Yes, play lofi” or “put on some Arijit Singh” searches for it and plays the top result, and Jarvis says so if nothing plays. A “yes” to this question never approves anything: if an approval arrives, the question is dropped and, for a moment, answering it by voice takes the name (“Jarvis, yes”).
+
+**While it plays.** The music pauses while Jarvis talks or listens, and comes back afterwards. Jarvis listens only for phrases with its name: **“Hey Jarvis”** to talk to it, **“Jarvis, stop the music”** to end it. Pausing it yourself ends it too. **/music off** and **/music on** (or say “Jarvis, music off”) switch the offer, **/music 30** sets the volume, **/music default** leaves YouTube Music's own, and `--no-music` turns all of it off for one run.
 
 ### Start hands-free
 
