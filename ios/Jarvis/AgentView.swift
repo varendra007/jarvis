@@ -32,6 +32,7 @@ struct AgentView: View {
             VStack(spacing: 16) {
                 header(agent, color)
                 core(agent, color, full)
+                UnsureCard(model: model, actions: actions)
                 ForEach(model.requests.filter { $0.agent == agent.name }) { RequestCard(request: $0, actions: actions) }
                 Panel(title: "Task") {
                     Text(agent.task.isEmpty ? "Nothing assigned." : agent.task).mono(12).foregroundStyle(Color.core)

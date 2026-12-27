@@ -58,8 +58,11 @@ def local_name():
         return ""
 
 
-def pair(home, hosts, name):
-    """Make a new key, which cuts off any phone paired before. Returns what the phone needs."""
+def pair(home, hosts, name, *, local=False):
+    """Make a new key, which cuts off any phone paired before. Returns what the phone needs.
+
+    ``local`` lets this Mac connect, which only the iPhone Simulator needs.
+    """
     key = base64.b64encode(secrets.token_bytes(32)).decode()
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = pairing_file(home)
@@ -67,7 +70,7 @@ def pair(home, hosts, name):
     with suppress(FileNotFoundError):
         staging.unlink()
     with os.fdopen(os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
-        json.dump({"key": key, "port": PORT}, file)
+        json.dump({"key": key, "port": PORT, **({"local": True} if local else {})}, file)
     staging.replace(path)
     return {"hosts": hosts, "port": PORT, "key": key, "name": name}
 
@@ -451,10 +454,13 @@ class Phone:
             yes_or_no = approval_reply(text)
             if yes_or_no is None:
                 yes_or_no = consent.plain_reply(text)
-            # A new request for an agent is not an answer to the one that waits.
-            if target and target.id != request.owner and yes_or_no is None and not isinstance(request, Questions):
+            question = isinstance(request, Questions)
+            # A new request for Jarvis or an agent is not an answer to the one that waits.
+            if yes_or_no is None and not question and session.is_fleet and commands.route(session, text, voice=True):
+                return
+            if target and target.id != request.owner and yes_or_no is None and not question:
                 session.dispatch(target, text, voice=True)
-            elif isinstance(request, Questions):
+            elif question:
                 session.answer(text)
             elif mac_only(request):
                 if yes_or_no is False:

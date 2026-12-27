@@ -74,6 +74,12 @@ enum TalkState: Equatable {
     case idle, listening, thinking, speaking
 }
 
+/// Words the Mac is not sure it heard right. Nothing is done with them until you say so.
+struct Unsure: Equatable {
+    var text: String
+    var agent: Int?
+}
+
 @Observable
 final class Model {
     var link = LinkState.unpaired
@@ -87,10 +93,11 @@ final class Model {
     var said = "" // The last thing Jarvis said to this phone.
     var heard = ""
     var notice = ""
+    var unsure: Unsure?
 
     var jarvis: AgentInfo? { agents.first { $0.primary } }
     var others: [AgentInfo] { agents.filter { !$0.primary } }
-    var running: Bool { link == .online && mac.running }
+    var running: Bool { link == .online && mac.running && mac.linked == true }
 }
 
 /// The things the screens can ask for. The live link and the demo both answer them.
@@ -99,6 +106,7 @@ struct Actions {
     var start: () -> Void = {}
     var answer: (WaitingRequest, Bool?, String?) -> Void = { _, _, _ in }
     var watch: (Int?) -> Void = { _ in }
+    var confirm: (Bool) -> Void = { _ in } // Send what was heard unclearly, or drop it.
     var forget: () -> Void = {}
 }
 

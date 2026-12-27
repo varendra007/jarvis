@@ -14,7 +14,7 @@ final class PhoneServer {
     private let home: URL
     private let queue = DispatchQueue(label: "jarvis.phone")
     private var listener: NWListener?
-    private var serving: (key: String, port: UInt16)?
+    private var serving: (key: String, port: UInt16, local: Bool)?
     private var phone: Channel?
     private var pending: [ObjectIdentifier: Channel] = [:] // Connected but not yet through the handshake.
     private var jarvis: JarvisSocket?
@@ -44,19 +44,20 @@ final class PhoneServer {
 
     var isPaired: Bool { FileManager.default.fileExists(atPath: pairingFile.path) }
 
-    private func saved() -> (key: String, port: UInt16)? {
+    /// `local` lets the iPhone Simulator, which is this Mac, connect. ./setup-phone simulator writes it.
+    private func saved() -> (key: String, port: UInt16, local: Bool)? {
         guard let data = try? Data(contentsOf: pairingFile),
               let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let key = value["key"] as? String, Data(base64Encoded: key)?.count == 32,
               let port = value["port"] as? Int, port > 0, port < 65536 else { return nil }
-        return (key, UInt16(port))
+        return (key, UInt16(port), value["local"] as? Bool == true)
     }
 
     private func tick() {
         let wanted = saved()
         if wanted?.key != serving?.key || wanted?.port != serving?.port || (wanted != nil && listener == nil) {
             unpair()
-            if let wanted = wanted { listen(key: wanted.key, port: wanted.port) }
+            if let wanted = wanted { listen(wanted) }
         }
         guard let phone = phone else { return }
         connectJarvis()
@@ -82,8 +83,9 @@ final class PhoneServer {
         jarvis?.close()
     }
 
-    private func listen(key: String, port: UInt16) {
-        guard let secret = Data(base64Encoded: key), let endpoint = NWEndpoint.Port(rawValue: port) else { return }
+    private func listen(_ pairing: (key: String, port: UInt16, local: Bool)) {
+        guard let secret = Data(base64Encoded: pairing.key),
+              let endpoint = NWEndpoint.Port(rawValue: pairing.port) else { return }
         let parameters = Link.parameters(key: secret)
         parameters.allowLocalEndpointReuse = true
         do {
@@ -98,7 +100,7 @@ final class PhoneServer {
             }
             listener.start(queue: queue)
             self.listener = listener
-            serving = (key, port)
+            serving = pairing
             log("Phone link is on")
         } catch {
             log("Phone link could not start: \(error.localizedDescription)")
@@ -136,7 +138,7 @@ final class PhoneServer {
     }
 
     private func accept(_ connection: NWConnection) {
-        if (!allowLocal && isThisMac(connection.endpoint)) || pending.count >= 8 {
+        if (!allowLocal && serving?.local != true && isThisMac(connection.endpoint)) || pending.count >= 8 {
             connection.cancel()
             return
         }

@@ -212,7 +212,12 @@ The app is signed only for this Mac and opens Jarvis from the folder it was buil
 
 ### Your iPhone
 
-The iPhone app is being built. The Mac side is in place: `/phone pair` shows a code to scan, `/phone` says whether the phone is connected, and `/phone forget` cuts it off.
+Talk to Jarvis from your iPhone while the app is open: tap to talk, tap again to send, and the reply plays on the phone. It shows your agents, what each one is doing and using, what is waiting for you, and how the Mac is doing. Nothing runs on the phone.
+
+1. `./setup-wake`, once, then restart Jarvis.
+2. `./setup-phone` installs the app on a connected iPhone (it needs Xcode, an Apple developer signing identity and Developer Mode on the phone). `./setup-phone simulator` tries it in the iPhone Simulator instead.
+3. In Jarvis, `/phone pair` shows a code; scan it in the app. `/phone` says whether the phone is connected, and `/phone forget` cuts it off.
+4. For use away from home, install Tailscale on the phone and sign in with the same account as the Mac.
 
 - **The link lives in Jarvis Wake** (run `./setup-wake` again to get it), so the phone can reach the Mac and start Jarvis when it is not running. A start from the phone does not open the Mac's microphone window.
 - **The key.** The code carries a random key, kept in `~/.jarvis/phone.json` and in the phone's Keychain. The connection is TLS with that key, which is never sent. There is no forward secrecy of its own: away from home, use Tailscale, which adds its own encryption. Pairing again replaces the key.

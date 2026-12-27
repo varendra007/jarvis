@@ -13,7 +13,7 @@ enum Demo {
         model.link = .online
         model.macName = "Studio Mac"
         model.mode = "work"
-        model.mac = MacInfo(running: screen != "offline", cpu: 37, memory: 62, battery: 84, charging: true, disk: 41,
+        model.mac = MacInfo(running: screen != "offline", linked: true, cpu: 37, memory: 62, battery: 84, charging: true, disk: 41,
                             disk_free_gb: 376)
         guard screen != "offline" else { return model }
         model.agents = [

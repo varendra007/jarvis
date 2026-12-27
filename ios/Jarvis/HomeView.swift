@@ -13,6 +13,7 @@ struct HomeView: View {
                 hero
                 if model.running {
                     spoken
+                    UnsureCard(model: model, actions: actions)
                     ForEach(model.requests) { RequestCard(request: $0, actions: actions) }
                     agents
                 } else {
@@ -81,7 +82,7 @@ struct HomeView: View {
     private var word: String {
         switch model.talk {
         case .listening: return "LISTENING"
-        case .thinking: return "THINKING"
+        case .thinking: return "SENDING"
         case .speaking: return "SPEAKING"
         case .idle: return model.requests.isEmpty ? (model.jarvis?.state == "working" ? "WORKING" : "ONLINE")
             : "DECIDE"
@@ -143,9 +144,11 @@ struct HomeView: View {
 
     private var offline: some View {
         VStack(spacing: 14) {
-            Text(model.link == .online ? "Jarvis is not running on your Mac" : "Cannot reach your Mac")
-                .mono(14, .semibold).foregroundStyle(Color.core)
-            if model.link == .online {
+            Text(headline).mono(14, .semibold).foregroundStyle(Color.core).multilineTextAlignment(.center)
+            if model.link == .online && model.mac.running {
+                Text("If this stays, quit Jarvis on the Mac and start it again.")
+                    .mono(12).foregroundStyle(Color.ash).multilineTextAlignment(.center)
+            } else if model.link == .online {
                 Button(action: actions.start) {
                     Label(model.mac.starting == true ? "STARTING…" : "START JARVIS", systemImage: "power")
                         .mono(14, .bold).kerning(2)
@@ -166,6 +169,12 @@ struct HomeView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 6)
+    }
+
+    private var headline: String {
+        if model.link == .connecting { return "Reaching your Mac…" }
+        if model.link != .online { return "Cannot reach your Mac" }
+        return model.mac.running ? "Waiting for Jarvis to answer" : "Jarvis is not running on your Mac"
     }
 
     @ViewBuilder private var system: some View {
@@ -279,6 +288,34 @@ struct RequestCard: View {
     }
 }
 
+struct UnsureCard: View {
+    let model: Model
+    let actions: Actions
+
+    var body: some View {
+        if let unsure = model.unsure {
+            Panel(title: "Did I hear that right?", color: .azure) {
+                Text(unsure.text).mono(14, .semibold).foregroundStyle(Color.core)
+                HStack(spacing: 10) {
+                    button("No, drop it", filled: false) { actions.confirm(false) }
+                    button("Yes, send", filled: true) { actions.confirm(true) }
+                }
+            }
+        }
+    }
+
+    private func button(_ title: String, filled: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title.uppercased()).mono(12, .bold).kerning(1)
+                .frame(maxWidth: .infinity).padding(.vertical, 11)
+                .foregroundStyle(filled ? Color.void : Color.azure)
+                .background(filled ? Color.azure : Color.azure.opacity(0.08))
+                .overlay(Rectangle().stroke(Color.azure.opacity(0.7), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 /// Tap to talk, tap again to send. The microphone is off the rest of the time.
 struct TalkButton: View {
     let model: Model
@@ -289,6 +326,10 @@ struct TalkButton: View {
         let live = model.talk == .listening
         let color: Color = live ? .lime : .mint
         VStack(spacing: 6) {
+            if !model.notice.isEmpty {
+                Text(model.notice).mono(12).foregroundStyle(Color.amber).multilineTextAlignment(.center)
+                    .padding(.horizontal, 20)
+            }
             Button(action: tap) {
                 ZStack {
                     TimelineView(.animation) { timeline in
@@ -310,7 +351,8 @@ struct TalkButton: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(live ? "Send" : "Talk to \(label)")
-            Caption(text: live ? "tap to send" : "tap to talk to \(label)", color: color)
+            Caption(text: live ? "tap to send" : model.talk == .thinking ? "sending to your mac" : "tap to talk to \(label)",
+                    color: color)
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 8).padding(.bottom, 4)

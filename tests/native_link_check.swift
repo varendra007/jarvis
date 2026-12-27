@@ -157,6 +157,14 @@ struct LinkCheck {
         let here = Phone(key: key, port: port)
         check("a program on this Mac cannot pose as the phone", here.closed && !here.connected)
         server.stop()
+        let simulator = try! JSONSerialization.data(withJSONObject: ["key": key.base64EncodedString(), "port": Int(port),
+                                                                     "local": true])
+        try! simulator.write(to: server.pairingFile)
+        server.start()
+        sleep(3)
+        let simulated = Phone(key: key, port: port)
+        check("unless it was paired for the Simulator", simulated.connected)
+        server.stop()
 
         print(failures == 0 ? "All link checks passed." : "\(failures) link checks failed.")
         exit(failures == 0 ? 0 : 1)

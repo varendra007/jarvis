@@ -5,35 +5,84 @@ import SwiftUI
 struct JarvisApp: App {
     var body: some Scene {
         WindowGroup {
-            RootView().preferredColorScheme(.dark)
+            Group {
+                if let screen = Demo.screen {
+                    DemoView(screen: screen)
+                } else {
+                    LiveView()
+                }
+            }
+            .preferredColorScheme(.dark)
         }
     }
 }
 
-struct RootView: View {
+/// Home and the agent screens above it.
+struct Screens: View {
+    let model: Model
+    let actions: Actions
+    @Binding var path: [Int]
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            HomeView(model: model, actions: actions, path: $path)
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(for: Int.self) { AgentView(model: model, actions: actions, id: $0) }
+        }
+        .tint(.mint)
+    }
+}
+
+struct LiveView: View {
+    @State private var live = Live()
+    @State private var path: [Int] = []
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        ZStack {
+            if live.model.link == .unpaired {
+                PairView(problem: live.model.notice) { Scanner { live.scanned($0) } }
+            } else {
+                Screens(model: live.model, actions: live.actions, path: $path)
+            }
+            // iOS keeps a picture of an app it puts away; this is what it gets.
+            if phase != .active {
+                ZStack {
+                    Backdrop()
+                    Text("J·A·R·V·I·S").mono(28, .bold).kerning(4).foregroundStyle(Color.core).glow(.mint, 10)
+                }
+            }
+        }
+        .onAppear { live.appear() }
+        .onChange(of: phase) { _, now in
+            if now == .background {
+                path = []
+                live.leave()
+            } else if now == .active {
+                live.appear()
+            }
+        }
+    }
+}
+
+struct DemoView: View {
+    let screen: String
     @State private var model: Model
     @State private var path: [Int]
-    private let screen = Demo.screen
     private let pulse = Timer.publish(every: 1.0 / 20, on: .main, in: .common).autoconnect()
 
-    init() {
-        let screen = Demo.screen
-        _model = State(initialValue: screen.map(Demo.model) ?? Model())
+    init(screen: String) {
+        self.screen = screen
+        _model = State(initialValue: Demo.model(screen))
         _path = State(initialValue: screen == "agent" ? [2] : [])
     }
 
     var body: some View {
-        // Until it is wired to the Mac, anything but a demo shows the pairing screen.
-        if screen == nil || screen == "pair" {
+        if screen == "pair" {
             PairView { Color.black.opacity(0.35) }
         } else {
-            NavigationStack(path: $path) {
-                HomeView(model: model, actions: actions, path: $path)
-                    .toolbar(.hidden, for: .navigationBar)
-                    .navigationDestination(for: Int.self) { AgentView(model: model, actions: actions, id: $0) }
-            }
-            .tint(.mint)
-            .onReceive(pulse) { _ in breathe() }
+            Screens(model: model, actions: actions, path: $path)
+                .onReceive(pulse) { _ in breathe() }
         }
     }
 

@@ -119,6 +119,13 @@ class Remote(unittest.TestCase):
         self.phone.receive({"type": "answer", "request": number, "allow": True})
         self.assertEqual(answers, [True])
 
+    def test_asking_something_else_while_a_decision_waits_is_not_taken_as_an_answer(self):
+        _request, answers = self.ask()
+        self.say("what is everyone doing")
+        self.assertEqual(answers, [])
+        self.assertTrue(any("No agents" in line for line in self.voiced))
+        self.assertNotIn("yes or no", " ".join(self.voiced))
+
     def test_what_destroys_work_is_only_declined_from_the_phone(self):
         request, answers = self.ask(destructive=True)
         view = self.phone.request_view(request)

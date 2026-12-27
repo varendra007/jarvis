@@ -1,0 +1,75 @@
+#!/bin/sh
+# Build the Jarvis iPhone app.
+#
+#   ./setup-phone             sign it and install it on the connected iPhone
+#   ./setup-phone simulator   install it in the iPhone Simulator and pair it with this Mac
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+work="$root/.build/ios"
+bundle=${JARVIS_BUNDLE:-local.jarvis.phone}
+action=${1:-device}
+
+build() {
+    log="$root/.build/phone-build.log"
+    mkdir -p "$root/.build"
+    if ! xcodebuild -project "$root/ios/Jarvis.xcodeproj" -scheme Jarvis -derivedDataPath "$work" \
+        PRODUCT_BUNDLE_IDENTIFIER="$bundle" "$@" build >"$log" 2>&1; then
+        grep -E "error:" "$log" | head -5 >&2
+        printf 'The build failed. All of it is in %s\n' "$log" >&2
+        exit 1
+    fi
+}
+
+case $action in
+    simulator)
+        device=$(xcrun simctl list devices booted | sed -n 's/.*iPhone[^(]*(\([0-9A-F-]*\)) (Booted).*/\1/p' | head -1)
+        if [ -z "$device" ]; then
+            device=$(xcrun simctl list devices available | sed -n 's/.*iPhone[^(]*(\([0-9A-F-]*\)).*/\1/p' | head -1)
+            [ -n "$device" ] || { printf '%s\n' 'No iPhone Simulator. Run: xcodebuild -downloadPlatform iOS' >&2; exit 1; }
+            xcrun simctl boot "$device"
+        fi
+        build -destination "platform=iOS Simulator,id=$device" CODE_SIGNING_ALLOWED=NO
+        xcrun simctl install "$device" "$work/Build/Products/Debug-iphonesimulator/Jarvis.app"
+        xcrun simctl terminate "$device" "$bundle" >/dev/null 2>&1 || true
+        # A new key each time, which also cuts off a real phone. It is passed in the environment, not as an argument.
+        SIMCTL_CHILD_JARVIS_PAIRING=$(cd "$root" && python3 -c '
+import json, os
+from pathlib import Path
+from jarvis import phone
+home = Path(os.environ.get("JARVIS_HOME", "~/.jarvis")).expanduser().resolve()
+print(json.dumps(phone.pair(home, ["127.0.0.1"], "This Mac", local=True)))')
+        export SIMCTL_CHILD_JARVIS_PAIRING
+        xcrun simctl launch "$device" "$bundle" >/dev/null
+        open "$(xcode-select -p)/../Applications/DeviceHub.app" 2>/dev/null \
+            || open "$(xcode-select -p)/Applications/Simulator.app" 2>/dev/null || true
+        printf '%s\n' 'Jarvis is in the Simulator and paired with this Mac. Run /phone forget to unpair it.' ;;
+    device)
+        team=$(security find-certificate -c "Apple Development" -p 2>/dev/null \
+            | openssl x509 -noout -subject 2>/dev/null | sed -n 's|.*OU *= *\([A-Z0-9]\{10\}\).*|\1|p')
+        team=${JARVIS_TEAM:-$team}
+        [ -n "$team" ] || { printf '%s\n' 'No Apple Development signing identity. Add your account in Xcode.' >&2; exit 1; }
+        list=$(mktemp)
+        xcrun devicectl list devices -j "$list" >/dev/null 2>&1 || true
+        phone=$(python3 -I -c '
+import json, sys
+for device in json.load(open(sys.argv[1]))["result"]["devices"]:
+    hardware, connection = device.get("hardwareProperties", {}), device.get("connectionProperties", {})
+    if hardware.get("reality") == "physical" and hardware.get("deviceType") == "iPhone" \
+            and connection.get("pairingState") == "paired":
+        print(device["identifier"], device.get("deviceProperties", {}).get("developerModeStatus", ""))
+        break' "$list")
+        rm -f "$list"
+        [ -n "$phone" ] || { printf '%s\n' 'No iPhone. Connect it with a cable, unlock it and trust this Mac.' >&2; exit 1; }
+        identifier=${phone%% *}
+        if [ "${phone#* }" = disabled ]; then
+            printf '%s\n' 'Turn on Developer Mode on the iPhone first: Settings > Privacy & Security > Developer Mode.' >&2
+            exit 1
+        fi
+        build -destination "generic/platform=iOS" -allowProvisioningUpdates DEVELOPMENT_TEAM="$team"
+        xcrun devicectl device install app --device "$identifier" "$work/Build/Products/Debug-iphoneos/Jarvis.app"
+        printf '%s\n' 'Installed. Open Jarvis on the phone, then type /phone pair in Jarvis on this Mac.' ;;
+    *)
+        printf 'Usage: %s [simulator]\n' "$0" >&2
+        exit 2 ;;
+esac
