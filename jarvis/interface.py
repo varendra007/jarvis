@@ -266,6 +266,8 @@ class Terminal:
         accent = f"{prefix}3"
         clock = datetime.now().strftime("%H:%M")
         header = f" {label}  /  {runtime} " if runtime else f" {label} "
+        if state.hands.granted:
+            header = " HANDS ON " + header
         self.put(1, left + 1, "◈  J A R V I S", "brand", True)
         self.put(1, right - len(clock), clock, "time")
         self.put(1, max(left + 17, right - len(clock) - len(header) - 3), header, "tag", limit=right - left - 27)

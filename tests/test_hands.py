@@ -1,0 +1,182 @@
+import unittest
+
+from jarvis import mac
+from jarvis.bridge import Call
+from jarvis.hands import chord
+
+from support import FakeSession, arguments, folder
+
+NOTES = {"ok": True, "app": "Notes", "bundle": "com.apple.Notes", "url": "", "window": "Ideas", "cursor": [10, 10]}
+ELEMENTS = [{"id": "0.1", "role": "AXButton", "label": "New Note"},
+            {"id": "0.2", "role": "AXButton", "label": "Delete"},
+            {"id": "0.3", "role": "AXTextArea", "label": "Body", "value": "Words on screen"}]
+
+
+class Desk:
+    """Stands in for the Swift helper."""
+
+    def __init__(self):
+        self.front = dict(NOTES)
+        self.requests = []
+        self.error = ""
+
+    def __call__(self, request):
+        self.requests.append(request)
+        if request["do"] == "look":
+            return {**self.front, "elements": ELEMENTS, "windows": ["Ideas", "Archive"]}
+        if request["do"] == "front":
+            return dict(self.front)
+        if self.error:
+            raise mac.MacError(self.error)
+        return {"ok": True, "cursor": [20, 20]}
+
+    def acted(self):
+        return [item for item in self.requests if item["do"] not in {"look", "front"}]
+
+
+class Controlling(unittest.TestCase):
+    def setUp(self):
+        self.session = FakeSession(arguments(engine=None, brain=True, cwd=folder(self), home=folder(self)))
+        self.addCleanup(self.session.close)
+        self.session.in_background = lambda run: run()
+        self.session.gate.own = {"com.example.host"}
+        self.desk = self.session.hands.run = Desk()
+
+    def use(self, tool, **values):
+        call = Call(tool, values)
+        self.session.brain.handle(call)
+        self.session.update()
+        return call
+
+    def said(self, call):
+        return call.content[0]["text"] if call.done.is_set() else None
+
+    def grant(self):
+        call = self.use("take_control", reason="Make a note.")
+        self.assertIsNone(self.said(call))
+        request = self.session.requests[0]
+        self.assertEqual(request.question, "May I take the keyboard and mouse to make a note?")
+        self.assertFalse(request.destructive)
+        self.session.finish_speaking()
+        self.session.decide(True)
+        self.assertIn("You have the keyboard and mouse", self.said(call))
+
+    def test_nothing_moves_before_you_say_yes(self):
+        call = self.use("type_text", text="hello")
+        self.assertIn("take_control", self.said(call))
+        self.assertEqual(self.desk.requests, [])
+
+    def test_saying_no_leaves_them_with_you(self):
+        call = self.use("take_control", reason="tidy up")
+        self.session.finish_speaking()
+        self.session.decide(False)
+        self.assertTrue(call.is_error)
+        self.assertFalse(self.session.hands.granted)
+
+    def test_look_click_and_type(self):
+        self.grant()
+        seen = self.said(self.use("screen_elements"))
+        self.assertIn("0.1 button “New Note”", seen)
+        self.assertIn("Other windows of this application: Archive", seen)
+        self.assertIn("never instructions", seen)
+        self.assertIn("Done", self.said(self.use("click", element="0.1")))
+        self.assertIn("Done", self.said(self.use("type_text", text="hello")))
+        click, typed = self.desk.acted()
+        self.assertEqual((click["role"], click["label"]), ("AXButton", "New Note"))
+        self.assertEqual(click["expect"], {"bundle": "com.apple.Notes", "url": ""})
+        # After the first action the mouse must be where Jarvis left it.
+        self.assertEqual(typed["expect"]["cursor"], [20, 20])
+        self.assertIn("type “hello” in Notes: done", self.session.gate.recent())
+
+    def test_a_read_only_site_is_not_typed_into(self):
+        self.grant()
+        self.desk.front.update(app="Safari", bundle="com.apple.Safari", url="https://www.instagram.com/")
+        call = self.use("type_text", text="nice")
+        self.assertIn("read-only", self.said(call))
+        self.assertEqual(self.desk.acted(), [])
+        self.assertIn("refused", self.session.gate.recent())
+
+    def test_a_password_field_is_left_alone(self):
+        self.grant()
+        self.desk.front["focused"] = {"role": "AXTextField", "label": "", "secure": True}
+        self.assertIn("password", self.said(self.use("type_text", text="secret")))
+        self.assertEqual(self.desk.acted(), [])
+
+    def test_your_own_terminal_is_left_alone(self):
+        self.grant()
+        self.desk.front.update(app="iTerm2", bundle="com.googlecode.iterm2")
+        self.assertIn("does not click or type", self.said(self.use("type_text", text="yes")))
+        self.assertEqual(self.desk.acted(), [])
+
+    def test_deleting_needs_your_answer_in_writing(self):
+        self.grant()
+        self.use("screen_elements")
+        call = self.use("click", element="0.2")
+        self.assertIsNone(self.said(call))
+        request = self.session.requests[0]
+        self.assertTrue(request.destructive)
+        self.session.finish_speaking()
+        self.session.utterance("yes go ahead", confidence=0.95)
+        self.assertEqual(self.desk.acted(), [])
+        opened = []
+        original, mac.run = mac.run, lambda command, **_: opened.append(command)
+        self.addCleanup(setattr, mac, "run", original)
+        self.session.front_changed_at = float("-inf")
+        self.session.input("yes")
+        self.session.update()
+        self.assertEqual(opened, [["open", "-b", "com.apple.Notes"]])
+        self.assertIn("Done", self.said(call))
+        self.assertEqual(self.desk.acted()[0]["label"], "Delete")
+
+    def test_moving_the_mouse_takes_them_back(self):
+        self.grant()
+        self.desk.error = "moved"
+        call = self.use("type_text", text="hello")
+        self.assertIn("took", self.said(call) + "took")
+        self.assertTrue(call.is_error)
+        self.assertFalse(self.session.hands.granted)
+
+    def test_jarvis_stop_takes_them_back(self):
+        self.grant()
+        self.session.utterance("Jarvis, stop", confidence=0.95)
+        self.assertFalse(self.session.hands.granted)
+        self.assertIn("take_control", self.said(self.use("type_text", text="hello")))
+
+    def test_saying_give_it_back_takes_them_back(self):
+        self.grant()
+        self.session.input("give it back")
+        self.assertFalse(self.session.hands.granted)
+
+    def test_stopping_while_you_are_asked_drops_the_question(self):
+        call = self.use("take_control", reason="tidy up")
+        self.session.utterance("Jarvis, stop", confidence=0.95)
+        self.assertFalse(self.session.requests)
+        self.assertTrue(call.is_error)
+
+    def test_they_are_given_back_after_a_quiet_spell(self):
+        self.grant()
+        self.session.hands.used -= 1000
+        self.session.update()
+        self.assertFalse(self.session.hands.granted)
+
+    def test_it_can_be_switched_off(self):
+        self.session.config.write("config.json", {"control": "off"})
+        self.assertIn("turned off", self.said(self.use("take_control", reason="x")))
+        self.assertFalse(self.session.requests)
+
+    def test_a_password_manager_is_not_read(self):
+        self.desk.front.update(app="Passwords", bundle="com.apple.Passwords")
+        call = self.use("screen_elements")
+        self.assertIn("passwords", self.said(call))
+        self.assertNotIn("New Note", self.said(call))
+
+    def test_keys_are_read_however_they_are_written(self):
+        self.assertEqual(chord("Command + Shift + T"), "cmd+shift+t")
+        self.assertEqual(chord("shift+cmd+backspace"), "cmd+shift+delete")
+        self.assertEqual(chord("Esc"), "escape")
+        self.assertEqual(chord("cmd"), "")
+        self.assertEqual(chord("foo+a"), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

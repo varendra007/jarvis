@@ -56,7 +56,7 @@ WEIGHTY = re.compile(
     r"pay|buy|purchase|order now|place order|checkout|check out|transfer|merge|deploy|terminate|destroy|drop|revoke|"
     r"authori[sz]e|allow|grant|sign out|log out|don.t save|replace)\b", re.I)
 WEIGHTY_KEYS = {"cmd+delete", "cmd+forwarddelete", "cmd+shift+delete", "cmd+option+delete", "cmd+return",
-                "cmd+enter", "cmd+shift+d"}
+                "cmd+enter", "cmd+shift+d", "cmd+q"}
 # What still works where Jarvis only reads: moving through a page, and leaving it.
 READING_KEYS = {"up", "down", "pageup", "pagedown", "home", "end", "cmd+t", "cmd+w", "cmd+[", "cmd+]"}
 

@@ -14,6 +14,7 @@ from .brain import Brain
 from .conductor import Conductor, Refusal
 from .engines import ENGINES, Approval, Options, Questions, user_said
 from .gate import Gate
+from .hands import Hands
 from .memory import Memory, Store
 from .mind import Mind
 from .pair import Pairs, Step
@@ -145,6 +146,7 @@ class Session:
         self.progress = Progress(self)
         self.pairs = Pairs(self)
         self.gate = Gate(self)
+        self.hands = Hands(self)
         self.mind = Mind(self)
         # Without a home folder (tests and previews) nothing is written for later runs.
         self.saved_to = getattr(args, "home", None)
@@ -260,6 +262,7 @@ class Session:
         primary = self.fleet.primary
         if primary.role == "brain" and primary.busy:
             raise Refusal("Wait for me to finish, then switch.")
+        self.hands.release()
         self.mode = name
         self.config.write("config.json", {**self.config.read("config.json", {}), "mode": name})
         self.open_memory()
@@ -355,6 +358,8 @@ class Session:
             else:
                 self.screensaver.no()
             return
+        if action in {"stop", "cancel"}:
+            self.hands.release()
         if action == "music":  # "Stop the music", said over Jarvis's voice.
             self.screensaver.stop()
         if action in {"stop", "music"}:
@@ -373,6 +378,8 @@ class Session:
         if self.capture_mode != "music":
             return
         self.screensaver.engaged()
+        if action in {"stop", "cancel"}:
+            self.hands.release()
         if action == "music":
             self.screensaver.stop()
         elif action == "stop":
@@ -778,6 +785,13 @@ class Session:
         if first:
             self.ask()
 
+    def withdraw(self, key):
+        """Take back something Jarvis itself asked."""
+        front = self.requests[0] if self.requests else None
+        self.requests = deque(item for item in self.requests if item.key != key)
+        if front is not None and (not self.requests or self.requests[0] is not front):
+            self.ask()
+
     def remove_requests(self, agent, key=None):
         """Drop one agent's pending requests and leave everyone else's in place."""
         if not self.requests:
@@ -1052,6 +1066,8 @@ class Session:
         if self.screensaver.pause_phrase(text):
             self.screensaver.hush()
             return
+        if normalized in STOP or normalized in CANCEL or normalized in commands.STOP_ALL:
+            self.hands.release()
         if normalized in STOP:
             if self.screensaver.playing and not self.playing:
                 self.screensaver.hush()
@@ -1367,6 +1383,8 @@ class Session:
             agent.ready = agent.busy = False
             agent.failed = True
             self.remove_requests(agent)
+            if agent.role == "brain":
+                self.hands.release()
             if agent.role == "partner":
                 agent.log("Engine", f"Engine exited ({data}).")
                 self.pairs.gone(agent)
@@ -1396,6 +1414,8 @@ class Session:
                     self.on_process(agent, event, data)
             elif source == "tool":
                 self.brain.handle(data)
+            elif source == "later":
+                data()
             elif source == "window":
                 self.log("System", data)
             elif source == "seen":
@@ -1430,6 +1450,7 @@ class Session:
             self.capture()
         self.pump_announcements()
         self.pairs.update()
+        self.hands.update()
         self.progress.update()
         self.mind.update()
         if now - self.level_at > 0.1:
@@ -1447,6 +1468,7 @@ class Session:
                 ), agent)
 
     def cancel(self):
+        self.hands.release()
         if self.mic_test:
             self.toggle_mic_test()
         elif self.review:
@@ -1467,6 +1489,7 @@ class Session:
             self.capture()
 
     def close(self):
+        self.hands.release()
         if self.player:
             self.player.close()
         self.mind.close()

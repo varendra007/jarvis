@@ -13,6 +13,7 @@ HELP = ("/spawn <workspace> <task> [--codex] [--pair|--solo] · /focus <name> ·
         "/workspaces · /workspace add <name> [path] · /workspace remove <name> · /projects [folder]\n"
         "/mode <name> · /remember <fact> · /tasks [add <task> | done <number>]\n"
         "/brief · /quiet · /thoughts · /usage · /workspace test <name> <command>\n"
+        "/actions shows what Jarvis did with the keyboard and mouse · /hands off takes them back\n"
         "Start with an agent's name to talk to it: “Atlas, run the tests” or “Secretary, what's today?”")
 STOP_ALL = {"jarvis stop all", "hey jarvis stop all", "jarvis stop everyone", "jarvis stop everything"}
 
@@ -30,6 +31,8 @@ SAVED = re.compile(r"^(?P<verb>fork|resume|merge|discard) (?P<name>(?:%s)(?: \d+
 PROGRESS = {"how s it going", "how is it going", "how long", "how long will it take", "how much longer",
             "how long is it going to take", "progress", "any progress", "are you done", "are you still working",
             "what are you up to", "what are you doing", "what s happening", "what s going on", "where are we"}
+HANDS_OFF = {"hands off", "take your hands off", "give it back", "give me back control", "release control",
+             "stop controlling", "let go"}
 USAGE = {"usage", "token usage", "how many tokens", "how many tokens have we used"}
 BRIEF = {"brief me", "give me a briefing", "what did i miss", "briefing"}
 HUSH = {"be quiet", "quiet mode", "stop interrupting", "do not disturb"}
@@ -64,6 +67,8 @@ def route(session, text, *, voice=False):
                 session.listening = False
                 session.capture()
                 return True
+        if phrase.removeprefix("jarvis ") in HANDS_OFF and session.hands.release():
+            return True
         if phrase in USAGE:
             report(session, session.ledger.report(), voice=voice)
             return True
@@ -117,6 +122,19 @@ def route(session, text, *, voice=False):
         report(session, str(error), voice=voice)
         return True
     return False
+
+
+def actions(session, rest):
+    report(session, session.gate.recent(), voice=False)
+
+
+def hands(session, rest):
+    if rest.strip() == "off":
+        if not session.hands.release():
+            report(session, "I don't have them.", voice=False)
+    else:
+        report(session, "I have your keyboard and mouse." if session.hands.granted
+               else "Your keyboard and mouse are yours. I ask before using them.", voice=False)
 
 
 def slash(session, text):
@@ -265,7 +283,7 @@ def thoughts(session, arguments):
 
 
 COMMANDS = {
-    "/usage": usage, "/brief": brief, "/quiet": quiet, "/thoughts": thoughts,
+    "/usage": usage, "/actions": actions, "/hands": hands, "/brief": brief, "/quiet": quiet, "/thoughts": thoughts,
     "/mode": mode, "/remember": remember, "/tasks": tasks,
     "/spawn": spawn, "/focus": focus, "/stop": stop, "/agents": agents, "/status": agents,
     "/fork": fork, "/resume": resume, "/merge": merge, "/discard": discard,
