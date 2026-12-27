@@ -347,6 +347,8 @@ class Pairs:
         named = len(session.fleet.workers()) > 1
         session.fleet.primary.log("Jarvis", f"{lead.label} finished: {spoken}" if named else f"Done. {spoken}")
         session.announce(f"{lead.label} is done. {spoken}" if named else f"That's done. {spoken}")
+        if not pair.held:
+            session.schedule.agent_finished(lead, False)
         if pair.held:  # Said too late for any step.
             session.dispatch(lead, "\n".join(pair.held))
 

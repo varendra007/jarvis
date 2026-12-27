@@ -20,6 +20,7 @@ from .mind import Mind
 from .pair import Pairs, Step
 from .progress import Progress
 from .research import Research
+from .schedule import Schedule
 from .screensaver import ASK as MUSIC_QUESTION, ScreenSaver
 from .speech import SpokenReply, gist, plain
 from .usage import Ledger
@@ -152,6 +153,7 @@ class Session:
         self.progress = Progress(self)
         self.pairs = Pairs(self)
         self.research = Research(self)
+        self.schedule = Schedule(self)
         self.gate = Gate(self)
         self.hands = Hands(self)
         self.mind = Mind(self)
@@ -1412,6 +1414,8 @@ class Session:
                 self.speak(reply)
         agent.spoken_reply = None
         agent.last_reply = ""
+        if agent.role == "worker" and not agent.pending_prompts:
+            self.schedule.agent_finished(agent, agent.reply_failed or agent.silence_output)
         if agent.role == "brain" and self.next_mode:
             name, self.next_mode = self.next_mode, ""
             waiting = list(agent.pending_prompts)
@@ -1469,6 +1473,8 @@ class Session:
                 return
             self.pairs.gone(agent)
             self.progress.drop(agent)
+            if agent.role == "worker":
+                self.schedule.agent_finished(agent, True)
             hint = "Use /engine to reconnect." if agent.role == "solo" else "It can be resumed."
             agent.log("Engine", f"Engine exited ({data}). {hint}")
             if agent.activity:
@@ -1531,6 +1537,7 @@ class Session:
         self.pairs.update()
         self.hands.update()
         self.research.update()
+        self.schedule.update()
         self.progress.update()
         self.mind.update()
         if now - self.level_at > 0.1:

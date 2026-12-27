@@ -14,6 +14,7 @@ HELP = ("/spawn <workspace> <task> [--codex] [--pair|--solo] · /focus <name> ·
         "/mode <name> · /remember <fact> · /tasks [add <task> | done <number>]\n"
         "/brief · /quiet · /thoughts · /usage · /workspace test <name> <command>\n"
         "/actions shows what Jarvis did with the keyboard and mouse · /hands off takes them back\n"
+        "/schedule [cancel <number>] · /talk\n"
         "Start with an agent's name to talk to it: “Atlas, run the tests” or “Secretary, what's today?”")
 STOP_ALL = {"jarvis stop all", "hey jarvis stop all", "jarvis stop everyone", "jarvis stop everything"}
 
@@ -135,6 +136,15 @@ def hands(session, rest):
     else:
         report(session, "I have your keyboard and mouse." if session.hands.granted
                else "Your keyboard and mouse are yours. I ask before using them.", voice=False)
+
+
+def schedule(session, rest):
+    verb, _, which = rest.strip().partition(" ")
+    if verb == "cancel":
+        dropped = session.schedule.cancel(which)
+        report(session, f"Cancelled: {dropped}" if dropped else "That does not match exactly one.", voice=False)
+    else:
+        report(session, session.schedule.listing(), voice=False)
 
 
 def slash(session, text):
@@ -283,7 +293,7 @@ def thoughts(session, arguments):
 
 
 COMMANDS = {
-    "/usage": usage, "/actions": actions, "/hands": hands, "/brief": brief, "/quiet": quiet, "/thoughts": thoughts,
+    "/usage": usage, "/actions": actions, "/schedule": schedule, "/hands": hands, "/brief": brief, "/quiet": quiet, "/thoughts": thoughts,
     "/mode": mode, "/remember": remember, "/tasks": tasks,
     "/spawn": spawn, "/focus": focus, "/stop": stop, "/agents": agents, "/status": agents,
     "/fork": fork, "/resume": resume, "/merge": merge, "/discard": discard,
