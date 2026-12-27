@@ -4,6 +4,7 @@ import itertools
 import json
 import os
 import re
+import subprocess
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
@@ -57,6 +58,26 @@ def only_reads(tool, payload, cwd):
     return tool.startswith("mcp__") and reading.mcp(tool)
 
 
+# Codex's connected tools work outside its file sandbox, so a session that may only read gets none of them.
+NO_REACH = ("plugins", "apps", "computer_use", "browser_use", "browser_use_external", "in_app_browser")
+
+
+def without_tools(cwd, env):
+    """Codex arguments that switch every connected tool off. OSError when they cannot all be listed."""
+    flags = [part for name in NO_REACH for part in ("-c", f"features.{name}=false")]
+    try:
+        listed = subprocess.run(["codex", *flags, "mcp", "list", "--json"], cwd=cwd, env=env, capture_output=True,
+                                text=True, timeout=15, check=True)
+        servers = [server["name"] for server in json.loads(listed.stdout) if server.get("enabled")]
+    except (subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise OSError(f"Codex's connected tools could not be listed: {error}") from error
+    for name in servers:
+        if not re.fullmatch(r"[\w-]+", name):
+            raise OSError(f"The connected tool {name!r} cannot be switched off.")
+        flags += ["-c", f"mcp_servers.{name}.enabled=false"]
+    return flags
+
+
 def describe(value):
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
 
@@ -92,6 +113,7 @@ class Options:
     permission_mode: str = "auto"  # Claude: "manual" asks before every action that is not allowed.
     env: Optional[dict] = None  # Extra environment variables.
     compact_at: int = 0  # Compact the conversation at about this many tokens; 0 leaves the CLI's own limit.
+    read_only: bool = False  # Codex: a sandbox that writes nothing, no way out of it and no connected tools.
 
 
 class Engine:
@@ -124,7 +146,8 @@ class Codex(Engine):
         self.counted = None  # The thread's token total already passed on.
 
     def start(self, incoming):
-        self.transport = JsonProcess(["codex", "app-server", "--stdio"], self.cwd, incoming,
+        flags = without_tools(self.cwd, self.environment()) if self.options.read_only else []
+        self.transport = JsonProcess(["codex", *flags, "app-server", "--stdio"], self.cwd, incoming,
                                      env=self.environment())
         self.request("initialize", {
             "clientInfo": {"name": "jarvis_terminal", "title": "Jarvis Terminal", "version": "0.1.0"},
@@ -146,6 +169,8 @@ class Codex(Engine):
             "cwd": self.cwd, "approvalPolicy": "on-request",
             "approvalsReviewer": "user", "sandbox": "workspace-write",
         }
+        if self.options.read_only:
+            params.update(approvalPolicy="never", sandbox="read-only")
         if self.options.model:
             params["model"] = self.options.model
         if self.options.instructions:
