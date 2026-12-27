@@ -10,7 +10,11 @@
 
   function summary() {
     const states = [...pages.values()];
+    const asked = states.filter((state) => state.started).sort((a, b) => b.started - a.started)[0] || {};
     return {
+      api: 2,  // What this extension understands. Jarvis asks you to reload an older one.
+      started: asked.started,
+      result: asked.result,
       playing: states.some((state) => state.playing),
       userPaused: states.some((state) => state.userPaused),
       track: states.some((state) => state.track),
@@ -18,14 +22,12 @@
     };
   }
 
-  // Only one page may start music, and none while anything is already making sound.
-  async function deliver(next) {
-    const audible = await chrome.tabs.query({ audible: true });  // Needs no permission.
+  // Only one page is asked to start music: the installed app if it is open, and one with a song in it first.
+  function deliver(next) {
     const ports = [...pages.keys()];
-    const ready = ports.filter((port) => pages.get(port).track);
-    const starter = ready.find((port) => pages.get(port).app) || ready[0];
-    const free = !audible.length && !summary().playing;
-    for (const port of ports) port.postMessage({ ...next, mayStart: next.mayStart !== false && free && port === starter });
+    const rank = (port) => (pages.get(port).app ? 2 : 0) + (pages.get(port).track ? 1 : 0);
+    const starter = [...ports].sort((a, b) => rank(b) - rank(a))[0];
+    for (const port of ports) port.postMessage({ ...next, start: port === starter ? next.start : null });
   }
 
   async function post(body) {
@@ -42,11 +44,12 @@
         const next = await post({ seq: order ? order.seq : -1, wait: true, ...summary() });
         if (!order || next.seq !== order.seq) {
           order = next;
-          await deliver(order);
+          deliver(order);
         }
+        chrome.runtime.getPlatformInfo(() => {});  // Any call keeps this worker from being stopped as idle.
       } catch {
         // Jarvis is not running. Stop what it started and give back what it paused.
-        if (order) await deliver({ ...order, mode: "idle" });
+        if (order) deliver({ ...order, mode: "idle", start: null, stop: 0 });
         order = null;
         await sleep(3000);
       }
@@ -70,9 +73,12 @@
   chrome.runtime.onConnect.addListener((port) => {
     if (port.name !== "youtube-music") return;  // Another feature's page.
     pages.set(port, {});
+    let joined = false;
     port.onMessage.addListener((state) => {
       const before = JSON.stringify(summary());
       pages.set(port, state);
+      if (!joined && order) deliver(order);  // A page opened after the last change has not heard it.
+      joined = true;
       if (order && before !== JSON.stringify(summary())) post({ seq: order.seq, ...summary() }).catch(() => {});
       ask();
       listen();

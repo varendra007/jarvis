@@ -1,17 +1,16 @@
-// Decides when to play and pause the one player on the page. The rules:
-//  - Jarvis resumes only music it paused itself, or starts a queued song when you have not paused it.
-//  - A pause you made stays until you press play, or tell Jarvis "/music on".
-//  - Music Jarvis started is paused again when it stops thinking. Music you were playing is given back.
-function createController({ video, later = (run) => setTimeout(run, 700), changed = () => {} }) {
-  let held = null;          // "user" or "jarvis": music Jarvis paused and may resume.
+// Decides when to pause and give back the one player on the page. The rules:
+//  - Jarvis never starts music here. starter.js does, and only after you said yes.
+//  - It pauses while Jarvis or you are talking, and gives back only what it paused itself.
+//  - "Stop the music" pauses it and forgets it. A pause you make stays.
+function createController({ video, later = (run) => setTimeout(run, 700), changed = () => {}, now = Date.now }) {
+  let held = null;          // "user" or "jarvis": music Jarvis paused and may give back.
   let started = false;      // Playing now because of Jarvis.
   let userPaused = false;
   let unsettled = false;    // A pause that may be yours or only the next song loading.
   let ours = { play: false, pause: false };
-  let allowed = 0;
+  let stopped = 0;
   let mode = null;
   let level = null;         // The volume you had, while Jarvis's is in use.
-  let looked = false;
 
   const playing = (player) => !player.paused && !player.ended;
 
@@ -24,13 +23,6 @@ function createController({ video, later = (run) => setTimeout(run, 700), change
   function restoreVolume(player) {
     if (level !== null) player.volume = level;
     level = null;
-  }
-
-  function look(player) {
-    // Paused part way through a song before Jarvis ever saw it: take that as your pause.
-    if (looked) return;
-    looked = true;
-    if (player.paused && player.currentTime > 0) userPaused = true;
   }
 
   function pause(player, keep) {
@@ -61,29 +53,50 @@ function createController({ video, later = (run) => setTimeout(run, 700), change
   return {
     apply(order) {
       const player = video();
-      const turned = order.mode !== mode;
-      if (order.allow > allowed) {
-        allowed = order.allow;
-        userPaused = false;
-      }
       if (!player) return;
-      look(player);
-      // Act when the order changes, never again and again, so that what you do in between stands.
-      if (!turned) return;
+      // A stop is something you said a moment ago, not a state: an old one must not pause a new page.
+      if (order.stop > stopped && now() - order.stop < 30000) {
+        stopped = order.stop;
+        if (playing(player)) pause(player, null);
+        held = null;
+        started = false;
+      }
+      // Act when the mode changes, never again and again, so that what you do in between stands.
+      if (order.mode === mode) return;
       mode = order.mode;
-      if (order.mode === "quiet") {
+      if (mode === "quiet") {
         if (playing(player)) pause(player, started ? "jarvis" : "user");
-      } else if (order.mode === "thinking") {
-        if (held) {
-          play(player, held === "jarvis", order.volume);
-        } else if (!playing(player) && !userPaused && !unsettled && order.mayStart && player.currentSrc) {
-          play(player, true, order.volume);
-        }
-      } else {  // "idle", or "off".
+      } else if (mode === "play") {
+        if (held) play(player, held === "jarvis", order.volume);
+      } else {  // "idle", or "off": Jarvis has no music of its own going.
         if (held === "user") play(player, false);
         else if (playing(player) && started) pause(player, "jarvis");
-        if (order.mode === "off") held = null;
+        if (mode === "off") held = null;
       }
+    },
+
+    // You asked for music: whatever held it back before no longer counts.
+    forget() {
+      held = null;
+      userPaused = false;
+    },
+
+    // The music you asked for is playing now.
+    adopt(volume) {
+      const player = video();
+      if (!player) return;
+      held = null;
+      userPaused = false;
+      started = true;
+      ownVolume(player, volume);
+      if (mode === "quiet" && playing(player)) pause(player, "jarvis");  // Jarvis is still talking.
+      else changed();
+    },
+
+    // YouTube Music puts its own volume back as songs load: set Jarvis's again, on music that is Jarvis's.
+    keepVolume(volume) {
+      const player = video();
+      if (player && started && playing(player)) ownVolume(player, volume);
     },
 
     played() {
@@ -112,9 +125,10 @@ function createController({ video, later = (run) => setTimeout(run, 700), change
       const song = player.currentSrc;
       unsettled = true;
       later(() => {
+        const settled = unsettled;
         unsettled = false;
         const now = video();
-        if (!now || !now.paused || now.ended || now.currentSrc !== song) return;  // Only a change of song.
+        if (!settled || !now || !now.paused || now.ended || now.currentSrc !== song) return;  // A change of song.
         userPaused = true;
         held = null;
         started = false;

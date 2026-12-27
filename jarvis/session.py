@@ -14,15 +14,15 @@ from .conductor import Conductor, Refusal
 from .engines import ENGINES, Approval, Options, Questions, user_said
 from .memory import Memory, Store
 from .mind import Mind
+from .screensaver import ASK as MUSIC_QUESTION, ScreenSaver
 from .speech import SpokenReply, gist, plain
 from .workspaces import Workspaces
 
 
 WAKE = re.compile(r"^(?:hey[ ,]+jarvis|hello[ ,]+jarvis|wake[ -]+up[ ,]+buddy)\b[\s,.:;!?-]*", re.I)
-MUSIC_DELAY = 1.5  # Seconds before music starts or comes back, so that short gaps and quick answers stay as they are.
 MUSIC_SWITCH = re.compile(
-    r"(?:(?:hey|hello) )?(?:jarvis )?(?:(?:turn |switch )?(?:the )?(?:thinking )?music (?P<after>off|on)|"
-    r"(?:turn|switch) (?P<before>off|on) (?:the )?thinking music|(?P<stop>stop) (?:the )?thinking music)")
+    r"(?:(?:hey|hello) )?(?:jarvis )?(?:(?:turn |switch )?(?:the )?music (?P<after>off|on)|"
+    r"(?:turn|switch) (?P<before>off|on) (?:the )?music offer)")
 # A reply that says the name, or something like it, is never listened through.
 SAYS_NAME = re.compile(r"\b(?:jarv|jerv|javi|java)", re.I)
 # How the recognizer writes "Javis", "Javas" and "Javi"; only a name right after a greeting counts.
@@ -159,17 +159,16 @@ class Session:
         self.glimpse = None  # Set by the app: a mac.Glimpse for what was there before Jarvis came forward.
         self.notifier = None  # Set by the app: posts a macOS notification.
         self.player = None  # Set by the app: a music.Player, which the Jarvis extension listens to.
-        self.music_mode = "idle"
-        self.music_due = ("idle", 0.0)  # What it is about to become, and since when.
-        self.music_allow = False
         self.other_audio = False
-        self.music_interruptions = 0  # Sounds heard over the music during this turn.
+        self.mic_in_use = False  # Another application has a microphone open, as in a call.
+        self.screen_locked = False
         self.judge = None  # Set by the app: consent.judge, which reads longer replies to approvals.
         self.judging = 0
         self.in_background = lambda run: threading.Thread(target=run, daemon=True).start()
         self.asked_at = float("-inf")
         self.asked_words = ""
         self.chrome_audio = False
+        self.screensaver = ScreenSaver(self)
         self.talk_over = False  # Whether the sentence being spoken can be talked over.
         self.followup = False
         self.review = ""
@@ -318,69 +317,6 @@ class Session:
             self.send_audio({"action": "speak", "id": self.audio_id, "voice": self.args.voice,
                              "text": text, "profile": self.args.voice_profile, "interrupt": self.talk_over})
 
-    def thinking(self):
-        """Whether Jarvis is working on an answer that it will speak."""
-        agent = self.fleet.focused
-        return bool(agent and agent.busy and not agent.silence_output and self.voice)
-
-    def someone_is_talking(self):
-        """Jarvis, you, or a question waiting for you. A stray sound while idle does not count."""
-        agent = self.fleet.focused
-        return bool(
-            self.speaking or self.playing or self.audio_queue or self.announcements or self.requests
-            or self.listening or self.review or self.mic_test or (self.transcribing and agent and agent.busy))
-
-    def music_setting(self, name, default):
-        return self.config.read("config.json", {}).get(name, default)
-
-    def pump_music(self):
-        agent = self.fleet.focused
-        if not (agent and agent.busy):
-            self.music_interruptions = 0
-        now = time.monotonic()
-        if not getattr(self.args, "music", True) or self.music_setting("thinking_music", True) is False:
-            mode = "off"
-        elif self.someone_is_talking():
-            mode = "quiet"
-        elif not self.thinking():
-            mode = "idle"
-        else:
-            # Two sounds over it in one turn, which may be the music itself being heard, end it until the next.
-            mode = "thinking" if self.music_interruptions < 2 else "quiet"
-        if mode != self.music_due[0]:
-            self.music_due = (mode, now)
-        # Silence is immediate. Sound waits until things have settled.
-        if mode in {"quiet", "off"} or now - self.music_due[1] >= MUSIC_DELAY:
-            self.music_mode = mode
-        if self.player:
-            volume = self.music_setting("thinking_music_volume", None)
-            volume = max(0.0, min(1.0, volume)) if isinstance(volume, (int, float)) else None
-            self.player.publish(self.music_mode, volume=volume, allow=self.music_allow,
-                                may_start=not self.other_audio)
-            self.music_allow = False
-
-    def music_command(self, argument):
-        """/music, /music on|off, /music 0-100, /music default."""
-        settings = dict(self.config.read("config.json", {}))
-        word = argument.lower().rstrip("%")
-        if word in {"on", "off"}:
-            settings["thinking_music"] = word == "on"
-            self.music_allow = word == "on"  # Asking for it lifts a pause you made.
-        elif word.isdigit() and int(word) <= 100:
-            settings["thinking_music_volume"] = int(word) / 100
-        elif word == "default":
-            settings.pop("thinking_music_volume", None)
-        elif word:
-            self.log("Audio", "Use /music on, off, 0-100 or default.")
-            return
-        self.config.write("config.json", settings)
-        state = "on" if settings.get("thinking_music", True) else "off"
-        level = settings.get("thinking_music_volume")
-        level = "as set in YouTube Music" if level is None else str(round(level * 100))
-        link = ("connected" if self.player and self.player.connected()
-                else "not connected · open YouTube Music with the Jarvis extension")
-        self.log("Audio", f"Thinking music is {state} · volume {level} · YouTube Music {link}")
-
     def interruptible(self, text):
         """Whether you may talk over this sentence. It must not be able to interrupt itself."""
         return (getattr(self.args, "voice_interrupt", True) and self.mode_settings().get("voice_interrupt", True)
@@ -390,6 +326,13 @@ class Session:
     def barge_in(self, action):
         """You said Jarvis's name over its voice. This stops talking; it never answers an approval."""
         self.approval_voice_at = time.monotonic() + 0.35
+        if self.screensaver.asking and self.playing and self.playing[1] == MUSIC_QUESTION:
+            if action == "wake":
+                self.screensaver.engaged()
+                self.wake(silent=True)
+            else:
+                self.screensaver.no()
+            return
         if action == "stop":
             self.announcements.clear()
             self.silence_reply()
@@ -399,6 +342,20 @@ class Session:
                 self.conductor.interrupt(self.fleet.focused)
         elif action == "wake":
             self.silence_reply()
+            self.wake(silent=True)
+
+    def spotted(self, action):
+        """What was said to Jarvis over music. Like talking over its voice, it never answers an approval."""
+        if self.capture_mode != "music":
+            return
+        self.screensaver.engaged()
+        if action == "stop":
+            self.screensaver.stop()
+        elif action == "cancel":
+            self.silence_reply()
+            if self.busy and self.engine and not self.requests:
+                self.conductor.interrupt(self.fleet.focused)
+        elif action == "wake":
             self.wake(silent=True)
 
     def stop_speech(self, *, clear=False):
@@ -420,7 +377,7 @@ class Session:
         note, agent.progress = gist(agent.progress), ""
         if (not note or agent is not self.fleet.focused or agent.turn_voice_replies != "summary"
                 or agent.silence_output or self.listening or self.transcribing or self.review
-                or self.requests or self.mic_test):
+                or self.requests or self.screensaver.asking or self.mic_test):
             return
         self.drop_narration()
         self.narration = note
@@ -434,7 +391,7 @@ class Session:
 
     def pump_announcements(self):
         if (self.announcements and not (self.playing or self.audio_queue or self.listening or self.transcribing
-                                        or self.requests or self.review or self.mic_test)):
+                                        or self.requests or self.screensaver.asking or self.review or self.mic_test)):
             self.speak(self.announcements.popleft())
 
     def silence_reply(self):
@@ -467,8 +424,10 @@ class Session:
                 mode = "engine"
             elif self.listening:
                 mode = "listen"
-            elif self.mind.proposal:
+            elif self.mind.proposal or self.screensaver.asking:
                 mode = "approval"  # A bare yes or no answers what Jarvis just asked.
+            elif self.screensaver.playing:
+                mode = "music"  # Over music, listen only for phrases with the name.
             else:
                 mode = "wake"
         if mode != self.capture_mode or force:
@@ -619,6 +578,7 @@ class Session:
         if not text:
             return
         command = text.lower()
+        self.screensaver.engaged()
         if command == "/mic-test":
             self.toggle_mic_test()
         elif self.mic_test:
@@ -642,11 +602,11 @@ class Session:
         elif command in {"/approve", "/decline"}:
             self.decide(command == "/approve", written=not voice)
         elif command == "/music" or command.startswith("/music "):
-            self.music_command(text[len("/music"):].strip())
+            self.screensaver.command(text[len("/music"):].strip())
         elif command == "/help":
             self.log("System", "F2 mic · F3 voice · F4 listen · F5 approve · F6 decline · F7 review · F8 mic check · Esc interrupt\n"
                      "/voice summary or /voice verbose sets how Jarvis reads replies\n"
-                     "/music on, off or 0-100 sets the thinking music\n"
+                     "/music on, off, 0-100 or after SECONDS sets the music offer\n"
                      "/engine picks an engine · /mic-test checks speech · /wake listens · /sleep returns to standby · /quit exits\n"
                      + commands.HELP)
         elif command.startswith("/") and commands.slash(self, text):
@@ -763,6 +723,7 @@ class Session:
         if isinstance(request, Approval) and not request.destructive:
             request.destructive = consent.destructive(request.title, request.details,
                                                       cwd=asker.cwd if asker else self.args.cwd)
+        self.screensaver.interrupted()
         first = not self.requests
         self.requests.append(request)
         who = asker.label if asker and asker.role != "brain" else "Jarvis"
@@ -838,7 +799,8 @@ class Session:
         return self.other_audio or self.player.playing() or report.get("noise") is True
 
     def expecting_reply(self):
-        return time.monotonic() - self.asked_at <= consent.REPLY_WINDOW and not self.background_audio()
+        return (time.monotonic() - self.asked_at <= consent.REPLY_WINDOW and not self.background_audio()
+                and not self.screensaver.name_needed())
 
     def hear_approval(self, text):
         """A spoken reply to an approval."""
@@ -993,8 +955,8 @@ class Session:
         if not consent.opens_like_reply(said):
             return False
         decision = consent.plain_reply(said)
-        if not named and self.background_audio():
-            self.log("System", f'Heard “{text}”. With other sound playing, start with Jarvis.')
+        if not named and (self.background_audio() or self.screensaver.name_needed()):
+            self.log("System", f'Heard “{text}”. Start with Jarvis, so that it is clear what you are answering.')
         elif consent.hesitates(said):
             self.log("System", f'Heard “{text}”. Nothing started.')
         elif decision is not None:
@@ -1028,11 +990,19 @@ class Session:
         text = as_jarvis(text)
         normalized = words(text)
         wake = WAKE.match(text)
+        if self.screensaver.stop_phrase(text):
+            self.screensaver.stop()
+            return
         music = MUSIC_SWITCH.fullmatch(normalized)
-        if music and (self.listening or self.music_mode == "thinking" or consent.addressed(text) is not None):
-            self.music_command("on" if (music["after"] or music["before"]) == "on" else "off")
+        if music and (self.listening or self.screensaver.playing or consent.addressed(text) is not None):
+            self.screensaver.command("on" if (music["after"] or music["before"]) == "on" else "off")
+            return
+        if self.screensaver.asking and (normalized in STOP or normalized in CANCEL):
+            self.screensaver.no()
             return
         if normalized in STOP:
+            if self.screensaver.playing and not self.playing:
+                self.screensaver.stop()
             self.announcements.clear()
             self.silence_reply()
             return
@@ -1076,6 +1046,12 @@ class Session:
         if self.mind.proposal and not self.speaking and final and confidence is not None and confidence >= 0.72:
             if self.hear_proposal(text):
                 return
+        if self.screensaver.asking and not self.speaking and final and confidence is not None \
+                and confidence >= 0.72 and time.monotonic() >= self.approval_voice_at:
+            if self.screensaver.reply(text):
+                return
+        if wake or self.listening:
+            self.screensaver.engaged()
         if wake:
             text = text[wake.end():].strip()
             if not text:
@@ -1109,6 +1085,8 @@ class Session:
             if not self.playing or message.get("id") != self.playing[0]:
                 return
             if not message["active"]:
+                if self.screensaver.asking and self.playing[1] == MUSIC_QUESTION:
+                    self.screensaver.heard_out()
                 if self.playing[2]:
                     self.approval_voice_at = time.monotonic() + 0.35
                     self.asked_at = time.monotonic()  # The time to reply starts when the question ends.
@@ -1123,6 +1101,10 @@ class Session:
         elif event == "other_audio":
             self.other_audio = message.get("playing") is True
             self.chrome_audio = message.get("chrome") is True
+            self.mic_in_use = message.get("microphone") is True
+            self.screen_locked = message.get("locked") is True
+        elif event == "input":
+            self.screensaver.used_mac()
         elif event == "microphone":
             self.capturing = message["active"]
             if not self.capturing:
@@ -1138,15 +1120,15 @@ class Session:
             self.audio_problem = message["message"]
             self.log("Audio", self.audio_problem)
         elif message.get("epoch") == self.epoch and self.mic and not message.get("overlap"):
-            if event == "utterance":
+            if event == "spotted":  # Your name, heard over the music.
+                self.spotted(message.get("action"))
+            elif event == "utterance":
                 self.heard = ""
                 self.transcribing = False
                 self.speech_feedback = ""
                 self.utterance(message["text"], confidence=message.get("confidence"),
                                final=message.get("final", True))
             elif event == "speech_activity":
-                if self.music_mode == "thinking" and self.player and self.player.playing():
-                    self.music_interruptions += 1
                 self.transcribing = True
                 self.speech_feedback = ""
                 if self.listening:
@@ -1349,7 +1331,7 @@ class Session:
                     self.announcements.clear()
                     self.log("Audio", f"Audio helper exited ({data}). Keyboard controls are active.")
         self.pump_speech()
-        self.pump_music()
+        self.screensaver.update()
         self.keep_full_screen()
         if self.listen_at_start and self.speech_state == "ready" and not self.playing and not self.audio_queue:
             self.listen_at_start = False

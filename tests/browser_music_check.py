@@ -1,12 +1,16 @@
-"""The extension in a real Chrome, against a stand-in player page on this Mac. Run by hand.
+"""The extension in a real Chrome. Run by hand.
 
     python3 tests/browser_music_check.py "/path/to/Google Chrome for Testing"
+    python3 tests/browser_music_check.py "/path/to/Google Chrome for Testing" --real
 
-A separate, throwaway, muted browser is used, never your own Chrome or its profile, and nothing outside this
-Mac is contacted. It is told to allow autoplay, as Chrome does for an installed web app. A temporary copy of
-the extension is pointed at the stand-in instead of YouTube Music, so this checks the browser's side (the
-worker, the connection to Jarvis and the order of real media events), not YouTube Music's own page.
-Jarvis must not be using the music port.
+A separate, throwaway, muted browser is used, never your own Chrome or its profile. It is told to allow
+autoplay, as Chrome does for an installed web app. A temporary copy of the extension is pointed at a port of its
+own, so a running Jarvis is not disturbed.
+
+Without --real it runs headless against a stand-in player page on this Mac, and nothing outside is contacted:
+this checks the worker, the connection, the order of real media events and carrying on across a page load.
+With --real it opens music.youtube.com itself in a window, signed out, to check that the buttons the extension
+presses are still there. Neither covers your account (Liked music) or the installed app.
 """
 
 import fcntl
@@ -27,7 +31,7 @@ sys.path.insert(0, str(ROOT))
 
 from jarvis import music  # noqa: E402
 
-# Two "songs" made in the page, and buttons named like the ones YouTube Music has.
+# Two "songs" made in the page, and buttons named like the ones YouTube Music has, on whichever address is asked.
 PAGE = b"""<!doctype html><title>one</title><video></video>
 <ytmusic-player-bar><button id="play-pause-button">play</button><button class="next-button">next</button>
 </ytmusic-player-bar><script>
@@ -52,6 +56,15 @@ document.querySelector(".next-button").onclick = () => {
   video.play();
   document.title = next;
 };
+if (location.pathname === "/search") {
+  document.body.insertAdjacentHTML("beforeend", "<ytmusic-search-page><ytmusic-card-shelf-renderer>" +
+    "<ytmusic-play-button-renderer>play it</ytmusic-play-button-renderer></ytmusic-card-shelf-renderer></ytmusic-search-page>");
+  document.querySelector("ytmusic-play-button-renderer").onclick = () => {
+    video.src = songs.two;
+    video.play();
+    document.title = "searched";
+  };
+}
 </script>"""
 
 
@@ -67,22 +80,25 @@ class Page(BaseHTTPRequestHandler):
         pass
 
 
-def stand_in_extension(folder):
-    """A copy of the extension that runs on the stand-in page instead. Everything else is as shipped."""
+def test_extension(folder, port, real):
+    """A copy of the extension pointed at this check's own port and, unless real, at the stand-in page."""
     copy = Path(folder) / "extension"
     shutil.copytree(ROOT / "extension" / "jarvis", copy)
-    manifest = json.loads((copy / "manifest.json").read_text())
-    for entry in manifest["content_scripts"]:
-        if entry["matches"] == ["https://music.youtube.com/*"]:
-            entry["matches"] = ["http://127.0.0.1/*"]
-    (copy / "manifest.json").write_text(json.dumps(manifest))
+    background = copy / "features" / "youtube-music" / "background.js"
+    background.write_text(background.read_text().replace("127.0.0.1:47615", f"127.0.0.1:{port}"))
+    if not real:
+        manifest = json.loads((copy / "manifest.json").read_text())
+        for entry in manifest["content_scripts"]:
+            if entry["matches"] == ["https://music.youtube.com/*"]:
+                entry["matches"] = ["http://127.0.0.1/*"]
+        (copy / "manifest.json").write_text(json.dumps(manifest))
     return str(copy)
 
 
 class Browser:
     """Chrome driven through its debugging pipe: commands on its fd 3, answers on its fd 4."""
 
-    def __init__(self, program):
+    def __init__(self, program, port, real):
         self.profile = tempfile.mkdtemp(prefix="jarvis-chrome-")
         theirs, ours_out = os.pipe()
         ours_in, their_out = os.pipe()
@@ -92,12 +108,13 @@ class Browser:
             os.dup2(theirs, 3)
             os.dup2(their_out, 4)
 
-        extension = stand_in_extension(self.profile)
+        extension = test_extension(self.profile, port, real)
+        window = "--no-startup-window" if real else "--headless=new"  # YouTube Music refuses a headless one.
         self.process = subprocess.Popen(
-            [program, "--headless=new", "--mute-audio", "--autoplay-policy=no-user-gesture-required",
+            [program, window, "--mute-audio", "--autoplay-policy=no-user-gesture-required",
              "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic",
              f"--user-data-dir={self.profile}", f"--load-extension={extension}",
-             f"--disable-extensions-except={extension}", "--remote-debugging-pipe", "about:blank"],
+             f"--disable-extensions-except={extension}", "--remote-debugging-pipe"],
             preexec_fn=wire, close_fds=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.out, self.into, self.buffer, self.number, self.session = ours_out, ours_in, b"", 0, None
 
@@ -124,7 +141,7 @@ class Browser:
         raise RuntimeError(f"{method} timed out")
 
     def open(self, url):
-        target = self.command("Target.createTarget", url=url)["targetId"]
+        target = self.command("Target.createTarget", url=url, newWindow=True, background=True)["targetId"]
         self.session = self.command("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
 
     def run(self, script):
@@ -161,10 +178,11 @@ def until(condition, seconds=15):
 
 
 def main():
+    real = "--real" in sys.argv[2:]
     pages = ThreadingHTTPServer(("127.0.0.1", 0), Page)
     threading.Thread(target=pages.serve_forever, daemon=True).start()
-    player = music.Player()
-    browser = Browser(sys.argv[1])
+    player = music.Player(port=0)
+    browser = Browser(sys.argv[1], player.port, real)
     failures = []
 
     def check(name, condition, seconds=15):
@@ -183,49 +201,65 @@ def main():
         second = browser.video()
         return second.get("paused") is False and second.get("time") != first.get("time")
 
+    def ask(query="", volume=None):
+        """What Jarvis sends once you have said yes."""
+        identifier = int(time.time() * 1000)
+        player.publish("play", volume=volume, start={"id": identifier, "query": query})
+        answered = until(lambda: player.report.get("started") == identifier, 60)
+        print("   asked for", repr(query), "· page says", player.report.get("result") if answered else "nothing")
+        return answered and player.report.get("result") == "playing"
+
+    def talking_pauses_and_gives_back():
+        player.publish("quiet")
+        check("pauses when someone talks", lambda: browser.video()["paused"])
+        player.publish("play")
+        check("and comes back afterwards", moving, 30)
+
+    def stop():
+        player.publish("idle", stop=int(time.time() * 1000))
+        check("stop pauses it", lambda: browser.video()["paused"])
+        player.publish("play")
+        stays_paused("and it stays stopped")
+
     try:
         time.sleep(2)
-        browser.open(f"http://127.0.0.1:{pages.server_address[1]}/")
+        browser.open("https://music.youtube.com/" if real else f"http://127.0.0.1:{pages.server_address[1]}/")
         check("the extension reaches Jarvis from the browser", player.connected, 40)
-        check("a song loads and plays", moving, 60)
-        print("   page:", browser.video().get("title"), "· video elements:", browser.video().get("videos"))
-        time.sleep(3)
-
-        player.publish("quiet")
-        check("your music pauses when someone talks", lambda: browser.video()["paused"])
-        player.publish("thinking")
-        check("and comes back while Jarvis thinks", moving)
-        player.publish("quiet")
-        check("pauses again for the reply", lambda: browser.video()["paused"])
-        player.publish("idle")
-        check("and is given back afterwards", moving)
-
-        browser.press("#play-pause-button")
-        check("the player's own button pauses it", lambda: browser.video()["paused"])
-        check("Jarvis sees that as your pause", lambda: player.report.get("userPaused") is True)
-        for mode in ("thinking", "quiet", "idle", "thinking"):
-            player.publish(mode)
-            stays_paused(f"your pause stays through '{mode}'")
-
-        player.publish("idle")
-        time.sleep(1)
-        before = browser.video()["volume"]
-        player.publish("thinking", volume=0.3, allow=True)
-        check("/music on lets thinking music start", moving)
-        check("at the volume set for it", lambda: abs(browser.video()["volume"] - 0.3) < 0.01)
-        song = browser.video().get("title")
-        browser.press(".next-button")
-        check("the next song starts", lambda: browser.video().get("title") != song and moving(), 30)
-        time.sleep(3)
-        player.publish("idle")
-        check("music Jarvis started stops after thinking, even after a song change",
-              lambda: browser.video()["paused"])
-        print("   volume before", round(before, 2), "after", round(browser.video()["volume"], 2))
-
-        player.publish("thinking", volume=None)
-        check("it resumes its own music for the next request", moving)
-        player.close()
-        check("and stops it when Jarvis quits", lambda: browser.video()["paused"])
+        if real:
+            check("yes with nothing queued finds something to play", lambda: ask(volume=0.3), 1)
+            check("and it is playing", moving, 30)
+            check("at the volume set for it", lambda: abs(browser.video()["volume"] - 0.3) < 0.01)
+            talking_pauses_and_gives_back()
+            browser.run("document.querySelector('video').pause()")
+            check("a pause that is not Jarvis's counts as yours", lambda: player.report.get("userPaused") is True)
+            check("yes plays again in spite of that pause", lambda: ask() and moving(), 1)
+            check("yes with a name searches and plays it", lambda: ask("lofi beats") and moving(), 1)
+            check("a second search from there works too", lambda: ask("old hindi songs") and moving(), 1)
+            stop()
+        else:
+            check("a song plays", moving, 60)
+            time.sleep(3)
+            talking_pauses_and_gives_back()
+            browser.press("#play-pause-button")
+            check("the player's own button pauses it", lambda: browser.video()["paused"])
+            check("Jarvis sees that as your pause", lambda: player.report.get("userPaused") is True)
+            for mode in ("play", "quiet", "idle", "play"):
+                player.publish(mode)
+                stays_paused(f"your pause stays through '{mode}'")
+            before = browser.video()["volume"]
+            check("yes plays in spite of that pause", lambda: ask(volume=0.3) and moving(), 1)
+            check("at the volume set for it", lambda: abs(browser.video()["volume"] - 0.3) < 0.01)
+            song = browser.video().get("title")
+            browser.press(".next-button")
+            check("the next song starts", lambda: browser.video().get("title") != song and moving(), 30)
+            time.sleep(3)
+            talking_pauses_and_gives_back()
+            stop()
+            check("your volume is given back", lambda: abs(browser.video()["volume"] - before) < 0.01)
+            check("a named request loads a new page and plays there",
+                  lambda: ask("some jazz") and browser.video().get("title") == "searched" and moving(), 1)
+            player.close()
+            check("music Jarvis started stops when Jarvis quits", lambda: browser.video()["paused"])
     finally:
         browser.close()
         pages.shutdown()

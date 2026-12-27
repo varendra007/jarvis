@@ -9,8 +9,9 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
-from jarvis import music
+from jarvis import consent, music, screensaver
 from jarvis.engines import Approval
 
 from support import FakeSession, arguments, folder
@@ -20,133 +21,377 @@ EXTENSION = Path(__file__).resolve().parent.parent / "extension" / "jarvis"
 
 
 class FakePlayer:
-    def __init__(self):
-        self.orders, self.audible, self.closed = [], False, False
+    """The extension, as Jarvis sees it."""
 
-    def publish(self, mode, *, volume=None, allow=False, may_start=True):
-        order = {"mode": mode, "volume": volume, "allow": allow, "may_start": may_start}
-        if not self.orders or allow or order != self.orders[-1]:
-            self.orders.append(order)
+    def __init__(self):
+        self.order, self.closed, self.there = {}, False, True
+        self.report = {"api": 2, "playing": False, "userPaused": False, "noise": False}
+
+    def publish(self, mode, *, volume=None, start=None, stop=0):
+        self.order = {"mode": mode, "volume": volume, "start": start, "stop": stop}
 
     def playing(self):
-        return self.audible
+        return self.there and self.report["playing"]
 
     def connected(self):
-        return True
+        return self.there
 
     def close(self):
         self.closed = True
 
 
-class When(unittest.TestCase):
-    def session(self, **values):
-        session = FakeSession(arguments(cwd=folder(self), home=folder(self), **values))
-        session.player = FakePlayer()
-        return session
+class Quiet(unittest.TestCase):
+    """A session with a clock that only moves when the test says so."""
 
-    def tick(self, session, later=2.0):
-        session.pump_music()
-        session.music_due = (session.music_due[0], session.music_due[1] - later)
-        session.pump_music()
-        return session.player.orders[-1]["mode"]
+    def setUp(self):
+        self.now = 1000.0
+        for target, replacement in (("time.monotonic", lambda: self.now), ("time.time", lambda: self.now)):
+            patch = mock.patch(target, replacement)
+            patch.start()
+            self.addCleanup(patch.stop)
+        patch = mock.patch.object(screensaver.mac, "open_app")
+        self.open_app = patch.start()
+        self.addCleanup(patch.stop)
+        self.session = session = FakeSession(arguments(cwd=folder(self), home=folder(self)))
+        session.player = self.player = FakePlayer()
+        session.speech_state = "ready"
+        session.in_background = lambda run: run()
+        self.saver = session.screensaver
 
-    def thinking(self):
-        session = self.session()
-        session.input("Do the thing.")
-        self.assertEqual(self.tick(session), "thinking")
-        session.player.audible = True
-        return session
+    # --- helpers ----------------------------------------------------------------------------------------
 
-    def heard(self, session, event, **values):
-        session.on_audio({"event": event, "epoch": session.epoch, **values})
+    def tick(self, seconds=0.0):
+        self.now += seconds
+        self.saver.update()
 
-    def test_it_waits_a_moment_before_playing(self):
-        session = self.session()
-        session.input("Do the thing.")
-        session.pump_music()
-        self.assertEqual(session.music_mode, "idle")
-        self.assertEqual(self.tick(session), "thinking")
-        session.on_engine("done", None)
-        session.listening = False
-        self.assertEqual(self.tick(session), "idle")
+    def ask(self):
+        self.tick(screensaver.DELAY + 1)
+        self.assertTrue(self.saver.asking)
+        self.session.finish_speaking()
+        self.tick(1)
 
-    def test_speech_approvals_and_listening_silence_it_at_once(self):
-        session = self.thinking()
-        session.speak("Here is what I found.")
-        session.pump_music()
-        self.assertEqual(session.music_mode, "quiet")
-        session.finish_speaking()
-        session.pump_music()
-        self.assertEqual(session.music_mode, "quiet", "not back between two sentences")
-        self.assertEqual(self.tick(session), "thinking")
-        session.on_engine("approval", Approval(1, "Run a command", "make", lambda _: None))
-        session.finish_speaking()
-        self.assertEqual(self.tick(session), "quiet")
-        session.decide(False)
-        session.finish_speaking()
-        self.assertEqual(self.tick(session), "thinking")
-        session.wake(silent=True)
-        self.assertEqual(self.tick(session), "quiet")
+    def say(self, text, confidence=0.95):
+        self.session.utterance(text, confidence=confidence)
+        while not self.session.events.empty():
+            source, _, _, data = self.session.events.get()
+            if source == "judged" and data[0] == self.session.judging:
+                data[1](data[2])
 
-    def test_it_stops_while_you_talk_and_gives_up_if_it_keeps_hearing_something(self):
-        session = self.thinking()
-        for expected in ("thinking", "quiet"):
-            self.heard(session, "speech_activity")
-            self.assertEqual(self.tick(session), "quiet")
-            session.transcribing = False
-            self.assertEqual(self.tick(session), expected)
+    def play(self, text="Yes please."):
+        self.ask()
+        self.say(text)
+        self.tick()
+        self.player.report.update(playing=True, started=self.saver.starting["id"], result="playing")
+        self.tick(1)
 
-    def test_a_stray_sound_while_idle_leaves_your_music_alone(self):
-        session = self.session()
-        session.player.audible = True
-        self.heard(session, "speech_activity")
-        self.assertEqual(self.tick(session), "idle")
+    def times_asked(self):
+        return self.session.spoken().count(screensaver.ASK)
 
-    def test_jarvis_stop_and_voice_off_mean_no_thinking_music(self):
-        session = self.thinking()
-        session.utterance("Jarvis stop", confidence=0.95)
-        self.assertEqual(self.tick(session), "idle")
-        session = self.session()
-        session.voice = False
-        session.input("Do the thing.")
-        self.assertEqual(self.tick(session), "idle")
+    def event(self, name, **values):
+        self.session.on_audio({"event": name, "epoch": self.session.epoch, **values})
 
-    def test_no_new_song_over_another_application(self):
-        session = self.session()
-        session.on_audio({"event": "other_audio", "playing": True})
-        session.input("Do the thing.")
-        self.tick(session)
-        self.assertFalse(session.player.orders[-1]["may_start"])
+
+class Asking(Quiet):
+    def test_it_asks_after_a_quiet_minute_and_not_before(self):
+        self.tick(screensaver.DELAY - 5)
+        self.assertFalse(self.saver.asking)
+        self.tick(6)
+        self.assertEqual(self.times_asked(), 1)
+
+    def test_using_the_keyboard_or_talking_to_jarvis_starts_the_minute_again(self):
+        self.tick(50)
+        self.event("input")
+        self.tick(50)
+        self.assertFalse(self.saver.asking)
+        self.session.input("/music")
+        self.tick(50)
+        self.assertFalse(self.saver.asking)
+        self.tick(11)
+        self.assertTrue(self.saver.asking)
+
+    def test_the_delay_can_be_set(self):
+        self.session.input("/music after 10")
+        self.tick(11)
+        self.assertTrue(self.saver.asking)
+
+    def test_no_answer_means_no_music_and_no_second_question(self):
+        self.ask()
+        self.tick(screensaver.ANSWER + 1)
+        self.assertFalse(self.saver.asking)
+        for _ in range(20):
+            self.tick(600)
+        self.assertEqual(self.times_asked(), 1)
+        self.assertFalse(self.saver.wanted)
+        self.event("input")  # You came back and left again.
+        self.tick(screensaver.DELAY + 1)
+        self.assertEqual(self.times_asked(), 2)
+
+    def test_two_questions_are_never_close_together(self):
+        self.ask()
+        self.tick(screensaver.ANSWER + 1)
+        self.event("input")
+        self.tick(screensaver.DELAY + 1)
+        self.assertEqual(self.times_asked(), 1)
+
+    def test_after_a_no_it_leaves_you_alone_for_an_hour(self):
+        self.ask()
+        self.say("No thanks.")
+        self.assertFalse(self.saver.asking)
+        self.event("input")
+        self.tick(screensaver.GAP + screensaver.DELAY)
+        self.assertEqual(self.times_asked(), 1)
+        self.tick(screensaver.AFTER_NO)
+        self.assertEqual(self.times_asked(), 2)
+
+    def test_stop_said_to_the_question_is_a_no(self):
+        self.ask()
+        self.say("Jarvis stop")
+        self.assertFalse(self.saver.asking)
+        self.assertGreater(self.saver.snooze_until, self.now + screensaver.GAP)
+
+    def test_talking_over_the_question_to_stop_it_is_a_no(self):
+        self.tick(screensaver.DELAY + 1)
+        self.session.barge_in("stop")
+        self.assertFalse(self.saver.asking)
+        self.assertIsNone(self.saver.starting)
+
+    def test_when_it_does_not_ask(self):
+        def blocked(name, change, undo):
+            change()
+            self.event("input")
+            self.tick(screensaver.GAP)
+            self.assertFalse(self.saver.asking, name)
+            undo()
+
+        def other(**values):
+            return lambda: self.event("other_audio", **{"playing": False, **values})
+
+        blocked("another application is playing", other(playing=True), other())
+        blocked("a call", other(microphone=True), other())
+        blocked("the screen is locked", other(locked=True), other())
+        report = self.player.report
+        blocked("music is playing", lambda: report.update(playing=True), lambda: report.update(playing=False))
+        blocked("another tab is playing", lambda: report.update(noise=True), lambda: report.update(noise=False))
+        session = self.session
+        blocked("voice is off", lambda: setattr(session, "voice", False), lambda: setattr(session, "voice", True))
+        blocked("the microphone is off", lambda: setattr(session, "mic", False), lambda: setattr(session, "mic", True))
+        blocked("switched off", lambda: session.input("/music off"), lambda: session.input("/music on"))
+        self.session.config.write("config.json", {})  # As if the extension had never been seen.
+        blocked("never connected", lambda: setattr(self.player, "there", False), lambda: None)
+        self.assertEqual(self.times_asked(), 0)
+
+    def test_the_music_command_says_why_it_would_not_ask(self):
+        self.event("other_audio", playing=False, microphone=True)
+        logged = []
+        self.session.log = lambda kind, text: logged.append(text)
+        self.session.input("/music")
+        self.assertIn("not asking now: another application has a microphone open", logged[-1])
+
+    def test_it_is_not_asked_while_an_approval_waits(self):
+        self.session.input("Do the thing.")
+        self.session.on_engine("approval", Approval(1, "Run a command", "make", lambda _: None))
+        self.session.finish_speaking()
+        self.tick(screensaver.GAP)
+        self.assertFalse(self.saver.asking)
+
+
+class Answering(Quiet):
+    def test_a_natural_yes_starts_what_was_there(self):
+        for reply in ("Yes.", "Yeah, sure.", "Hey Jarvis, yes please."):
+            self.setUp()
+            self.ask()
+            self.say(reply)
+            self.tick()
+            self.assertEqual((self.player.order["mode"], self.player.order["start"]["query"]), ("play", ""), reply)
+
+    def test_what_you_name_is_searched_for(self):
+        for reply, query in (("Yes, play some jazz.", "jazz"), ("Play Arijit Singh", "arijit singh"),
+                             ("Sure, put on lofi beats please", "lofi beats"), ("Yeah play some music", "")):
+            self.setUp()
+            self.ask()
+            self.say(reply)
+            self.tick()
+            self.assertEqual(self.player.order["start"]["query"], query, reply)
+
+    def test_a_longer_reply_is_read(self):
+        read = []
+        self.saver.judge = lambda reply: read.append(reply) or ("yes", "Arijit Singh")
+        self.ask()
+        self.say("Sure, something by Arijit would be really nice")
+        self.tick()
+        self.assertEqual(self.player.order["start"]["query"], "Arijit Singh")
+        self.assertEqual(len(read), 1)
+
+    def test_an_unclear_or_conditional_reply_starts_nothing(self):
+        self.saver.judge = lambda reply: ("unclear", "")
+        self.ask()
+        for reply in ("Yeah no, wait.", "Okay, but which music would that be then"):
+            self.say(reply)
+            self.tick()
+            self.assertIsNone(self.player.order["start"], reply)
+
+    def test_background_talk_is_not_an_answer(self):
+        self.ask()
+        self.say("We should ship it on Monday.")
+        self.tick()
+        self.assertTrue(self.saver.asking)
+        self.assertIsNone(self.player.order["start"])
+        self.assertEqual(self.session.sent[self.session.selected and self.session.fleet.focused.id], [])
+
+    def test_a_request_instead_of_an_answer_is_still_a_request(self):
+        self.ask()
+        self.say("Hey Jarvis, run the tests")
+        self.tick()
+        self.assertFalse(self.saver.asking)
+        self.assertIn("run the tests", json.dumps(self.session.sent))
+        self.say("yes")
+        self.assertIsNone(self.saver.starting)
+
+    def test_an_approval_that_arrives_takes_the_question_away_and_a_yes_does_not_approve_it(self):
+        answers = []
+        self.session.input("Do the thing.")
+        self.session.on_engine("done", None)
+        self.session.finish_speaking()
+        self.session.listening = False
+        self.ask()
+        self.session.on_engine("approval", Approval(1, "Run a command", "make", answers.append))
+        self.assertFalse(self.saver.asking)
+        self.session.finish_speaking()
+        self.now += 1
+        for stray in ("Yes.", "Yeah, play some jazz."):
+            self.say(stray)
+        self.assertEqual(answers, [], "it may have been said to the music question")
+        self.session.finish_speaking()  # The reminder to start with the name.
+        self.say("Jarvis, yes.")
+        self.assertEqual(len(answers), 1)
+        self.assertIsNone(self.saver.starting)
+
+    def test_just_after_an_unanswered_question_an_approval_still_needs_the_name(self):
+        answers = []
+        self.ask()
+        self.tick(screensaver.ANSWER + 1)
+        self.session.input("Do the thing.")
+        self.session.on_engine("approval", Approval(1, "Run a command", "make", answers.append))
+        self.session.finish_speaking()
+        self.now += 1
+        self.say("Yes.")
+        self.assertEqual(answers, [])
+        self.now += consent.REPLY_WINDOW
+        self.session.finish_speaking()
+        self.session.asked_at = self.now
+        self.say("Yes.")
+        self.assertEqual(len(answers), 1)
+
+
+class Playing(Quiet):
+    def test_it_listens_only_for_its_name_over_music_and_pauses_when_spoken_to(self):
+        self.play()
+        self.assertEqual((self.session.capture_mode, self.player.order["mode"]), ("music", "play"))
+        self.event("spotted", action="wake")
+        self.tick()
+        self.assertTrue(self.session.listening)
+        self.assertEqual((self.session.capture_mode, self.player.order["mode"]), ("listen", "quiet"))
+
+    def test_it_pauses_to_speak_and_comes_back_when_things_settle(self):
+        self.play()
+        self.session.speak("Here is what I found.")
+        self.tick()
+        self.assertEqual(self.player.order["mode"], "quiet")
+        self.session.finish_speaking()
+        self.tick(0.2)
+        self.assertEqual(self.player.order["mode"], "quiet", "not back between two sentences")
+        self.tick(screensaver.SETTLE)
+        self.assertEqual(self.player.order["mode"], "play")
+
+    def test_saying_stop_the_music_ends_it(self):
+        for said in ("Jarvis, stop the music.", "Hey Jarvis, turn off the music", "Turn the music off, Jarvis",
+                     "Jarvis stop"):
+            self.setUp()
+            self.play()
+            self.say(said)
+            self.tick()
+            self.assertFalse(self.saver.wanted, said)
+            self.assertGreater(self.player.order["stop"], 0, said)
+            self.assertEqual(self.player.order["mode"], "idle", said)
+
+    def test_stop_heard_over_the_music_ends_it(self):
+        self.play()
+        self.event("spotted", action="stop")
+        self.tick()
+        self.assertGreater(self.player.order["stop"], 0)
+        self.assertFalse(self.saver.wanted)
+
+    def test_with_no_music_of_ours_stopping_the_music_is_a_request_like_any_other(self):
+        self.say("Hey Jarvis, stop the music")
+        self.assertIn("stop the music", json.dumps(self.session.sent))
+        self.assertEqual(self.saver.stopped, 0)
+
+    def test_your_own_pause_ends_it(self):
+        self.play()
+        self.player.report.update(playing=False, userPaused=True)
+        self.tick(1)
+        self.assertFalse(self.saver.wanted)
 
     def test_beats_do_not_count_as_claps(self):
-        session = self.session()
-        session.player.audible = True
-        session.on_audio({"event": "clap", "epoch": session.epoch})
-        self.assertFalse(session.listening)
+        self.play()
+        self.event("clap")
+        self.assertFalse(self.session.listening)
+
+    def test_if_youtube_music_is_closed_it_is_opened(self):
+        self.saver.settings()
+        self.tick()  # Seen connected once.
+        self.player.there = False
+        with mock.patch.object(screensaver, "APP", Path(__file__)):
+            self.ask()
+        self.say("Yes.")
+        self.open_app.assert_called_once_with("YouTube Music")
+        self.tick(screensaver.START_WAIT + 1)
+        self.assertIn("can't reach YouTube Music", self.session.spoken()[-1])
+
+    def test_failures_are_said(self):
+        for report, words in (({"result": "notfound"}, "couldn't find qqqq"), ({"result": "failed"}, "didn't start"),
+                              ({"api": None}, "Reload")):
+            self.setUp()
+            self.ask()
+            self.say("Play qqqq")
+            self.tick()
+            self.player.report.update({"started": self.saver.starting["id"], **report})
+            self.tick()
+            self.assertIn(words, self.session.spoken()[-1])
+            self.assertFalse(self.saver.wanted)
 
     def test_it_can_be_switched_off_and_on_and_the_volume_set(self):
-        session = self.thinking()
-        session.input("/music off")
-        self.assertEqual(self.tick(session), "off")
-        self.assertIs(session.config.read("config.json", {})["thinking_music"], False)
-        session.input("/music 40%")
-        session.input("/music on")
-        self.assertEqual(self.tick(session), "thinking")
-        self.assertEqual(session.player.orders[-1]["volume"], 0.4)
-        self.assertEqual([order["allow"] for order in session.player.orders].count(True), 1)
-        session.input("/music default")
-        self.assertIsNone(self.tick(session) and session.player.orders[-1]["volume"])
-        session.close()
-        self.assertTrue(session.player.closed)
+        self.play()
+        self.session.input("/music off")
+        self.tick()
+        self.assertEqual(self.player.order["mode"], "off")
+        self.assertIs(self.session.config.read("config.json", {})["music"], False)
+        self.session.input("/music 40%")
+        self.session.input("/music on")
+        self.tick()
+        self.assertEqual(self.player.order["volume"], 0.4)
+        self.session.input("/music default")
+        self.tick()
+        self.assertIsNone(self.player.order["volume"])
+        self.session.close()
+        self.assertTrue(self.player.closed)
 
-    def test_saying_it_works_but_other_music_requests_reach_jarvis(self):
-        session = self.thinking()
-        session.utterance("Turn off the music in Spotify", confidence=0.95)
-        self.assertNotIn("thinking_music", session.config.read("config.json", {}))
-        for phrase, expected in (("Music off.", False), ("Hey Jarvis, turn on the thinking music", True),
-                                 ("Jarvis, stop the thinking music", False)):
-            session.utterance(phrase, confidence=0.95)
-            self.assertIs(session.config.read("config.json", {})["thinking_music"], expected, phrase)
+    def test_the_old_off_switch_still_counts(self):
+        self.session.config.write("config.json", {"thinking_music": False})
+        self.tick(screensaver.DELAY + 1)
+        self.assertFalse(self.saver.asking)
+
+
+class Reading(unittest.TestCase):
+    def test_anything_but_a_clear_answer_is_unclear(self):
+        def answered(output):
+            with mock.patch.object(consent.subprocess, "run", return_value=mock.Mock(stdout=output)):
+                return consent.judge_music("sure, some jazz")
+
+        good = {"structured_output": {"verdict": "yes", "query": " jazz  music "}}
+        self.assertEqual(answered(json.dumps(good)), ("yes", "jazz music"))
+        for output in ("", "not json", "{}", json.dumps({"structured_output": {"verdict": "maybe", "query": ""}})):
+            self.assertEqual(answered(output), ("unclear", ""), output)
 
 
 class Server(unittest.TestCase):
@@ -177,9 +422,10 @@ class Server(unittest.TestCase):
         waiting.start()
         waiting.join(0.3)
         self.assertEqual(replies, [])
-        self.player.publish("thinking")
+        self.player.publish("play", start={"id": 5, "query": "jazz"})
         waiting.join(3)
-        self.assertEqual((replies[0]["mode"], replies[0]["seq"]), ("thinking", 1))
+        self.assertEqual((replies[0]["mode"], replies[0]["seq"]), ("play", 1))
+        self.assertEqual((replies[0]["start"], replies[0]["stop"]), ({"id": 5, "query": "jazz"}, 0))
 
 
 class Manifest(unittest.TestCase):
@@ -224,9 +470,10 @@ class Extension(unittest.TestCase):
         try:
             read = lambda: json.loads(worker.stdout.readline())
             first = read()
-            self.assertEqual((first["mode"], first["mayStart"]), ("idle", True))
-            player.publish("thinking")
-            self.assertEqual(read()["mode"], "thinking")
+            self.assertEqual((first["mode"], first["start"]), ("idle", None))
+            player.publish("play", start={"id": 5, "query": ""})
+            order = read()
+            self.assertEqual((order["mode"], order["start"]["id"]), ("play", 5))
             player.close()
             self.assertEqual(read()["mode"], "idle")
         finally:

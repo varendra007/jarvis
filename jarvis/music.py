@@ -16,7 +16,7 @@ HOLD = 20  # Seconds a question is held open. The extension's worker gives up at
 
 class Player:
     def __init__(self, port=PORT):
-        self.order = {"seq": 0, "mode": "idle", "volume": None, "allow": 0, "mayStart": True}
+        self.order = {"seq": 0, "mode": "idle", "volume": None, "start": None, "stop": 0}
         self.report = {}
         self.seen = float("-inf")
         self.changed = threading.Condition()
@@ -63,11 +63,11 @@ class Player:
         except OSError:
             pass  # The browser went away while it waited.
 
-    def publish(self, mode, *, volume=None, allow=False, may_start=True):
+    def publish(self, mode, *, volume=None, start=None, stop=0):
+        """``start`` is {"id", "query"} and ``stop`` an id: things you asked for, stamped with the time in
+        milliseconds so that the page knows a new one, even after Jarvis restarts, and drops an old one."""
         with self.changed:
-            # A time, not a count: the page remembers the last one it saw, even after Jarvis restarts.
-            asked = int(time.time() * 1000) if allow else self.order["allow"]
-            new = dict(self.order, mode=mode, volume=volume, allow=asked, mayStart=bool(may_start))
+            new = dict(self.order, mode=mode, volume=volume, start=start, stop=stop)
             if new != self.order:
                 new["seq"] += 1
                 self.order = new

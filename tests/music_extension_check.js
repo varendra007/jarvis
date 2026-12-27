@@ -7,6 +7,7 @@ const fs = require("fs");
 const vm = require("vm");
 const folder = path.join(__dirname, "..", "extension", "jarvis");
 const { createController } = require(path.join(folder, "features", "youtube-music", "controller.js"));
+const { createStarter } = require(path.join(folder, "features", "youtube-music", "starter.js"));
 
 function page({ paused = true, time = 0, song = "blob:one" } = {}) {
   const waiting = [];
@@ -16,40 +17,109 @@ function page({ paused = true, time = 0, song = "blob:one" } = {}) {
     play() { this.paused = false; events.push("played"); },
     pause() { this.paused = true; events.push("paused"); },
   };
-  const controller = createController({ video: () => player, later: (run) => waiting.push(run) });
+  let clock = 1000000;
+  const controller = createController({ video: () => player, later: (run) => waiting.push(run), now: () => clock });
   const deliver = () => { while (events.length) controller[events.shift()](); };
   return {
     player, controller,
+    now: () => clock,
     order(mode, extra = {}) {
-      controller.apply({ mode, mayStart: true, allow: 0, volume: null, ...extra });
+      controller.apply({ mode, volume: null, stop: 0, ...extra });
       deliver();
     },
     press() { player.paused ? player.play() : player.pause(); deliver(); },
+    start(volume) { player.play(); deliver(); controller.adopt(volume); deliver(); },
     settle() { while (waiting.length) waiting.shift()(); },
   };
 }
 
+// A stand-in for YouTube Music: which buttons each address has, and what pressing one does.
+function site({ song = "", bar = !!song, buttons = {}, message = false, job = null, at = "/" } = {}) {
+  const state = { at, job, clock: 1000000, results: [], gone: [], begun: 0 };
+  const player = {
+    paused: true, ended: false, currentSrc: song,
+    play() { this.paused = false; },
+  };
+  const press = (next) => () => { player.currentSrc = next; player.paused = false; };
+  const stand = {
+    video: () => player,
+    path: () => state.at,
+    go: (to) => { state.at = to; state.gone.push(to); },
+    button: (kind) => (buttons[kind] ? { click: press(buttons[kind]) } : null),
+    message: () => message,
+    barShown: () => bar,
+    pressBar: press("blob:shown"),
+  };
+  const starter = createStarter({
+    page: stand,
+    store: { get: () => state.job, set: (value) => { state.job = value; } },
+    done: (result) => state.results.push(result),
+    begun: () => { state.begun += 1; },
+    now: () => state.clock,
+  });
+  return {
+    state, player, starter,
+    ask(query = "") { starter.begin({ id: state.clock, query }); },
+    wait(milliseconds) { state.clock += milliseconds; starter.step(); },
+  };
+}
+
 const rules = {
-  "starts a queued song while thinking and stops it after"() {
+  "starts nothing by itself"() {
     const it = page();
-    it.order("thinking", { volume: 0.3 });
-    assert(!it.player.paused && it.player.volume === 0.3);
-    it.order("quiet");
-    assert(it.player.paused && it.player.volume === 0.8, "your volume comes back");
-    it.order("thinking", { volume: 0.3 });
-    assert(!it.player.paused);
-    it.order("idle");
+    for (const mode of ["idle", "play", "quiet", "play", "off"]) it.order(mode);
     assert(it.player.paused);
   },
-  "gives back music you were playing"() {
+  "pauses while there is talking and gives back what you were playing"() {
     const it = page({ paused: false, time: 30 });
     it.order("idle");
     it.order("quiet");
     assert(it.player.paused);
-    it.order("thinking", { volume: 0.3 });
-    assert(!it.player.paused && it.player.volume === 0.8, "your music keeps your volume");
-    it.order("quiet");
     it.order("idle");
+    assert(!it.player.paused && it.player.volume === 0.8);
+  },
+  "plays at Jarvis's volume and gives yours back"() {
+    const it = page();
+    it.order("play", { volume: 0.3 });
+    it.start(0.3);
+    assert(it.player.volume === 0.3);
+    it.order("quiet");
+    assert(it.player.paused && it.player.volume === 0.8, "your volume comes back");
+    it.order("play", { volume: 0.3 });
+    assert(!it.player.paused && it.player.volume === 0.3);
+  },
+  "sets its volume again when the page puts its own back, on its own music only"() {
+    const it = page();
+    it.order("play");
+    it.start(0.3);
+    it.player.volume = 1;
+    it.controller.keepVolume(0.3);
+    assert(it.player.volume === 0.3);
+    const yours = page({ paused: false, time: 30 });
+    yours.order("idle");
+    yours.controller.keepVolume(0.3);
+    assert(yours.player.volume === 0.8);
+  },
+  "waits to play when Jarvis is still talking"() {
+    const it = page();
+    it.order("quiet");
+    it.start(0.3);
+    assert(it.player.paused);
+    it.order("play", { volume: 0.3 });
+    assert(!it.player.paused);
+  },
+  "stops when told, and gives nothing back"() {
+    const it = page();
+    it.order("play");
+    it.start(null);
+    it.order("quiet");
+    it.order("idle", { stop: it.now() });
+    it.order("play", { stop: it.now() });
+    assert(it.player.paused);
+  },
+  "ignores a stop from long ago"() {
+    const it = page({ paused: false, time: 30 });
+    it.order("idle", { stop: it.now() - 60000 });
     assert(!it.player.paused);
   },
   "never undoes your pause"() {
@@ -57,60 +127,98 @@ const rules = {
     it.order("idle");
     it.press();
     it.settle();
-    for (const mode of ["thinking", "quiet", "idle", "thinking", "off", "thinking"]) {
+    for (const mode of ["play", "quiet", "idle", "play", "off", "play"]) {
       it.order(mode);
       assert(it.player.paused, mode);
     }
+    assert(it.controller.status().userPaused);
+  },
+  "does not take a page that loaded paused for your pause"() {
+    const it = page({ time: 36 });
     it.order("idle");
-    it.order("thinking", { allow: 1 });
-    assert(!it.player.paused, "/music on lifts it");
-  },
-  "does not override a pause made a moment ago"() {
-    const it = page({ paused: false, time: 30 });
-    it.order("idle");
-    it.press();
-    it.order("thinking");
-    assert(it.player.paused);
-  },
-  "leaves a song that was already paused part way"() {
-    const it = page({ time: 42 });
-    it.order("thinking");
-    assert(it.player.paused);
-  },
-  "respects your pause of music it started"() {
-    const it = page();
-    it.order("thinking");
-    it.press();
-    it.settle();
-    it.order("quiet");
-    it.order("thinking");
-    assert(it.player.paused);
+    assert(!it.controller.status().userPaused);
   },
   "is not fooled by the next song loading"() {
     const it = page();
-    it.order("thinking");
+    it.order("play");
+    it.start(null);
     it.press();                    // The player pauses to change songs…
     it.player.currentSrc = "blob:two";
     it.press();                    // …and carries on.
     it.settle();
+    assert(!it.controller.status().userPaused);
     it.order("idle");
-    assert(it.player.paused, "still Jarvis's music, so still stopped after thinking");
+    assert(it.player.paused, "still Jarvis's music");
   },
-  "keeps your choice to play during a reply"() {
-    const it = page();
-    it.order("thinking");
-    it.order("quiet");
-    it.press();
-    it.order("idle");
-    assert(!it.player.paused, "you pressed play, so it is yours");
+
+  "resumes the song already there, however long it has sat paused"() {
+    const it = site({ song: "blob:one" });
+    it.ask();
+    it.wait(100);
+    assert.deepStrictEqual(it.state.results, ["playing"]);
+    assert(!it.player.paused && it.state.gone.length === 0);
   },
-  "starts nothing without a queued song or permission to"() {
-    const empty = page({ song: "" });
-    empty.order("thinking");
-    assert(empty.player.paused);
-    const busy = page();
-    busy.order("thinking", { mayStart: false });
-    assert(busy.player.paused);
+  "presses the player's own button when a song is shown but not loaded"() {
+    const it = site({ bar: true });
+    it.ask();
+    it.wait(100);
+    assert.deepStrictEqual([it.state.results, it.player.currentSrc], [["playing"], "blob:shown"]);
+  },
+  "plays your Liked music when nothing is there"() {
+    const it = site({ buttons: { playlist: "blob:liked" } });
+    it.ask();
+    it.wait(100);
+    it.wait(100);
+    it.wait(100);
+    assert.deepStrictEqual(it.state.gone, ["/playlist?list=LM"]);
+    assert.deepStrictEqual(it.state.results, ["playing"]);
+  },
+  "goes on to the home page when signed out"() {
+    const it = site({ buttons: { home: "blob:home" }, message: true });
+    it.ask();
+    for (let step = 0; step < 8; step += 1) it.wait(1000);
+    assert.deepStrictEqual(it.state.gone, ["/playlist?list=LM", "/"]);
+    assert.deepStrictEqual(it.state.results, ["playing"]);
+  },
+  "searches for what you named, even over another song"() {
+    const it = site({ song: "blob:one", buttons: { result: "blob:jazz" } });
+    it.ask("old jazz");
+    it.wait(100);
+    it.wait(100);
+    assert.deepStrictEqual(it.state.gone, ["/search?q=old%20jazz"]);
+    assert.deepStrictEqual([it.state.results, it.player.currentSrc], [["playing"], "blob:jazz"]);
+  },
+  "says when there is nothing by that name, without looping"() {
+    const it = site();
+    it.ask("qqqq");
+    it.state.at = "/search?q=qqqq&rewritten";
+    for (let step = 0; step < 20; step += 1) it.wait(1000);
+    assert.deepStrictEqual(it.state.results, ["notfound"]);
+    assert.strictEqual(it.state.gone.length, 1);
+    assert.strictEqual(it.starter.outcome().result, "notfound");
+  },
+  "gives up when nothing will play"() {
+    const it = site();
+    it.ask();
+    for (let step = 0; step < 40; step += 1) it.wait(1000);
+    assert.deepStrictEqual(it.state.results, ["failed"]);
+  },
+  "starts once for each yes, and not for an old one"() {
+    const it = site({ song: "blob:one" });
+    const id = it.state.clock;
+    it.ask();
+    it.starter.begin({ id, query: "" });
+    assert.strictEqual(it.state.begun, 1);
+    it.starter.begin({ id: id - 60000, query: "" });
+    assert.strictEqual(it.state.begun, 1);
+  },
+  "drops the job when you say stop"() {
+    const it = site({ buttons: { result: "blob:jazz" } });
+    it.ask("jazz");
+    it.starter.cancel(it.state.clock + 1);
+    it.wait(100);
+    assert(it.player.paused && !it.starter.pending());
+    assert.deepStrictEqual(it.state.results, ["stopped"]);
   },
 };
 
@@ -139,7 +247,10 @@ async function worker(port) {
     fetch: (url, options) => send(Number(port), options),
     chrome: {
       tabs: { query: async () => [], onUpdated: { addListener: () => {} } },
-      runtime: { onConnect: { addListener: (run) => listeners.push(run) } },
+      runtime: {
+        onConnect: { addListener: (run) => listeners.push(run) },
+        getPlatformInfo: () => {},
+      },
     },
   };
   const load = (file) => vm.runInContext(fs.readFileSync(path.join(folder, file), "utf8"), context);

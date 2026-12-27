@@ -47,7 +47,7 @@ def arguments():
     parser.add_argument("--text-only", action="store_true", help="run without the native audio helper")
     parser.add_argument("--reduced-motion", action="store_true", help="keep the orbital field still")
     parser.add_argument("--no-music", dest="music", action="store_false",
-                        help="leave YouTube Music alone (/music changes it while running)")
+                        help="never offer or touch YouTube Music (/music changes the offer while running)")
     parser.add_argument("--no-voice-interrupt", dest="voice_interrupt", action="store_false",
                         help="close the microphone while Jarvis talks; stop it with Esc")
     parser.add_argument("--visual", choices=("glow", "classic"),
@@ -115,13 +115,14 @@ def main():
     if shutil.which("claude") and not args.demo:
         session.judge = lambda question, details, reply: consent.judge(
             question, details, reply, session.engine_environment("claude"))
+        session.screensaver.judge = lambda reply: consent.judge_music(reply, session.engine_environment("claude"))
     program = os.environ.get("TERM_PROGRAM", "")
     tty = os.ttyname(0)
     if args.music and not args.demo and not args.mic_test:
         try:
             session.player = music.Player()
         except OSError as problem:
-            session.log("System", f"Thinking music is unavailable: {problem}")
+            session.log("System", f"Music is unavailable: {problem}")
     if not args.demo and not args.mic_test:
         session.notifier = lambda text: threading.Thread(
             target=handsfree.tell, args=(text, tty, program), daemon=True).start()
