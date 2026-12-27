@@ -45,10 +45,28 @@ print(json.dumps(phone.pair(home, ["127.0.0.1"], "This Mac", local=True)))')
             || open "$(xcode-select -p)/Applications/Simulator.app" 2>/dev/null || true
         printf '%s\n' 'Jarvis is in the Simulator and paired with this Mac. Run /phone forget to unpair it.' ;;
     device)
-        team=$(security find-certificate -c "Apple Development" -p 2>/dev/null \
-            | openssl x509 -noout -subject 2>/dev/null | sed -n 's|.*OU *= *\([A-Z0-9]\{10\}\).*|\1|p')
-        team=${JARVIS_TEAM:-$team}
-        [ -n "$team" ] || { printf '%s\n' 'No Apple Development signing identity. Add your account in Xcode.' >&2; exit 1; }
+        # Every account with a certificate here, so one that is not yours is never picked quietly.
+        teams=$(security find-certificate -a -c "Apple Development" -p 2>/dev/null | python3 -I -c '
+import re, subprocess, sys
+found = {}
+for block in re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", sys.stdin.read(), re.S):
+    subject = subprocess.run(["openssl", "x509", "-noout", "-subject"], input=block,
+                             capture_output=True, text=True).stdout
+    team, name = re.search(r"OU *= *([A-Z0-9]{10})", subject), re.search(r"CN *= *([^/,]+)", subject)
+    if team:
+        found[team.group(1)] = name.group(1) if name else ""
+for team, name in found.items():
+    print(team, name)')
+        team=${JARVIS_TEAM:-}
+        if [ -z "$team" ]; then
+            [ -n "$teams" ] || { printf '%s\n' 'No Apple Development certificate. In Xcode, add your account and create one.' >&2; exit 1; }
+            if [ "$(printf '%s\n' "$teams" | wc -l)" -gt 1 ]; then
+                printf 'Several signing accounts are on this Mac:\n%s\nRun again as: JARVIS_TEAM=<the first word of yours> %s\n' "$teams" "$0" >&2
+                exit 1
+            fi
+            team=${teams%% *}
+        fi
+        printf 'Signing with team %s\n' "$(printf '%s\n' "$teams" | grep "^$team" || printf '%s' "$team")"
         list=$(mktemp)
         xcrun devicectl list devices -j "$list" >/dev/null 2>&1 || true
         phone=$(python3 -I -c '
