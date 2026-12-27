@@ -201,13 +201,14 @@ async function received(message) {
       });
       break;
     case "speech":
-      model.said = message.text || "";
       if (!message.audio) report("a reply came without sound");
       if (message.audio && !recorder.active) {
         model.talk = "speaking";
-        speaker.play(bytesOf(message.audio));
-      } else if (model.talk === "thinking") {
-        model.talk = "idle";
+        speaker.play(bytesOf(message.audio), message.text || "", message.id);
+      } else {
+        model.said = message.text || "";
+        if (model.talk === "thinking") model.talk = "idle";
+        spoken(message.id); // Nothing to hear, so the Mac can go on.
       }
       break;
     case "heard":
@@ -288,6 +289,10 @@ function session(type) {
   if (navigator.audioSession) navigator.audioSession.type = type;
 }
 
+function spoken(id) {
+  if (id !== undefined) send({ type: "spoken", id });
+}
+
 // Said to the Mac's log, so that a silent phone can be explained. Never anything that was said.
 function report(problem) {
   send({ type: "report", problem });
@@ -323,27 +328,33 @@ async function loudness(bytes) {
 
 const speaker = {
   waiting: [], busy: false, refused: false, url: "", levels: [], generation: 0, told: false,
-  play(bytes) {
-    this.waiting.push(bytes);
+  play(bytes, text, id) {
+    this.waiting.push({ bytes, text, id });
     if (!this.busy && !this.refused) this.next();
   },
   async next() {
-    const bytes = this.waiting.shift();
-    if (!bytes) {
+    const piece = this.waiting.shift();
+    if (!piece) {
       this.busy = false;
       this.levels = [];
       if (model.talk === "speaking") { model.talk = "idle"; render(); }
       return;
     }
     this.busy = true;
+    const { bytes, text, id } = piece;
     const generation = this.generation;
     session("playback");
     if (this.url) URL.revokeObjectURL(this.url);
     this.url = URL.createObjectURL(new Blob([bytes], { type: "audio/mp4" }));
-    player.onended = () => { if (generation === this.generation) this.next(); };
+    player.onended = () => {
+      if (generation !== this.generation) return;
+      spoken(id); // The Mac says one thing at a time, and waits to hear that this one is over.
+      this.next();
+    };
     player.onerror = () => {
       if (generation !== this.generation) return;
       report(`the reply could not be read (${player.error ? player.error.code : "?"})`);
+      spoken(id);
       this.next();
     };
     player.src = this.url;
@@ -353,13 +364,16 @@ const speaker = {
       if (generation !== this.generation) return;
       report(`playing was refused: ${error.name}`);
       if (error.name !== "NotAllowedError") return; // onerror has moved on.
-      this.waiting.unshift(bytes); // It plays at your next tap.
+      this.waiting.unshift(piece); // It plays at your next tap.
+      model.said = text;
       this.busy = false;
       this.refused = true;
       tell("Tap to hear Jarvis.");
       return;
     }
     blessed = true;
+    model.said = text;
+    render();
     if (!this.told) { this.told = true; report("a reply is playing"); }
     if (audio) {
       loudness(bytes).then((levels) => { if (generation === this.generation) this.levels = levels; },
@@ -557,6 +571,11 @@ function unsureCard() {
       h("button", { class: "choice filled", onclick: () => confirmHeard(true) }, "Yes, send")));
 }
 
+function noteOf([role, text]) {
+  const colour = role === "You" ? "azure" : role === "System" ? "ash" : "mint";
+  return h("div", { class: "note" }, h("span", { class: `caption ${colour}` }, role), h("p", null, text));
+}
+
 function gauge(label, value, colour) {
   const circle = (extra) => s("circle", { cx: 40, cy: 40, r: 30, fill: "none", ...extra });
   const percent = Math.max(0, Math.min(100, value || 0));
@@ -661,13 +680,14 @@ function homeScreen() {
   const spoken = h("div", { class: "spoken" });
   const decisions = h("div", { class: "stack" });
   const agents = h("div", { class: "stack" });
+  const talked = h("div", { class: "stack" });
   const offline = h("div", { class: "offline" });
   const system = h("div", { class: "stack" });
   const foot = h("div", { class: "foot" });
   const bottom = talkBar("Jarvis", null);
   const root = h("main", { class: "home" },
     h("header", null, h("div", null, h("h1", null, "J·A·R·V·I·S"), under), dot),
-    hero, decisions, spoken, agents, offline, system, foot, bottom); // What waits on you comes first.
+    hero, decisions, spoken, talked, agents, offline, system, foot, bottom); // What waits on you comes first.
 
   return {
     name: "home", root,
@@ -714,6 +734,10 @@ function homeScreen() {
         model.heard ? h("p", { class: "heard" }, `› ${model.heard}`) : null,
         model.said ? h("p", { class: "said" }, model.said) : null,
       ]);
+      const notes = ((jarvis && jarvis.notes) || []).slice(-12).reverse();
+      slot(talked, [live, notes], () => live && notes.length
+        ? panel("Conversation", "newest first", "teal", h("div", { class: "log" }, notes.map(noteOf)))
+        : []);
       slot(decisions, [live, model.unsure, model.requests, model.later], () => live ? [
         unsureCard(), model.requests.map(requestCard),
         model.requests.length && model.later.length
@@ -841,8 +865,7 @@ function agentScreen(id) {
         : []);
       const notes = (agent.notes || []).slice(-6);
       slot(conversation, notes, () => notes.length
-        ? panel("Conversation", "", "teal", notes.map(([role, text]) => h("div", { class: "note" },
-          h("span", { class: `caption ${role === "You" ? "azure" : "mint"}` }, role), h("p", null, text))))
+        ? panel("Conversation", "", "teal", notes.map(noteOf))
         : []);
     },
   };

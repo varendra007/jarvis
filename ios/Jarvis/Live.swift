@@ -43,6 +43,9 @@ final class Live {
 #endif
         model.link = pairing == nil ? .unpaired : .offline
         model.macName = pairing?.name ?? "Mac"
+        speaker.spoken = { [weak self] number in
+            MainActor.assumeIsolated { self?.send(["type": "spoken", "id": number]) }
+        }
         speaker.finished = { [weak self] in
             MainActor.assumeIsolated {
                 if self?.model.talk == .speaking { self?.model.talk = .idle }
@@ -158,12 +161,14 @@ final class Live {
 #endif
         case "speech":
             model.said = message["text"] as? String ?? ""
+            let number = message["id"] as? Int ?? 0
             if let text = message["audio"] as? String, let sound = Data(base64Encoded: text), !sound.isEmpty,
                !recorder.recording {
                 model.talk = .speaking
-                speaker.play(sound)
-            } else if model.talk == .thinking {
-                model.talk = .idle
+                speaker.play(sound, number: number)
+            } else {
+                if model.talk == .thinking { model.talk = .idle }
+                send(["type": "spoken", "id": number])
             }
         case "heard":
             let text = message["text"] as? String ?? ""

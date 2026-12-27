@@ -57,13 +57,15 @@ final class Recorder {
 
 final class Speaker: NSObject, AVAudioPlayerDelegate {
     var finished: () -> Void = {}
+    var spoken: (Int) -> Void = { _ in } // The Mac waits for this before it says the next thing.
     private var player: AVAudioPlayer?
-    private var waiting: [Data] = []
+    private var waiting: [(Data, Int)] = []
+    private var number = 0
 
     var speaking: Bool { player != nil }
 
-    func play(_ sound: Data) {
-        waiting.append(sound)
+    func play(_ sound: Data, number: Int) {
+        waiting.append((sound, number))
         next()
     }
 
@@ -84,12 +86,15 @@ final class Speaker: NSObject, AVAudioPlayerDelegate {
         // Heard even with the ringer off: you have the app open to hear it.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
         try? AVAudioSession.sharedInstance().setActive(true)
-        guard let player = try? AVAudioPlayer(data: waiting.removeFirst()) else { return next() }
+        let (sound, number) = waiting.removeFirst()
+        self.number = number
+        guard let player = try? AVAudioPlayer(data: sound) else { spoken(number); return next() }
         player.delegate = self
         player.isMeteringEnabled = true
         self.player = player
         if !player.play() {
             self.player = nil
+            spoken(number)
             next()
         }
     }
@@ -98,6 +103,7 @@ final class Speaker: NSObject, AVAudioPlayerDelegate {
         DispatchQueue.main.async {
             guard self.player === player else { return }
             self.player = nil
+            self.spoken(self.number)
             self.next()
             if self.player == nil { self.finished() }
         }

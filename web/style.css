@@ -270,6 +270,8 @@ ol li::before { content: "·"; position: absolute; left: 0; color: rgb(var(--c))
 ol li.newest { color: rgb(var(--core)); }
 ol li.newest::before { content: "▸"; }
 .note p { white-space: pre-wrap; -webkit-user-select: text; user-select: text; }
+/* Long talk scrolls inside its own frame, so the rest of the screen stays within reach. */
+.log { display: flex; flex-direction: column; gap: 12px; max-height: 45vh; overflow-y: auto; }
 
 .pair { align-items: center; text-align: center; }
 .pair h1 { font-size: 28px; letter-spacing: 4px; }

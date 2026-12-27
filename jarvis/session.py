@@ -309,6 +309,11 @@ class Session:
         self.fleet.focused.log(role, text)
 
     @property
+    def talking(self):
+        """Whether Jarvis is being heard, here or on the phone."""
+        return self.speaking or self.phone.talking
+
+    @property
     def is_fleet(self):
         """Whether agent names and Jarvis commands apply to what you say."""
         return len(self.fleet) > 1 or self.fleet.primary.role == "brain"
@@ -325,19 +330,18 @@ class Session:
             self.log("System", self.audio_problem)
 
     def speak(self, text, *, prompt=False, path=None):
-        if self.phone.speaks(text, prompt):  # You are talking from the phone, so it is said there only.
+        note = not prompt and bool(self.narration) and text == self.narration
+        if self.phone.speaks(text, prompt, note):  # You are talking from the phone, so it is said there only.
             return
         if not self.voice or not self.audio or not (text or path):
             return
         job = (text, prompt, path)
         if prompt:
+            # A question is next in line. It never cuts off a sentence; only an older question gives way.
             self.drop_narration()  # A progress note is stale once a decision is waiting.
-            resume = self.playing[1] if self.playing and not self.playing[2] else ""
-            if resume == self.narration:
-                resume = ""
-            self.stop_speech()
-            if resume:
-                self.audio_queue.appendleft((resume, False, None))
+            self.audio_queue = deque(waiting for waiting in self.audio_queue if not waiting[1])
+            if self.playing and self.playing[2]:
+                self.stop_speech()
             self.audio_queue.appendleft(job)
         else:
             self.audio_queue.append(job)
@@ -411,6 +415,7 @@ class Session:
             self.wake(silent=True)
 
     def stop_speech(self, *, clear=False):
+        asking = [job for job in self.audio_queue if job[1]] if clear and self.requests and self.voice else []
         if clear:
             self.audio_queue.clear()
         else:
@@ -419,10 +424,14 @@ class Session:
             self.playing = None
             self.speaking = False
             self.send_audio({"action": "stop"})
+        if asking:  # A question you have not heard yet is still asked.
+            self.audio_queue.extend(asking)
+            self.pump_speech()
 
     def drop_narration(self):
         """Forget a progress note that has not started playing."""
         self.audio_queue = deque(job for job in self.audio_queue if job[1] or job[0] != self.narration)
+        self.phone.drop_notes()
 
     def narrate(self, agent):
         """Say what the agent on screen is doing. Only the newest note waits its turn."""
@@ -439,12 +448,13 @@ class Session:
 
     def announce(self, text):
         """Say something from a background agent once you are not busy talking."""
-        if self.voice and self.audio and text:
+        if text and ((self.voice and self.audio) or self.phone.connected):  # The phone has a voice of its own.
             self.announcements.append(text)
             self.pump_announcements()
 
     def pump_announcements(self):
-        if (self.announcements and not (self.playing or self.audio_queue or self.awaiting() or self.transcribing
+        if (self.announcements and not (self.playing or self.audio_queue or self.phone.talking
+                                        or self.awaiting() or self.transcribing
                                         or self.requests or self.screensaver.asking or self.review or self.mic_test)):
             self.speak(self.announcements.popleft())
 
@@ -905,6 +915,7 @@ class Session:
         self.reminded = False
         self.judging += 1  # A reading still under way was about an earlier request.
         if not self.requests:
+            self.audio_queue = deque(job for job in self.audio_queue if not job[1])  # Nothing left to ask.
             if self.playing and self.playing[2]:
                 self.stop_speech()
             self.several = False

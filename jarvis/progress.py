@@ -130,7 +130,7 @@ class Progress:
 
     def update(self):
         session = self.session
-        if not self.jobs or session.requests or session.fleet.primary.busy or session.speaking:
+        if not self.jobs or session.requests or session.fleet.primary.busy or session.talking:
             return
         now = time.monotonic()
         for job in list(self.jobs.values()):

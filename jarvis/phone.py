@@ -333,7 +333,10 @@ class Phone:
         self.sent = ""
         self.sampled_at = float("-inf")
         self.used = {}  # Agent id to (cpu, megabytes).
-        self.held = deque(maxlen=6)  # Remarks that wait until nothing is waiting on you.
+        self.held = deque(maxlen=100)  # Remarks that wait until nothing is waiting on you.
+        self.lines = deque(maxlen=100)  # (words, a question, a progress note) the phone has still to say.
+        self.saying = None  # (number, words, a question, when to stop waiting) while it says one.
+        self.said = itertools.count(1)
         self.answering = False  # A reply to what you just asked is never held back.
         self.numbers = itertools.count(1)
         self.voice = Voice(lambda: session.args.voice, self.deliver_speech)
@@ -432,6 +435,8 @@ class Phone:
         self.watching = None
         self.sent = ""
         self.held.clear()
+        self.lines.clear()
+        self.saying = None
         self.voice.hush()
 
     def close(self):
@@ -467,7 +472,11 @@ class Phone:
             self.watching = agent if isinstance(agent, int) else None
             self.refresh()
         elif kind == "hush":
-            self.voice.hush()
+            self.barge_in()
+        elif kind == "spoken":  # The phone has finished saying one.
+            if self.saying and message.get("id") == self.saying[0]:
+                self.saying = None
+                self.next_line()
 
     def refresh(self):
         """Send the next snapshot at once, changed or not."""
@@ -491,7 +500,7 @@ class Phone:
             return
         connection = self.connection
         self.away = True
-        self.voice.hush()
+        self.barge_in()
         self.session.stop_speech(clear=True)
         names = "Jarvis. " + " ".join(agent.label for agent in self.session.fleet.visible())
 
@@ -530,7 +539,7 @@ class Phone:
         self.away = True
         session.screensaver.engaged()
         session.stop_speech(clear=True)
-        self.voice.hush()
+        self.barge_in()
         normalized = words(text)
         bare = ENGINE_PREFIX.sub("", normalized) if normalized.startswith("jarvis ") else normalized
         if normalized in commands.STOP_ALL or f"jarvis {normalized}" in commands.STOP_ALL:
@@ -572,7 +581,7 @@ class Phone:
                     session.decide(False)
                 else:
                     self.tell(NOT_HERE)
-                    self.voice.say(NOT_HERE)
+                    self.queue(NOT_HERE, question=True)
             else:
                 session.hear_approval(f"Jarvis, {text}")
             return
@@ -618,7 +627,7 @@ class Phone:
 
     # What the phone hears and sees ----------------------------------------------
 
-    def speaks(self, text, prompt=False):
+    def speaks(self, text, prompt=False, note=False):
         """Send what Jarvis is saying to the phone. True when the Mac should not say it as well."""
         if not self.connected or not text:
             return False
@@ -626,25 +635,78 @@ class Phone:
         if self.session.requests and not prompt and not self.answering:
             self.held.append(line)  # One thing at a time: the request first.
         else:
-            self.voice.say(line)
+            self.queue(line, question=prompt, note=note)
         return self.away
 
-    def hush(self):
-        """Stop the phone part way through a question that has just been answered."""
-        if self.connected:
+    @property
+    def talking(self):
+        return bool(self.saying or self.lines)
+
+    def queue(self, line, *, question=False, note=False):
+        """Say ``line`` on the phone after what it is saying now. Nothing Jarvis says cuts off anything
+        else it is saying; a question goes to the head of the line."""
+        if note:
+            self.drop_notes()  # Only the newest progress note is worth hearing.
+        if question:
+            # News that has not started waits until you have decided. An older question is no longer the one.
+            self.held.extend(words_ for words_, asked, progress in self.lines if not asked and not progress)
+            self.lines = deque([(line, True, False)], maxlen=self.lines.maxlen)
+            if self.saying and self.saying[2]:
+                self.cut()
+        else:
+            self.lines.append((line, False, note))
+        self.next_line()
+
+    def next_line(self):
+        if self.saying or not self.lines:
+            return
+        line, question, _note = self.lines.popleft()
+        # A lost "spoken" must not silence Jarvis for good, so this waits far longer than the words take.
+        self.saying = (next(self.said), line, question, time.monotonic() + 15 + len(line) / 10)
+        self.voice.say(line)
+
+    def drop_notes(self):
+        self.lines = deque((job for job in self.lines if not job[2]), maxlen=self.lines.maxlen)
+
+    def cut(self):
+        """Stop the phone part way through what it is saying."""
+        self.saying = None
+        self.voice.hush()
+        self.send({"type": "hush"})
+
+    def barge_in(self):
+        """You spoke, so it stops. A question you have not heard yet is still asked."""
+        self.lines = deque((job for job in self.lines if job[1] and self.session.requests), maxlen=self.lines.maxlen)
+        if self.saying:
+            self.cut()
+        else:
             self.voice.hush()
-            self.send({"type": "hush"})
+
+    def hush(self):
+        """A question has just been answered: stop asking it. Anything else carries on."""
+        if not self.connected:
+            return
+        self.lines = deque((job for job in self.lines if not job[1]), maxlen=self.lines.maxlen)
+        if self.saying and self.saying[2]:
+            self.cut()
 
     def deliver_speech(self, text, sound):
-        self.later(lambda: self.send({"type": "speech", "text": text,
-                                      "audio": base64.b64encode(sound).decode()}))
+        def send():
+            if self.saying and self.saying[1] == text:  # Not cut off while it was being made.
+                self.send({"type": "speech", "id": self.saying[0], "text": text,
+                           "audio": base64.b64encode(sound).decode()})
+
+        self.later(send)
 
     def update(self):
         if not self.connected:
             return
-        while self.held and not self.session.requests:
-            self.voice.say(self.held.popleft())
         now = time.monotonic()
+        if self.saying and now > self.saying[3]:
+            self.saying = None
+        self.next_line()
+        if self.held and not self.session.requests and not self.talking:
+            self.queue(self.held.popleft())
         if now - self.sampled_at >= SAMPLE:
             self.sampled_at = now
             running = {agent.id: process_of(agent) for agent in self.session.fleet.visible()}
@@ -694,9 +756,12 @@ class Phone:
                 view["usual"] = int(usual)
         if detail:
             view["activity"] = [clip(item, 200) for item in agent.activity]
-            notes = [[role, clip(text, 1500)] for role, text in list(agent.notes)[-24:]]
+            kept = list(agent.notes)[-24:]
+            # The newest answers come nearly whole; older ones are cut, to spare a mobile connection.
+            notes = [[role, clip(text, 4000 if index >= len(kept) - 3 else 1000)]
+                     for index, (role, text) in enumerate(kept)]
             if agent.partial:
-                notes.append([agent.label, clip(agent.partial[-1500:], 1500)])
+                notes.append([agent.label, clip(agent.partial[-4000:], 4000)])
             view["notes"] = notes
         return view
 

@@ -71,7 +71,7 @@ class Mind:
     def free(self):
         """Whether speaking up now would not talk over anything."""
         session = self.session
-        return not (session.requests or session.awaiting() or session.transcribing or session.speaking
+        return not (session.requests or session.awaiting() or session.transcribing or session.talking
                     or session.audio_queue or session.review or session.mic_test or session.fleet.primary.busy)
 
     def update(self):

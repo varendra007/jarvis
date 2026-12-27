@@ -142,7 +142,7 @@ class Schedule:
         session = self.session
         primary = session.fleet.primary
         return (primary.ready and not primary.busy and not session.requests and not session.awaiting()
-                and not session.speaking and not session.transcribing and not session.review)
+                and not session.talking and not session.transcribing and not session.review)
 
     def update(self):
         now = time.time()

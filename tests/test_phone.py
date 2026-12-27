@@ -156,6 +156,15 @@ class Remote(unittest.TestCase):
     def say(self, text, **more):
         self.phone.receive({"type": "say", "text": text, **more})
 
+    def listen(self):
+        """The phone says everything it has been given, one thing at a time."""
+        for _ in range(200):
+            self.session.update()
+            if not self.phone.saying:
+                return
+            self.phone.receive({"type": "spoken", "id": self.phone.saying[0]})
+        self.fail("the phone never finished")
+
     def asked(self):
         return " ".join(str(message) for message in self.session.sent[self.brain.id])
 
@@ -257,9 +266,70 @@ class Remote(unittest.TestCase):
         self.assertTrue(self.voiced[-1].startswith("Okay, going ahead."))
         self.session.front_changed_at = float("-inf")
         self.say("no")
-        self.session.update()
+        self.listen()
         self.assertEqual(second, [False])
         self.assertIn("Atlas is done.", self.voiced)
+
+    def test_nothing_said_is_lost_while_you_decide_or_with_the_mac_muted(self):
+        self.say("hello")
+        _request, _answers = self.ask()
+        self.voiced.clear()
+        for number in range(12):
+            self.session.speak(f"Line {number}.")
+        self.session.front_changed_at = float("-inf")
+        self.say("no")
+        self.listen()
+        self.assertEqual([line for line in self.voiced if line.startswith("Line")],
+                         [f"Line {number}." for number in range(12)])
+        self.voiced.clear()
+        self.session.voice = False
+        self.session.announce("Atlas is done.")
+        self.listen()
+        self.assertEqual(self.voiced, ["Atlas is done."])
+
+    def test_the_phone_says_one_thing_at_a_time(self):
+        self.say("hello")
+        self.listen()
+        self.voiced.clear()
+        self.received.clear()
+        for line in ("First.", "Second.", "Third."):
+            self.session.speak(line)
+        self.assertEqual(self.voiced, ["First."], "the next waits until the phone has finished")
+        self.assertTrue(self.session.talking)
+        self.phone.receive({"type": "spoken", "id": 999})
+        self.assertEqual(self.voiced, ["First."])
+        self.ask()
+        self.assertNotIn({"type": "hush"}, self.received, "a question cuts nothing off")
+        self.phone.receive({"type": "spoken", "id": self.phone.saying[0]})
+        self.assertEqual(len(self.voiced), 2)
+        self.assertNotIn("Second.", self.voiced, "the question is next in line")
+        self.session.front_changed_at = float("-inf")
+        self.phone.receive({"type": "answer", "request": self.phone.snapshot()["requests"][0]["id"], "allow": True})
+        self.assertIn({"type": "hush"}, self.received, "answering stops the question")
+        self.listen()
+        self.assertEqual([line for line in self.voiced if line in {"Second.", "Third."}], ["Second.", "Third."])
+
+    def test_only_the_newest_progress_note_waits_for_the_phone(self):
+        self.say("hello")
+        self.listen()
+        self.voiced.clear()
+        self.session.speak("Working on it.")
+        for note in ("Reading the file.", "Running the tests."):
+            self.session.drop_narration()
+            self.session.narration = note
+            self.session.speak(note)
+        self.listen()
+        self.assertEqual(self.voiced, ["Working on it.", "Running the tests."])
+
+    def test_a_phone_that_never_says_it_finished_is_not_waited_on_for_ever(self):
+        self.say("hello")
+        self.listen()
+        self.voiced.clear()
+        self.session.speak("First.")
+        self.session.speak("Second.")
+        self.phone.saying = (*self.phone.saying[:3], 0)
+        self.session.update()
+        self.assertEqual(self.voiced, ["First.", "Second."])
 
     def test_what_destroys_work_is_only_declined_from_the_phone(self):
         request, answers = self.ask(destructive=True)

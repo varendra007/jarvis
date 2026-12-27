@@ -143,23 +143,38 @@ class Conversation(unittest.TestCase):
         self.assertIn(("Jarvis", "Stopped."), state.notes)
         self.assertFalse(self.spoken())
 
-    def test_approval_preempts_speech_and_the_interrupted_reply_resumes(self):
+    def test_a_question_waits_for_the_sentence_being_said_and_cuts_nothing_off(self):
         state = self.session
         decisions = []
         state.speak("Checking the project.")
         original = self.spoken()[-1]
+        state.speak("And then the notes.")
         state.on_engine("approval", Approval(9, "Run tests", "python -m unittest", decisions.append))
-        request = self.spoken()[-1]
+        self.assertEqual(self.spoken(), [original], "nothing cuts off the sentence being said")
+        self.assertNotIn("stop", [message["action"] for message in self.messages])
         state.utterance("approve", final=True, confidence=0.99, overlap=True)
         self.assertEqual(decisions, [])
         self.finish(original)
+        request = self.spoken()[-1]
+        self.assertNotEqual(request["text"], "And then the notes.", "the question is next in line")
         self.assertTrue(state.speaking)
         self.finish(request)
         state.utterance("approve", final=True, confidence=0.99)
         self.assertEqual(decisions, [])  # Playback echo tail still falls inside the approval gate.
         state.decide(True)
         self.assertEqual(decisions, [True])
-        self.assertEqual(self.spoken()[-1]["text"], "Checking the project.")
+        self.assertEqual(self.spoken()[-1]["text"], "And then the notes.")
+        self.assertEqual([message["text"] for message in self.spoken()].count("Checking the project."), 1)
+
+    def test_stopping_the_talk_before_a_question_is_heard_still_asks_it(self):
+        state = self.session
+        state.speak("A long report.")
+        state.on_engine("approval", Approval(9, "Run tests", "python -m unittest", lambda allow: None))
+        state.silence_reply()
+        self.assertEqual(len(self.spoken()), 2)
+        self.assertNotEqual(self.spoken()[-1]["text"], "A long report.")
+        state.decide(False)
+        self.assertFalse(state.audio_queue)
 
     def test_codex_reads_the_purpose_instead_of_the_shell_command(self):
         state = self.session
