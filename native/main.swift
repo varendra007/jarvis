@@ -40,6 +40,7 @@ final class Audio {
     private var otherAudioChecked = -Double.infinity
     private var spotterStarted = -Double.infinity
     private var interruptible = false  // Whether this reply may be talked over.
+    private var musicGoingOn = false  // Music you asked for is paused while this is said.
     private var bargedAt: Double?
     private var bargeHandoff: Double?
     private var configuredLanguage = ""
@@ -102,6 +103,7 @@ final class Audio {
                 finishUtterance()
             }
         case "speak":
+            musicGoingOn = message["music"] as? Bool ?? false
             speak(message["text"] as? String ?? "",
                   voice: message["voice"] as? String ?? "auto",
                   profile: message["profile"] as? String ?? "natural", request: message["id"] as? Int,
@@ -669,7 +671,7 @@ final class Audio {
             return false
         }
         let request = playbackRequest
-        return barge.start(input: input, now: clock) { [weak self] phrase in
+        return barge.start(input: input, now: clock, patient: musicGoingOn) { [weak self] phrase in
             guard let self = self, self.playbackRequest == request else { return }
             if phrase == .wake { self.bargedAt = self.clock - 1.8 }
             var fields: [String: Any] = ["event": "barge", "action": phrase.rawValue]
@@ -685,7 +687,7 @@ final class Audio {
         guard voiceProcessing, let input = inputFormat else { return false }
         let current = epoch
         spotterStarted = clock
-        return barge.start(input: input, now: clock) { [weak self] phrase in
+        return barge.start(input: input, now: clock, patient: true) { [weak self] phrase in
             guard let self = self, self.epoch == current, self.mode == "music" else { return }
             if phrase == .wake { self.bargeHandoff = self.clock - 1.8 }  // Keep what follows the name.
             self.spotterStarted = -.infinity

@@ -315,7 +315,8 @@ class Session:
         else:
             self.talk_over = self.interruptible(text)
             self.send_audio({"action": "speak", "id": self.audio_id, "voice": self.args.voice,
-                             "text": text, "profile": self.args.voice_profile, "interrupt": self.talk_over})
+                             "text": text, "profile": self.args.voice_profile, "interrupt": self.talk_over,
+                             **({"music": True} if self.screensaver.wanted else {})})
 
     def interruptible(self, text):
         """Whether you may talk over this sentence. It must not be able to interrupt itself."""
@@ -333,7 +334,9 @@ class Session:
             else:
                 self.screensaver.no()
             return
-        if action == "stop":
+        if action == "music":  # "Stop the music", said over Jarvis's voice.
+            self.screensaver.stop()
+        if action in {"stop", "music"}:
             self.announcements.clear()
             self.silence_reply()
         elif action == "cancel":
@@ -349,8 +352,10 @@ class Session:
         if self.capture_mode != "music":
             return
         self.screensaver.engaged()
-        if action == "stop":
+        if action == "music":
             self.screensaver.stop()
+        elif action == "stop":
+            self.screensaver.hush()
         elif action == "cancel":
             self.silence_reply()
             if self.busy and self.engine and not self.requests:
@@ -991,8 +996,11 @@ class Session:
         normalized = words(text)
         wake = WAKE.match(text)
         if self.screensaver.stop_phrase(text):
+            # With another application playing and none of ours to be heard, it may be meant for that one too.
+            elsewhere = self.other_audio and not self.screensaver.playing
             self.screensaver.stop()
-            return
+            if not elsewhere:
+                return
         music = MUSIC_SWITCH.fullmatch(normalized)
         if music and (self.listening or self.screensaver.playing or consent.addressed(text) is not None):
             self.screensaver.command("on" if (music["after"] or music["before"]) == "on" else "off")
@@ -1000,9 +1008,12 @@ class Session:
         if self.screensaver.asking and (normalized in STOP or normalized in CANCEL):
             self.screensaver.no()
             return
+        if self.screensaver.pause_phrase(text):
+            self.screensaver.hush()
+            return
         if normalized in STOP:
             if self.screensaver.playing and not self.playing:
-                self.screensaver.stop()
+                self.screensaver.hush()
             self.announcements.clear()
             self.silence_reply()
             return

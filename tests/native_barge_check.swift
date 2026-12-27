@@ -23,11 +23,11 @@ func spoken(_ text: String, voice: String, folder: URL) throws -> [Float] {
 }
 
 @MainActor
-func hear(_ speech: [Float], with barge: BargeIn) async throws -> [Interruption] {
+func hear(_ speech: [Float], with barge: BargeIn, patient: Bool = false) async throws -> [Interruption] {
     var heard: [Interruption] = []
     let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
     var now = 1000.0
-    precondition(barge.start(input: format, now: now) { heard.append($0) }, "The recognizer did not start")
+    precondition(barge.start(input: format, now: now, patient: patient) { heard.append($0) }, "The recognizer did not start")
     let audio = [Float](repeating: 0, count: 24_000) + speech + [Float](repeating: 0, count: 96_000)
     for start in stride(from: 0, to: audio.count, by: 4800) {
         let count = min(4800, audio.count - start)
@@ -38,7 +38,7 @@ func hear(_ speech: [Float], with barge: BargeIn) async throws -> [Interruption]
         barge.append(buffer, at: now)
         try await Task.sleep(nanoseconds: 40_000_000)
     }
-    try await Task.sleep(nanoseconds: 700_000_000)
+    try await Task.sleep(nanoseconds: patient ? 2_000_000_000 : 700_000_000)
     barge.stop()
     return heard
 }
@@ -50,8 +50,9 @@ struct NativeBargeCheck {
         setbuf(stdout, nil)
         for (text, expected) in [("Jarvis stop", Interruption.stop), ("Jarvis, pause.", .stop), ("stop Jarvis", .stop),
                                  ("Jarvis cancel", .cancel), ("Hey Jarvis", .wake), ("Hello, Javis", .wake),
-                                 ("um hey Jarvis what about the other one", .wake), ("Jarvis, stop the music", .stop),
-                                 ("Jarvis, turn off the music", .stop), ("turn the music off, Jarvis", .stop),
+                                 ("um hey Jarvis what about the other one", .wake), ("Jarvis, stop the music", .music),
+                                 ("Jarvis, turn off the music", .music), ("turn the music off, Jarvis", .music),
+                                 ("Jarvis pause the music", .stop),
                                  ("wake up buddy", .wake)] {
             precondition(Interruption.heard(in: text) == expected, "\(text) should be \(expected)")
         }
@@ -97,6 +98,12 @@ struct NativeBargeCheck {
             let heard = try await hear(mixed, with: barge)
             print("  '\(phrase)' over music: \(heard)")
             if heard.isEmpty { failures.append("over music: \(phrase)") }
+        }
+        // Over music, "stop" waits for "the music": one only hushes it, the other ends your yes.
+        for (phrase, expected) in [("Jarvis, stop the music.", Interruption.music), ("Jarvis, stop.", .stop)] {
+            let heard = try await hear(spoken(phrase, voice: "Samantha", folder: folder), with: barge, patient: true)
+            print("  patiently, '\(phrase)': \(heard)")
+            if heard != [expected] { failures.append("patient: \(phrase)") }
         }
         precondition(failures.isEmpty, "\(failures)")
         print("PASS phrases through the on-device recognizer")

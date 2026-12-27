@@ -1,8 +1,11 @@
 """Music as a screen saver.
 
 After a quiet minute, with nobody talking to Jarvis and nobody at the keyboard or mouse, Jarvis asks whether you
-would like some music, and plays YouTube Music only if you say yes. It asks once per idle stretch. It pauses
-while you or Jarvis talk, and "Jarvis, stop the music" ends it.
+would like some music, and plays YouTube Music only if you say yes.
+
+A yes lasts until you say "stop the music" (or /music off), across restarts of Jarvis: it is never asked again
+in the meantime. The music pauses while you or Jarvis talk and comes back by itself after a quiet minute. A
+pause you make in YouTube Music is left alone.
 """
 
 import re
@@ -15,17 +18,20 @@ ASK = "Would you like some music?"
 DELAY = 60  # Seconds of quiet before asking. "music_after_seconds" in config.json.
 ANSWER = 20  # Seconds to answer. Saying nothing means no.
 GAP = 600  # At least this long between two questions, however you come and go.
-AFTER_NO = 3600  # After a "no" or a "stop".
+AFTER_NO = 3600  # After a "no" or a "stop", restarts included.
 START_WAIT = 30  # Seconds for the music to begin before saying that it did not.
-SETTLE = 1.5  # Seconds of quiet before paused music comes back.
+SETTLE = 1.5  # Seconds of quiet before music of your own comes back.
+NUDGE = 3  # Seconds for a paused page to carry on before it is asked to start.
 APP = Path("~/Applications/Chrome Apps.localized/YouTube Music.app")
 
 # "Jarvis, stop the music", in the ways it tends to be said.
+SAID_TO = r"(?:(?:hey|hello|ok|okay) )?(?:jarvis )?(?:(?:please|can you|could you) )?"
+SAID_AFTER = r"(?: please)?(?: now)?(?: for (?:a )?(?:moment|minute|second|sec))?(?: jarvis)?"
 STOP = re.compile(
-    r"(?:(?:hey|hello|ok|okay) )?(?:jarvis )?(?:(?:please|can you|could you) )?"
-    r"(?:(?:stop|pause|turn off|switch off|shut off|kill) (?:the |this |my |that )?(?:music|song)|"
-    r"(?:turn|switch|shut) (?:the |this |my |that )?(?:music|song) off|(?:the )?music stop)"
-    r"(?: please)?(?: now)?(?: jarvis)?")
+    SAID_TO + r"(?:(?:stop|turn off|switch off|shut off|kill) (?:the |this |my |that )?(?:music|song)|"
+    r"(?:turn|switch|shut) (?:the |this |my |that )?(?:music|song) off|(?:the )?music stop)" + SAID_AFTER)
+# Only a hush: it comes back.
+PAUSE = re.compile(SAID_TO + r"pause (?:the |this |my |that )?(?:music|song)" + SAID_AFTER)
 NAMES_MUSIC = re.compile(r"\b(?:music|songs?|play)\b")
 LEADING = consent.YES | consent.FILLERS | {"and", "can you", "could you", "i want to hear", "i would like"}
 ANYTHING = {"", "music", "some music", "something", "anything", "it", "that", "some", "whatever", "songs"}
@@ -67,15 +73,19 @@ class ScreenSaver:
         self.asked_at = float("-inf")  # When the question finished being said.
         self.deadline = 0.0
         self.confused_until = float("-inf")  # A "yes" heard now may be for the music question.
-        self.wanted = False  # You asked for music, and have not stopped it.
-        self.starting = None  # {"id", "query", "since"} until the page says how it went.
+        self.wanted = self.settings().get("music_yes") is True  # You said yes, and have not said stop.
+        self.hushed_at = time.monotonic()  # Last talk while music was wanted: it waits a while after that.
+        self.silent_since = None  # Since when wanted music has not been heard, when nothing explains it.
+        self.tried = False  # Already asked the page to carry on since the last talk or the last music heard.
+        self.starting = None  # {"id", "query", "since", "unasked"} until the page says how it went.
         self.stopped = 0
-        self.snooze_until = float("-inf")
+        until = self.settings().get("music_quiet_until")
+        left = until - time.time() if isinstance(until, (int, float)) else 0
+        self.snooze_until = time.monotonic() + min(left, AFTER_NO) if left > 0 else float("-inf")
         self.last_talk = self.last_input = time.monotonic()
         self.mode = "idle"
         self.mode_due = ("idle", 0.0)
         self.playing = False
-        self.silent_since = None
         self.seen_extension = False
 
     # --- settings ---------------------------------------------------------------------------------------
@@ -87,6 +97,9 @@ class ScreenSaver:
         settings = self.settings()  # "thinking_music" is what /music off used to write.
         return (getattr(self.session.args, "music", True) and settings.get("music", True) is not False
                 and settings.get("thinking_music", True) is not False)
+
+    def remember(self, **values):
+        self.session.config.write("config.json", {**self.settings(), **values})
 
     def delay(self):
         value = self.settings().get("music_after_seconds", DELAY)
@@ -257,12 +270,19 @@ class ScreenSaver:
         now = time.monotonic()
         self.close_question()
         self.wanted = True
-        self.starting = {"id": int(time.time() * 1000), "query": query[:100], "since": now}
+        self.remember(music_yes=True)
+        self.hushed_at = float("-inf")  # Now, not after a quiet minute.
         self.mode, self.mode_due = "play", ("play", now)
-        self.silent_since = None
-        self.session.log("System", f"Starting music: {query}" if query else "Starting music.")
+        self.start(query)
+        self.session.log("System", (f"Starting music: {query}" if query else "Starting music.")
+                         + " Say “stop the music” to end it.")
         if self.report() is None:
             self.open_app()
+
+    def start(self, query="", *, unasked=False):
+        self.starting = {"id": int(time.time() * 1000), "query": query[:100], "since": time.monotonic(),
+                         "unasked": unasked}
+        self.tried, self.silent_since = True, None
 
     def open_app(self):
         def run():
@@ -275,32 +295,54 @@ class ScreenSaver:
 
     def no(self):
         self.close_question()
-        self.snooze_until = time.monotonic() + AFTER_NO
+        self.leave_alone()
         self.session.log("System", "No music.")
 
+    def leave_alone(self):
+        """No question for a good while, even if Jarvis is restarted."""
+        self.snooze_until = time.monotonic() + AFTER_NO
+        self.remember(music_yes=False, music_quiet_until=time.time() + AFTER_NO)
+
     # --- playing ----------------------------------------------------------------------------------------
+
+    def said(self, text):
+        return " ".join(re.findall(r"[a-z0-9]+", text.lower()))
 
     def stop_phrase(self, text):
         """Whether this is "stop the music" and there is music of ours to stop. With none, it is a request
         like any other, perhaps about another application."""
-        said = " ".join(re.findall(r"[a-z0-9]+", text.lower()))
-        return bool(STOP.fullmatch(said)) and (self.wanted or self.playing or self.asking)
+        ours = (self.wanted and self.enabled()) or self.playing or self.asking
+        return bool(STOP.fullmatch(self.said(text))) and ours
+
+    def pause_phrase(self, text):
+        return bool(PAUSE.fullmatch(self.said(text))) and (self.wanted or self.playing)
 
     def stop(self):
+        """The only thing, with /music off, that ends a yes."""
         if self.asking:
             self.close_question()
         self.wanted = False
         self.starting = None
         self.stopped = int(time.time() * 1000)
         self.mode, self.mode_due = "idle", ("idle", time.monotonic())
-        self.snooze_until = time.monotonic() + AFTER_NO
+        self.leave_alone()
         self.session.log("System", "Music stopped.")
 
+    def hush(self):
+        """"Jarvis, stop" or "pause the music": quiet now, and back after a while. Music you started
+        yourself, without a yes, is simply stopped."""
+        if not self.wanted:
+            return self.stop()
+        self.hushed_at = time.monotonic()
+        self.mode, self.mode_due = "quiet", ("quiet", self.hushed_at)
+        self.session.log("System", "Music paused. It comes back after a quiet while; “stop the music” ends it.")
+
     def give_up(self, message):
-        self.wanted = False
-        self.starting = None
+        """A start that failed. The yes stands; it is tried again only after you next talk."""
+        unasked, self.starting = self.starting["unasked"], None
         self.session.log("System", message)
-        self.session.speak(message)
+        if not unasked:  # Nobody is waiting to hear about one Jarvis made by itself.
+            self.session.speak(message)
 
     def check_start(self, now):
         if not self.starting:
@@ -320,21 +362,37 @@ class ScreenSaver:
             self.give_up("I can't reach YouTube Music. Quit it and open it again, so the extension loads."
                          if report is None else "YouTube Music didn't start playing.")
 
-    def check_session(self, now):
-        """Music you asked for is over once you pause it yourself, or it has been silent a while."""
-        if not self.wanted or self.starting or self.mode != "play":
-            self.silent_since = None
-            return
+    # --- carrying on ------------------------------------------------------------------------------------
+
+    def waiting(self, now):
+        return now - self.hushed_at < self.delay()
+
+    def unwelcome(self):
+        """Why music should not start by itself just now, or ""."""
+        s = self.session
         report = self.report()
-        if report is not None and report.get("userPaused"):
-            self.wanted = False
-            self.snooze_until = max(self.snooze_until, now + GAP)
-        elif report is None or not report.get("playing"):
-            self.silent_since = self.silent_since or now
-            if now - self.silent_since > 30:
-                self.wanted = False
-        else:
+        checks = (
+            (s.screen_locked, "the screen is locked"),
+            (s.mic_in_use, "another application has a microphone open"),
+            (s.other_audio or (report or {}).get("noise"), "something else is playing sound"),
+            (report is None, "YouTube Music is not open or its extension has not connected"),
+            ((report or {}).get("userPaused"), "you paused it in YouTube Music"),
+        )
+        return next((reason for blocked, reason in checks if blocked), "")
+
+    def resume(self, now):
+        """A page that paused for talking carries on by itself. One that was reloaded or reopened since, or
+        Jarvis after a restart, has nothing to carry on with, so it is asked to start. The app is never
+        opened for this: closing it is a way of saying not now."""
+        if self.report() is not None and self.report().get("playing"):
+            self.tried, self.silent_since = False, None
+        elif (not self.wanted or self.starting or self.tried or self.mode != "play" or self.waiting(now)
+                or self.talking() or self.unwelcome()):
             self.silent_since = None
+        else:
+            self.silent_since = now if self.silent_since is None else self.silent_since
+            if now - self.silent_since >= NUDGE:
+                self.start(unasked=True)
 
     # --- every frame ------------------------------------------------------------------------------------
 
@@ -343,6 +401,9 @@ class ScreenSaver:
         s = self.session
         if self.talking() or s.transcribing:
             self.last_talk = now
+        # A call hushes it too. Talk that Jarvis merely overhears only makes a pause longer.
+        if self.wanted and (self.talking() or s.mic_in_use or (s.transcribing and self.waiting(now))):
+            self.hushed_at, self.tried = now, False
         if self.report() is not None and not self.seen_extension:
             self.seen_extension = True
             if not self.settings().get("music_connected"):
@@ -358,7 +419,7 @@ class ScreenSaver:
             self.ask()
         self.check_start(now)
         self.publish(now)
-        self.check_session(now)
+        self.resume(now)
         playing = bool(s.player and s.player.playing())
         if playing != self.playing:
             self.playing = playing
@@ -368,10 +429,14 @@ class ScreenSaver:
         s = self.session
         if not self.enabled():
             mode = "off"
-        elif self.talking():
+        elif self.talking() or (self.wanted and s.mic_in_use):
             mode = "quiet"
-        else:
-            mode = "play" if self.wanted else "idle"
+        elif not self.wanted:
+            mode = "idle"
+        else:  # Once paused it stays so for a quiet while, and is not brought back into a locked room.
+            held = (self.waiting(now) or s.screen_locked or s.other_audio
+                    or (self.report() or {}).get("noise"))
+            mode = "quiet" if self.mode == "quiet" and held else "play"
         if mode != self.mode_due[0]:
             self.mode_due = (mode, now)
         # Silence is immediate. Sound waits until things have settled.
@@ -392,6 +457,8 @@ class ScreenSaver:
         if word in {"on", "off"}:
             settings["music"] = word == "on"
             settings.pop("thinking_music", None)
+            if word == "on":
+                settings.pop("music_quiet_until", None)
         elif word.isdigit() and int(word) <= 100:
             settings["music_volume"] = int(word) / 100
         elif word == "default":
@@ -411,6 +478,11 @@ class ScreenSaver:
         level = self.volume()
         level = "as set in YouTube Music" if level is None else str(round(level * 100))
         link = "connected" if self.report() is not None else "not connected · quit and reopen YouTube Music"
-        blocker = self.blocker()
-        s.log("Audio", f"Music offer is {state} after {self.delay():g} quiet seconds · volume {level} · "
-                       f"YouTube Music {link}" + (f" · not asking now: {blocker}" if blocker else ""))
+        if self.wanted:
+            reason = self.unwelcome()
+            now = "you said yes: it plays until you say stop the music" + (f" (waiting: {reason})" if reason else "")
+        else:
+            reason = self.blocker()
+            now = f"not asking now: {reason}" if reason else ""
+        s.log("Audio", f"Music is {state}, after {self.delay():g} quiet seconds · volume {level} · "
+                       f"YouTube Music {link}" + (f" · {now}" if now else ""))

@@ -298,14 +298,15 @@ class Playing(Quiet):
         self.tick()
         self.assertEqual(self.player.order["mode"], "quiet")
         self.session.finish_speaking()
-        self.tick(0.2)
-        self.assertEqual(self.player.order["mode"], "quiet", "not back between two sentences")
+        self.tick(screensaver.SETTLE + 1)
+        self.assertEqual(self.player.order["mode"], "quiet", "not straight back")
+        self.tick(screensaver.DELAY)
         self.tick(screensaver.SETTLE)
         self.assertEqual(self.player.order["mode"], "play")
 
     def test_saying_stop_the_music_ends_it(self):
         for said in ("Jarvis, stop the music.", "Hey Jarvis, turn off the music", "Turn the music off, Jarvis",
-                     "Jarvis stop"):
+                     "Jarvis, stop the music for a minute"):
             self.setUp()
             self.play()
             self.say(said)
@@ -316,21 +317,35 @@ class Playing(Quiet):
 
     def test_stop_heard_over_the_music_ends_it(self):
         self.play()
-        self.event("spotted", action="stop")
+        self.event("spotted", action="music")
         self.tick()
         self.assertGreater(self.player.order["stop"], 0)
         self.assertFalse(self.saver.wanted)
+
+    def test_a_plain_stop_or_pause_only_hushes_it(self):
+        for how in (lambda: self.say("Jarvis stop"), lambda: self.say("Jarvis, pause the music."),
+                    lambda: self.event("spotted", action="stop")):
+            self.setUp()
+            self.play()
+            how()
+            self.tick()
+            self.assertTrue(self.saver.wanted)
+            self.assertEqual((self.player.order["mode"], self.player.order["stop"]), ("quiet", 0))
+
+    def test_stopping_over_jarvis_voice_tells_stop_from_stop_the_music(self):
+        for action, kept in (("stop", True), ("music", False)):
+            self.setUp()
+            self.play()
+            self.session.speak("Here is what I found.")
+            self.assertTrue(self.session.audio_messages[-1]["music"])
+            self.session.barge_in(action)
+            self.assertEqual(self.saver.wanted, kept, action)
 
     def test_with_no_music_of_ours_stopping_the_music_is_a_request_like_any_other(self):
         self.say("Hey Jarvis, stop the music")
         self.assertIn("stop the music", json.dumps(self.session.sent))
         self.assertEqual(self.saver.stopped, 0)
 
-    def test_your_own_pause_ends_it(self):
-        self.play()
-        self.player.report.update(playing=False, userPaused=True)
-        self.tick(1)
-        self.assertFalse(self.saver.wanted)
 
     def test_beats_do_not_count_as_claps(self):
         self.play()
@@ -358,7 +373,7 @@ class Playing(Quiet):
             self.player.report.update({"started": self.saver.starting["id"], **report})
             self.tick()
             self.assertIn(words, self.session.spoken()[-1])
-            self.assertFalse(self.saver.wanted)
+            self.assertTrue(self.saver.wanted, "only you end a yes")
 
     def test_it_can_be_switched_off_and_on_and_the_volume_set(self):
         self.play()
@@ -381,6 +396,120 @@ class Playing(Quiet):
         self.tick(screensaver.DELAY + 1)
         self.assertFalse(self.saver.asking)
 
+
+class UntilYouSayStop(Quiet):
+    """One yes lasts. Nothing but "stop the music" or /music off ends it."""
+
+    def hushed(self):
+        """The music was playing, then you talked to Jarvis."""
+        self.play()
+        self.session.speak("Here is what I found.")
+        self.tick()
+        self.player.report.update(playing=False)
+        self.session.finish_speaking()
+        self.tick(1)
+
+    def test_it_comes_back_after_a_quiet_minute_and_not_before(self):
+        self.hushed()
+        self.tick(screensaver.DELAY - 5)
+        self.assertEqual(self.player.order["mode"], "quiet")
+        self.tick(6)
+        self.tick(screensaver.SETTLE)
+        self.assertEqual(self.player.order["mode"], "play")
+        self.assertEqual(self.times_asked(), 1)
+
+    def test_using_the_keyboard_does_not_hold_it_back(self):
+        self.hushed()
+        for _ in range(14):
+            self.event("input")
+            self.tick(5)
+        self.assertEqual(self.player.order["mode"], "play")
+
+    def test_a_page_with_nothing_to_carry_on_is_asked_to_start_without_a_word(self):
+        self.hushed()
+        spoken = len(self.session.spoken())
+        self.tick(screensaver.DELAY)
+        self.tick(screensaver.SETTLE)
+        self.assertIsNone(self.player.order["start"], "a moment to carry on by itself first")
+        self.tick(screensaver.NUDGE)
+        self.tick()
+        self.assertEqual(self.player.order["start"]["query"], "")
+        self.player.report.update(started=self.saver.starting["id"], result="failed")
+        for _ in range(10):
+            self.tick(60)
+        self.assertIsNone(self.player.order["start"], "one try until you next talk")
+        self.assertTrue(self.saver.wanted)
+        self.assertEqual(len(self.session.spoken()), spoken, "nobody asked, so nothing is said")
+
+    def test_a_pause_you_made_in_youtube_music_is_left_alone_and_nothing_is_asked(self):
+        self.play()
+        self.player.report.update(playing=False, userPaused=True)
+        for _ in range(20):
+            self.event("input")
+            self.tick(600)
+        self.assertIsNone(self.player.order["start"])
+        self.assertTrue(self.saver.wanted)
+        self.assertEqual(self.times_asked(), 1)
+
+    def test_it_does_not_start_into_a_call_a_video_or_a_locked_room(self):
+        for values in ({"microphone": True}, {"playing": True}, {"locked": True}):
+            self.setUp()
+            self.hushed()
+            self.event("other_audio", **{"playing": False, **values})
+            for _ in range(5):
+                self.tick(screensaver.DELAY)
+            self.assertEqual(self.player.order["mode"], "quiet", values)
+            self.assertIsNone(self.player.order["start"], values)
+            self.event("other_audio", playing=False)
+            for _ in range(3):
+                self.tick(screensaver.DELAY)
+            self.tick()
+            self.assertIsNotNone(self.player.order["start"], values)
+
+    def test_a_closed_app_is_not_opened_again_and_nothing_is_asked(self):
+        self.hushed()
+        self.player.there = False
+        for _ in range(5):
+            self.tick(screensaver.GAP)
+        self.open_app.assert_not_called()
+        self.assertEqual(self.times_asked(), 1)
+
+    def again(self):
+        """Jarvis restarted, with the same settings."""
+        config = self.session.config.read("config.json", {})
+        self.now += 5
+        self.setUp()
+        self.session.config.write("config.json", config)
+        self.saver = self.session.screensaver = screensaver.ScreenSaver(self.session)
+
+    def test_a_yes_survives_a_restart_and_starts_after_the_quiet_minute(self):
+        self.play()
+        self.again()
+        self.player.report.update(playing=False)
+        self.tick(screensaver.DELAY - 5)
+        self.assertIsNone(self.player.order["start"])
+        self.tick(6)
+        self.tick(screensaver.NUDGE)
+        self.tick()
+        self.assertIsNotNone(self.player.order["start"])
+        self.assertEqual(self.times_asked(), 0)
+
+    def test_after_stop_it_does_not_ask_for_an_hour_even_across_a_restart(self):
+        for end in ("Jarvis, stop the music", "/music off"):
+            self.setUp()
+            self.play()
+            if end.startswith("/"):
+                self.session.input(end)
+                self.session.input("/music on")
+                self.assertFalse(self.saver.wanted, end)
+                continue
+            self.say(end)
+            self.again()
+            self.assertFalse(self.saver.wanted)
+            self.tick(screensaver.GAP)
+            self.assertEqual(self.times_asked(), 0)
+            self.tick(screensaver.AFTER_NO)
+            self.assertEqual(self.times_asked(), 1)
 
 class Reading(unittest.TestCase):
     def test_anything_but_a_clear_answer_is_unclear(self):
