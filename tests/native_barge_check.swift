@@ -50,11 +50,14 @@ struct NativeBargeCheck {
         setbuf(stdout, nil)
         for (text, expected) in [("Jarvis stop", Interruption.stop), ("Jarvis, pause.", .stop), ("stop Jarvis", .stop),
                                  ("Jarvis cancel", .cancel), ("Hey Jarvis", .wake), ("Hello, Javis", .wake),
-                                 ("um hey Jarvis what about the other one", .wake)] {
+                                 ("um hey Jarvis what about the other one", .wake), ("Jarvis, stop the music", .stop),
+                                 ("Jarvis, turn off the music", .stop), ("turn the music off, Jarvis", .stop),
+                                 ("wake up buddy", .wake)] {
             precondition(Interruption.heard(in: text) == expected, "\(text) should be \(expected)")
         }
         for text in ["stop", "please stop the server", "Jarvis", "I asked Jarvis yesterday", "hey Travis stop",
-                     "the tests stopped", "cancel the meeting", "hey there", "Java stop"] {
+                     "the tests stopped", "cancel the meeting", "hey there", "Java stop",
+                     "turn off the music", "stop the music"] {
             precondition(Interruption.heard(in: text) == nil, "\(text) must not interrupt")
         }
         print("PASS interrupt phrases")
@@ -78,6 +81,22 @@ struct NativeBargeCheck {
                 print("  \(voice) says an ordinary reply: \(heard)")
                 if !heard.isEmpty { failures.append("\(voice) interrupted by: \(sentence)") }
             }
+        }
+        // Over music of a sort: chords and a beat, mixed in well under the voice, as after echo cancellation. With
+        // the music at 0.4 of the voice's level a bare "Hey Jarvis" was missed. Real songs with words, a room and
+        // the speakers' echo are not covered; only trying it on the Mac shows those.
+        for phrase in ["Jarvis, stop the music.", "Jarvis, turn off the music.", "Hey Jarvis"] {
+            var mixed = try spoken(phrase, voice: "Samantha", folder: folder)
+            let level = (mixed.map { $0 * $0 }.reduce(0, +) / Float(mixed.count)).squareRoot()
+            for index in mixed.indices {
+                let time = Double(index) / rate
+                let chord = [220.0, 277.18, 329.63].map { Float(sin(2 * .pi * $0 * time)) }.reduce(0, +) / 3
+                let beat = time.truncatingRemainder(dividingBy: 0.5) < 0.05 ? Float.random(in: -1...1) : 0
+                mixed[index] += level * 0.15 * (chord + beat)
+            }
+            let heard = try await hear(mixed, with: barge)
+            print("  '\(phrase)' over music: \(heard)")
+            if heard.isEmpty { failures.append("over music: \(phrase)") }
         }
         precondition(failures.isEmpty, "\(failures)")
         print("PASS phrases through the on-device recognizer")

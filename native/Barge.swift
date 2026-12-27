@@ -12,11 +12,17 @@ enum Interruption: String {
 
     static func heard(in text: String) -> Interruption? {
         let words = text.lowercased().split { !$0.isLetter }.map(String.init)
+        if text.lowercased().contains("wake up buddy") { return .wake }
         for (index, word) in words.enumerated() where names.contains(word) {
             let next = index + 1 < words.count ? words[index + 1] : ""
             let previous = index > 0 ? words[index - 1] : ""
             if next == "cancel" || previous == "cancel" { return .cancel }
             if ["stop", "pause", "quiet", "wait"].contains(next) || previous == "stop" { return .stop }
+            // "Jarvis, turn off the music" and "stop the music, Jarvis".
+            let near = Set(words[max(0, index - 4)..<min(words.count, index + 6)])
+            if !near.isDisjoint(with: ["music", "song"]) && !near.isDisjoint(with: ["stop", "pause", "off"]) {
+                return .stop
+            }
             if greetings.contains(previous) { return .wake }
         }
         return nil

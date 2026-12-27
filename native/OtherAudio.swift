@@ -1,11 +1,15 @@
 import CoreAudio
 import Foundation
 
-/// Whether other applications are playing sound: any besides Chrome, and Chrome itself. They are told apart
-/// because the extension can say which of Chrome's tabs is the music. Needs macOS 14.4 and no permission.
+/// Whether other applications are playing sound (any besides Chrome, and Chrome itself, told apart because the
+/// extension can say which of Chrome's tabs is the music), and whether any of them has a microphone open, as in
+/// a call. Needs macOS 14.4 and no permission.
 enum OtherAudio {
-    static func playing() -> (other: Bool, chrome: Bool) {
-        var found = (other: false, chrome: false)
+    /// Always listening for "Hey Siri" is not a call.
+    private static let listeners = ["com.apple.CoreSpeech", "com.apple.corespeechd", "local.jarvis"]
+
+    static func playing() -> (other: Bool, chrome: Bool, microphone: Bool) {
+        var found = (other: false, chrome: false, microphone: false)
         guard #available(macOS 14.4, *) else { return found }
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList,
                                                  mScope: kAudioObjectPropertyScopeGlobal,
@@ -24,13 +28,18 @@ enum OtherAudio {
                     AudioObjectGetPropertyData(process, &property, 0, nil, &length, bytes.baseAddress!) == noErr
                 }
             }
-            var running: UInt32 = 0
+            var output: UInt32 = 0
+            var input: UInt32 = 0
             var pid: Int32 = 0
             var bundle: Unmanaged<CFString>?
-            guard read(kAudioProcessPropertyIsRunningOutput, into: &running), running != 0,
-                  read(kAudioProcessPropertyPID, into: &pid), pid != getpid() else { continue }
-            if read(kAudioProcessPropertyBundleID, into: &bundle), let name = bundle?.takeRetainedValue(),
-               (name as String).hasPrefix("com.google.Chrome") {
+            _ = read(kAudioProcessPropertyIsRunningOutput, into: &output)
+            _ = read(kAudioProcessPropertyIsRunningInput, into: &input)
+            guard output != 0 || input != 0, read(kAudioProcessPropertyPID, into: &pid), pid != getpid() else { continue }
+            let name = read(kAudioProcessPropertyBundleID, into: &bundle)
+                ? (bundle?.takeRetainedValue() as String? ?? "") : ""
+            if input != 0, !listeners.contains(where: name.hasPrefix) { found.microphone = true }
+            guard output != 0 else { continue }
+            if name.hasPrefix("com.google.Chrome") {
                 found.chrome = true
             } else {
                 found.other = true

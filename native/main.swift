@@ -35,7 +35,10 @@ final class Audio {
     private let barge = BargeIn()
     private var otherAudio = false
     private var chromeAudio = false
+    private var microphoneElsewhere = false
+    private var screenLocked = false
     private var otherAudioChecked = -Double.infinity
+    private var spotterStarted = -Double.infinity
     private var interruptible = false  // Whether this reply may be talked over.
     private var bargedAt: Double?
     private var bargeHandoff: Double?
@@ -119,7 +122,8 @@ final class Audio {
         let spokenOver = bargeHandoff.flatMap { clock - $0 < 5 ? $0 : nil }
         let handoff = next == "listen" ? spokenOver ?? (mode == "wake" ? wakeHandoff : nil) : nil
         if next == "listen" { bargeHandoff = nil }
-        if next == "off" || next == "meter" || next == "test" { barge.stop() }
+        if next == "off" || next == "meter" || next == "test" || (next != "music" && !audioPlaying) { barge.stop() }
+        spotterStarted = -.infinity
         if next != "off" { barge.prepare(language: language) }
         mode = next
         epoch = nextEpoch
@@ -659,7 +663,7 @@ final class Audio {
     /// Keep the microphone open through playback, listening only for "Jarvis, stop" and the like.
     private func startBargeIn() -> Bool {
         // Without echo cancellation Jarvis would mostly hear itself.
-        guard interruptible, captureRunning, voiceProcessing, ["wake", "listen", "approval", "engine"].contains(mode),
+        guard interruptible, captureRunning, voiceProcessing, ["wake", "music", "listen", "approval", "engine"].contains(mode),
               let input = inputFormat else {
             barge.stop()
             return false
@@ -671,6 +675,21 @@ final class Audio {
             var fields: [String: Any] = ["event": "barge", "action": phrase.rawValue]
             if let id = request { fields["id"] = id }
             emit(fields)
+        }
+    }
+
+    /// While music plays, listen only for phrases with Jarvis's name, the same way as over its own voice:
+    /// the main recognizer would be transcribing lyrics without end. False when this Mac cannot.
+    private func spotOverMusic() -> Bool {
+        if barge.active && clock - spotterStarted < 45 { return true }  // Start afresh now and then.
+        guard voiceProcessing, let input = inputFormat else { return false }
+        let current = epoch
+        spotterStarted = clock
+        return barge.start(input: input, now: clock) { [weak self] phrase in
+            guard let self = self, self.epoch == current, self.mode == "music" else { return }
+            if phrase == .wake { self.bargeHandoff = self.clock - 1.8 }  // Keep what follows the name.
+            self.spotterStarted = -.infinity
+            emit(["event": "spotted", "action": phrase.rawValue, "epoch": current])
         }
     }
 
@@ -839,15 +858,25 @@ final class Audio {
         playbackRequest = nil
     }
 
-    /// So that thinking music is not started over a call or a video in another application.
+    /// So that music is not offered during a call, over other sound, while you work, or to a locked screen.
     private func reportOtherAudio() {
         guard clock - otherAudioChecked >= 1 else { return }
         otherAudioChecked = clock
-        let (playing, chrome) = OtherAudio.playing()
-        guard playing != otherAudio || chrome != chromeAudio else { return }
+        // Only that the keyboard or mouse was just used, never what was typed or where.
+        if let any = CGEventType(rawValue: ~0),
+           CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any) < 1.5 {
+            emit(["event": "input"])
+        }
+        let (playing, chrome, microphone) = OtherAudio.playing()
+        let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
+        guard playing != otherAudio || chrome != chromeAudio || microphone != microphoneElsewhere
+                || locked != screenLocked else { return }
         otherAudio = playing
         chromeAudio = chrome
-        emit(["event": "other_audio", "playing": playing, "chrome": chrome])
+        microphoneElsewhere = microphone
+        screenLocked = locked
+        emit(["event": "other_audio", "playing": playing, "chrome": chrome, "microphone": microphone,
+              "locked": locked])
     }
 
     func tick() {
@@ -885,6 +914,7 @@ final class Audio {
             }
         }
         guard captureRunning, speechReady, mode != "meter" else { return }
+        if mode == "music" && spotOverMusic() { return }
         if task == nil, modernTask == nil, !whisperArmed {
             if clock >= restartAt { startRecognition() }
             return
