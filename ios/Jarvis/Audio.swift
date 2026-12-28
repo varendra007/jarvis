@@ -57,7 +57,8 @@ final class Recorder {
 
 final class Speaker: NSObject, AVAudioPlayerDelegate {
     var finished: () -> Void = {}
-    var spoken: (Int) -> Void = { _ in } // The Mac waits for this before it says the next thing.
+    // The Mac waits for this before it says the next thing. True only if it played to the end.
+    var spoken: (Int, Bool) -> Void = { _, _ in }
     private var player: AVAudioPlayer?
     private var waiting: [(Data, Int)] = []
     private var number = 0
@@ -88,13 +89,13 @@ final class Speaker: NSObject, AVAudioPlayerDelegate {
         try? AVAudioSession.sharedInstance().setActive(true)
         let (sound, number) = waiting.removeFirst()
         self.number = number
-        guard let player = try? AVAudioPlayer(data: sound) else { spoken(number); return next() }
+        guard let player = try? AVAudioPlayer(data: sound) else { spoken(number, false); return next() }
         player.delegate = self
         player.isMeteringEnabled = true
         self.player = player
         if !player.play() {
             self.player = nil
-            spoken(number)
+            spoken(number, false)
             next()
         }
     }
@@ -103,7 +104,7 @@ final class Speaker: NSObject, AVAudioPlayerDelegate {
         DispatchQueue.main.async {
             guard self.player === player else { return }
             self.player = nil
-            self.spoken(self.number)
+            self.spoken(self.number, flag)
             self.next()
             if self.player == nil { self.finished() }
         }

@@ -43,8 +43,12 @@ final class Live {
 #endif
         model.link = pairing == nil ? .unpaired : .offline
         model.macName = pairing?.name ?? "Mac"
-        speaker.spoken = { [weak self] number in
-            MainActor.assumeIsolated { self?.send(["type": "spoken", "id": number]) }
+        speaker.spoken = { [weak self] number, ended in
+            MainActor.assumeIsolated {
+                var message: [String: Any] = ["type": "spoken", "id": number]
+                if ended { message["ended"] = true } // A yes by voice needs the question to have been heard.
+                self?.send(message)
+            }
         }
         speaker.finished = { [weak self] in
             MainActor.assumeIsolated {
@@ -119,6 +123,7 @@ final class Live {
                 self.channel = nil
                 self.attempt += 1
                 self.recorder.cancel()
+                self.speaker.stop() // What the Mac was saying here, it now says itself.
                 self.clear()
                 self.model.link = .offline
                 // The next address at once; a pause only after every one of them has failed.
@@ -250,6 +255,7 @@ final class Live {
     }
 
     private var talkingTo: Int?
+    private var takes = 0 // Which recording is which, for the Mac.
 
     private func talk(_ agent: Int?) {
         if recorder.recording {
@@ -261,14 +267,21 @@ final class Live {
             speaker.stop()
             send(["type": "hush"])
         }
+        takes += 1
+        let take = takes
+        send(["type": "recording", "id": take]) // A yes in it answers only what had been said by now.
         asking = true
         Task { @MainActor in
             defer { self.asking = false }
             guard await Recorder.allowed() else {
                 self.tell("Allow the microphone for Jarvis in Settings.")
+                self.send(["type": "recorded", "id": take])
                 return
             }
-            guard self.open else { return }
+            guard self.open else {
+                self.send(["type": "recorded", "id": take])
+                return
+            }
             do {
                 try self.recorder.start()
                 self.talkingTo = agent
@@ -278,6 +291,7 @@ final class Live {
                 self.model.talk = .listening
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             } catch {
+                self.send(["type": "recorded", "id": take])
                 self.tell("The microphone could not be started.")
             }
         }
@@ -286,9 +300,10 @@ final class Live {
     private func send(recording: Data?) {
         model.talk = .idle
         guard let sound = recording, sound.count > 8000 else { // Under a quarter of a second is a slip.
+            send(["type": "recorded", "id": takes])
             return
         }
-        var message: [String: Any] = ["type": "audio", "data": sound.base64EncodedString()]
+        var message: [String: Any] = ["type": "audio", "id": takes, "data": sound.base64EncodedString()]
         if let agent = talkingTo { message["agent"] = agent }
         model.talk = .thinking
         send(message)
