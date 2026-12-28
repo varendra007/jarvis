@@ -105,6 +105,18 @@ class Turns(unittest.TestCase):
         self.later(4)
         self.assertEqual(self.said(), ["May I test?"])
 
+    def test_a_question_you_can_only_decline_waits_while_you_go_on_talking(self):
+        self.microphone("speech_activity")
+        self.session.on_engine("approval", Approval(1, "Run a command", "", lambda allow: None, "", False))
+        self.assertEqual(self.session.capture_mode, "meter")
+        for _ in range(5):
+            self.later(1.5)
+            self.microphone("speech_activity")
+        self.assertEqual(self.said(), [])
+        self.assertFalse(self.session.transcribing)  # No words are being made out.
+        self.later(5)
+        self.assertEqual(len(self.said()), 1)
+
     def test_nothing_answers_a_question_that_has_not_been_said(self):
         decisions = []
         self.session.speak("Checking the project.")

@@ -1404,7 +1404,7 @@ class Session:
                 self.utterance(message["text"], confidence=message.get("confidence"),
                                final=message.get("final", True))
             elif event == "speech_activity":
-                self.transcribing = True
+                self.transcribing = self.capture_mode != "meter"  # Nothing is made out in that one.
                 if not self.phone.saying:  # Through this microphone, that is Jarvis on your phone.
                     self.hear_you(max(HEARD_FOR, message.get("wait", 0) + 1))
                 self.speech_feedback = ""

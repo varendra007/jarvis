@@ -337,7 +337,8 @@ final class Audio {
         guard captureRunning, now >= resumeAt, !audioPlaying else { return }
         emit(["event": "level", "source": "mic", "value": min(1, Double(rms) * 8),
               "db": Int(20 * log10(max(0.00001, Double(rms))))])
-        if (task != nil || modernTask != nil || whisperArmed), finalizingAt == 0, now > audioSince {
+        // "meter" makes out no words, but must still report that you are talking, so Jarvis waits.
+        if (task != nil || modernTask != nil || whisperArmed || mode == "meter"), finalizingAt == 0, now > audioSince {
             if activity.observe(rms: rms, peak: peak, at: now) {
                 emit(["event": "speech_activity", "epoch": epoch])
             }
