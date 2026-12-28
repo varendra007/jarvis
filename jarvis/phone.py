@@ -46,6 +46,7 @@ NEEDS_TAP = "That one needs a tap. Press Allow or Decline on your phone."
 DECLINE_ONLY = "That one can only be declined."
 SURE = 0.72  # Below this, what was heard is shown on the phone to be checked before anything is done.
 LONGEST = 6_000_000  # Bytes of one recording, about three minutes.
+RECORDING = 135.0  # Seconds to wait for a recording to arrive; the apps stop one at 120.
 
 
 def pairing_file(home):
@@ -212,6 +213,12 @@ def warning(request):
     return ""
 
 
+def number_of(message):
+    """The number a phone gave one of its recordings, if it gave one."""
+    number = message.get("id")
+    return number if isinstance(number, int) else None
+
+
 def clip(text, limit):
     text = str(text)
     return text if len(text) <= limit else text[:limit - 1] + "…"
@@ -354,7 +361,9 @@ class Phone:
         self.said = itertools.count(1)
         self.asking_now = None  # What a yes to the line being said would agree to.
         self.played = deque(maxlen=20)  # What the phone has played to the end that asked for a yes.
-        self.recorded = ()  # What had been played when you began the recording now on its way.
+        self.recordings = {}  # Number of one under way: (what had been played when it began, when to give up).
+        self.reading = 0  # Recordings being turned into words.
+        self.saying_note = False
         self.unsure = None  # (words, what had been played) while the phone asks whether it heard right.
         self.repeated = deque(maxlen=20)  # What has been read once more because a yes came too early.
         self.answering = False  # A reply to what you just asked is never held back.
@@ -461,11 +470,14 @@ class Phone:
         session = self.session
         asking = any(line[1] for line in self.lines) or bool(self.saying and self.saying[2])
         self.missed([job[0] for job in self.lines] + ([self.saying[1]] if self.saying else []))
+        if self.saying or self.hearing:
+            session.breathe()  # It, or you, had only just been talking.
         self.held.clear()
         self.lines.clear()
         self.played.clear()
         self.saying = self.unsure = None
-        self.recorded = ()
+        self.recordings = {}
+        self.reading = 0
         self.voice.hush()
         session.capture()
         if ask_on_mac and asking and session.requests:
@@ -498,11 +510,13 @@ class Phone:
             return
         if kind == "say":
             self.say(str(message.get("text", "")), message.get("agent"))
-        elif kind == "recording":  # You have begun to talk: a yes can only be to what you had heard by now.
-            self.recorded = tuple(self.played)
-        elif kind == "audio":
-            heard, self.recorded = self.recorded, ()
-            self.hear(message.get("data"), message.get("agent"), heard)
+        elif kind == "recording":
+            if number_of(message) is not None:  # An older app gives none, and no yes of its is taken.
+                self.listen(number_of(message))
+        elif kind in ("audio", "recorded"):  # "recorded": it came to nothing, so there is nothing to read.
+            heard = self.listened(number_of(message))
+            if kind == "audio":
+                self.hear(message.get("data"), message.get("agent"), heard)
         elif kind == "answer":
             self.answer(message.get("request"), message.get("allow"), message.get("text"))
         elif kind == "watch":
@@ -520,6 +534,35 @@ class Phone:
                 self.finished(line, ended)
                 self.next_line()
                 self.session.phone_said(line, question, ended)
+
+    @property
+    def hearing(self):
+        """Whether you are talking into the phone, or what you said is still being made out."""
+        now = time.monotonic()
+        return bool(self.reading) or any(until > now for _heard, until in self.recordings.values())
+
+    def listen(self, number):
+        """You have begun to talk. A yes can only be to what you had heard by now, and what you have not
+        heard waits until you have finished."""
+        now = time.monotonic()
+        self.recordings = {key: value for key, value in self.recordings.items() if value[1] > now}
+        self.recordings[number] = (tuple(self.played), now + RECORDING)
+        news = [line for line, question, note in self.lines if not question and not note]
+        self.lines = deque((job for job in self.lines if job[1]), maxlen=self.lines.maxlen)
+        if self.saying:  # Sent, but not started there.
+            _number, line, question, _deadline = self.saying
+            self.cut()
+            if question:
+                self.lines.appendleft((line, True, False))
+            elif not self.saying_note:
+                news.insert(0, line)
+        self.held.extendleft(reversed(news))
+
+    def listened(self, number):
+        """You have finished. Returns what had been played when you began, if that is known."""
+        recording = self.recordings.pop(number, None)
+        self.session.breathe()
+        return recording[0] if recording else ()
 
     def original(self, line):
         """The session's own words for a line that asks for a yes, or None."""
@@ -583,24 +626,28 @@ class Phone:
         self.away = True
         self.barge_in()
         self.session.stop_speech(clear=True)
+        self.reading += 1
         names = "Jarvis. " + " ".join(agent.label for agent in self.session.fleet.visible())
 
         def work():
-            try:
-                text, confidence = transcribe(sound, names, config)
-            except (OSError, ValueError, subprocess.SubprocessError):
-                text, confidence = "", 0.0
+            text, confidence = "", 0.0
 
             def done():
                 if connection is not self.connection:  # The phone went while this was being read.
                     return
+                self.reading -= 1
                 sure = confidence >= SURE
                 self.unsure = None if sure else (text, heard)
                 self.send({"type": "heard", "text": text, "sure": sure, "agent": agent})
                 if text and sure:
                     self.say(text, agent, heard)
 
-            self.later(done)
+            try:
+                text, confidence = transcribe(sound, names, config)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+            finally:  # Whatever happened, Jarvis must not go on waiting for it.
+                self.later(done)
 
         self.session.in_background(work)
 
@@ -734,8 +781,8 @@ class Phone:
         if not text:  # A sound of the Mac's own, such as the one that says it is listening.
             return True
         line = as_said(text)
-        if self.session.requests and not prompt and not self.answering:
-            self.held.append(line)  # One thing at a time: the request first.
+        if not prompt and (self.session.requests and not self.answering or self.hearing and not note):
+            self.held.append(line)  # One thing at a time: you, or the request, first.
         else:
             self.queue(line, question=prompt, note=note)
         return True
@@ -761,9 +808,9 @@ class Phone:
 
     def next_line(self):
         speaking = self.session.playing and self.session.playing[1]  # The Mac, part way through a sentence.
-        if self.saying or not self.lines or speaking or not self.session.my_turn():
+        if self.saying or not self.lines or speaking or self.hearing or not self.session.my_turn():
             return
-        line, question, _note = self.lines.popleft()
+        line, question, self.saying_note = self.lines.popleft()
         session = self.session
         asks = session.question_line if session.requests else (session.mind.proposal or {}).get("line")
         self.asking_now = self.awaited() if asks and line == as_said(asks) else None
@@ -777,6 +824,7 @@ class Phone:
 
     def cut(self):
         """Stop the phone part way through what it is saying."""
+        self.missed([self.saying[1]])
         self.saying = None
         self.voice.hush()
         self.send({"type": "hush"})
@@ -819,7 +867,7 @@ class Phone:
             self.finished(line, False)
             self.session.capture()
         self.next_line()
-        if self.held and not self.session.requests and not self.talking:
+        if self.held and not self.session.requests and not self.talking and not self.hearing:
             self.queue(self.held.popleft())
         if now - self.sampled_at >= SAMPLE:
             self.sampled_at = now

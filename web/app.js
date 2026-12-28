@@ -428,11 +428,12 @@ async function wavOf(blob) {
 }
 
 const recorder = {
-  active: false, asking: false, taking: null,
+  active: false, asking: false, taking: null, count: 0,
   async start(agent) {
     if (this.active || this.asking) return;
     this.asking = true;
-    send({ type: "recording" }); // A yes in it answers only what had been said by now.
+    const id = ++this.count;
+    send({ type: "recording", id }); // A yes in it answers only what had been said by now.
     unlock();
     try {
       session("play-and-record");
@@ -441,6 +442,7 @@ const recorder = {
       });
       if (document.hidden || !running()) {
         stream.getTracks().forEach((track) => track.stop());
+        send({ type: "recorded", id });
         return;
       }
       const media = new MediaRecorder(stream);
@@ -448,13 +450,14 @@ const recorder = {
       media.ondataavailable = (event) => chunks.push(event.data);
       const input = audio.createMediaStreamSource(stream);
       this.taking = {
-        media, stream, chunks, agent, input, meter: meterOf(input),
+        id, media, stream, chunks, agent, input, meter: meterOf(input),
         limit: setTimeout(() => this.finish(), 120000),
       };
       media.start();
       this.active = true;
       Object.assign(model, { talk: "listening", unsure: null, heard: "", said: "" });
     } catch (error) {
+      send({ type: "recorded", id });
       session("playback");
       tell(error && error.name === "NotAllowedError" ? "Allow the microphone for this page."
         : "The microphone could not be started.");
@@ -476,7 +479,9 @@ const recorder = {
   },
   cancel() {
     const taking = this.release();
-    if (taking && taking.media.state !== "inactive") taking.media.stop();
+    if (!taking) return;
+    if (taking.media.state !== "inactive") taking.media.stop();
+    send({ type: "recorded", id: taking.id });
   },
   async finish() {
     const taking = this.release();
@@ -490,12 +495,16 @@ const recorder = {
     try {
       sound = await wavOf(new Blob(taking.chunks, { type: taking.media.mimeType }));
     } catch (error) {
+      send({ type: "recorded", id: taking.id });
       tell("That recording could not be read.");
       return;
     }
-    if (sound.seconds < 0.25) { render(); return; } // A slip.
+    if (sound.seconds < 0.25) { send({ type: "recorded", id: taking.id }); render(); return; } // A slip.
     model.talk = "thinking";
-    send({ type: "audio", data: base64(sound.bytes), ...(taking.agent === null ? {} : { agent: taking.agent }) });
+    send({
+      type: "audio", id: taking.id, data: base64(sound.bytes),
+      ...(taking.agent === null ? {} : { agent: taking.agent }),
+    });
     setTimeout(() => { if (model.talk === "thinking") { model.talk = "idle"; render(); } }, 30000);
     render();
   },

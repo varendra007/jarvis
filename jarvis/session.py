@@ -428,7 +428,7 @@ class Session:
             if self.busy and self.engine and not self.requests:
                 self.conductor.interrupt(self.fleet.focused)
         elif action == "wake":
-            self.silence_reply()
+            self.silence_reply(news=False)
             self.wake(silent=True)
 
     def spotted(self, action):
@@ -463,6 +463,8 @@ class Session:
         else:
             self.audio_queue = deque(job for job in self.audio_queue if not job[1])
         if self.playing:
+            if self.consent_line(self.playing[1]):  # Cut off, so not heard: no spoken yes can be to it.
+                self.unheard.add(self.playing[1])
             self.playing = None
             self.speaking = False
             self.send_audio({"action": "stop"})
@@ -545,7 +547,10 @@ class Session:
                 self.listening = self.followup = True
                 self.capture()
 
-    def silence_reply(self):
+    def silence_reply(self, *, news=True):
+        """Stop talking. ``news`` drops what the phone was holding for later too, as Stop should."""
+        if news:
+            self.phone.held.clear()
         self.silence_output = True
         self.stop_speech(clear=True)
         self.phone.barge_in()
@@ -700,7 +705,7 @@ class Session:
         if self.selected is None or not self.mic or self.requests:
             return
         if self.talking or self.audio_queue:
-            self.silence_reply()
+            self.silence_reply(news=False)
         self.listening = True
         self.followup = False
         self.deadline = time.monotonic() + 15

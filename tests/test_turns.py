@@ -84,6 +84,16 @@ class Turns(unittest.TestCase):
         self.later(5)
         self.assertEqual(self.said(), ["First.", "Atlas is done."])
 
+    def test_a_question_cut_off_part_way_takes_no_yes(self):
+        decisions = []
+        self.session.on_engine("approval", Approval(1, "Run tests", "make test", decisions.append, "May I test?"))
+        self.session.front_changed_at = float("-inf")
+        self.assertTrue(self.session.playing)
+        self.session.stop_speech()
+        self.later(5)
+        self.session.utterance("yes", confidence=0.95)
+        self.assertEqual(decisions, [])
+
     def test_a_question_that_could_not_be_played_takes_no_yes(self):
         decisions = []
         self.session.on_engine("approval", Approval(1, "Run tests", "make test", decisions.append, "May I test?"))
