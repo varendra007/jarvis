@@ -1091,7 +1091,8 @@ class Session:
         if decision is None and not request.destructive:
             self.judge_reply(request, text, written=True)
         elif decision is None:
-            self.approval_feedback = f'Heard “{text}”. Please answer yes or no.'
+            kept = " I’ll pass that on." if self.set_aside(request, text) else ""
+            self.approval_feedback = f'Heard “{text}”.{kept} Please answer yes or no.'
         elif decision and not request.can_allow:
             self.approval_feedback = "Please decline this request."
         else:
@@ -1175,6 +1176,15 @@ class Session:
             self.approval_feedback = f'Heard “{said}”. Is that a yes or a no?'
             self.remind("I didn't take that as a yes or a no.")
 
+    def set_aside(self, request, said):
+        """Keep what you said about an approval, to go with whatever you decide. It decides nothing itself."""
+        said = said.strip()
+        if not said or (consent.hesitates(said) and len(consent.words(said).split()) < 4):
+            return False  # "Hold on" tells whoever asked nothing.
+        if said not in request.remarks:
+            request.remarks.append(said)
+        return True
+
     def pass_on(self, agent, request, allowed):
         """Tell whoever asked what you said, when the answer itself could not carry it."""
         note = user_said(allowed, request.note)
@@ -1194,6 +1204,8 @@ class Session:
                 self.try_engine(lambda: request.respond(None), agent)
                 self.ask(after, request.owner)
             return
+        if note:  # Kept even when this attempt is not enough to decide it.
+            self.set_aside(request, note)
         if allow and not request.can_allow:
             return
         if allow and request.destructive and not written:
@@ -1215,9 +1227,9 @@ class Session:
         agent.log("System", f"{verdict} · {request.title}")
         if agent is not self.fleet.focused:
             self.log("System", f"{verdict} · {agent.label} · {request.title}")
-        request.note = note
+        request.note = "; ".join(request.remarks)
         self.try_engine(lambda: request.respond(allow), agent)
-        if note and not request.delivered:
+        if request.note and not request.delivered:
             self.pass_on(agent, request, allow)
         self.ask(after, request.owner)
 

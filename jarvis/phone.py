@@ -717,7 +717,10 @@ class Phone:
                     session.decide(False)
                 else:
                     words_ = NEEDS_TAP if request.can_allow else DECLINE_ONLY
-                    self.tell(words_)
+                    # More than a yes, about a question you have heard: it goes with your answer.
+                    kept = (yes_or_no is None and includes(heard, self.awaited())
+                            and session.set_aside(request, text))
+                    self.tell(f"{words_} I’ll pass on what you said." if kept else words_)
                     self.queue(words_, question=True)
             elif (question or yes_or_no is not False) and not includes(heard, self.awaited()):
                 self.ask_again(self.awaited(), session.question_line)

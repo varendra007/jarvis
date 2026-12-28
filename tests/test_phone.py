@@ -568,6 +568,20 @@ class Remote(unittest.TestCase):
         self.phone.receive({"type": "answer", "request": view["id"], "allow": True})
         self.assertEqual(answers, [True])
 
+    def test_what_you_add_on_the_phone_goes_with_your_tap(self):
+        request, answers = self.ask(destructive=True)
+        self.listen()
+        self.say("no, use yarn instead")
+        self.assertEqual(answers, [])
+        self.phone.receive({"type": "answer", "request": self.phone.request_view(request)["id"], "allow": False})
+        self.assertEqual(answers, [False])
+        self.assertEqual(request.note, "no, use yarn instead")
+
+    def test_words_spoken_before_the_question_was_read_are_not_kept_for_it(self):
+        request, _answers = self.ask(destructive=True)
+        self.say("use yarn instead")
+        self.assertEqual(request.remarks, [])
+
     def test_no_said_on_the_phone_still_declines_what_destroys_work(self):
         _request, answers = self.ask(destructive=True)
         self.say("no")

@@ -32,6 +32,7 @@ class Approval:
     destructive: bool = False  # Approved in writing only, never by voice.
     note: str = ""  # What you said along with your answer, set before ``respond``.
     delivered: bool = False  # Set by ``respond`` when it passed the note on itself.
+    remarks: list = field(default_factory=list)  # Said about this one so far. It goes with your decision.
 
 
 @dataclass

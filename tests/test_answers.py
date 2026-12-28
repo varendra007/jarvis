@@ -99,6 +99,45 @@ class StaleDrafts(Base):
         self.assertEqual(self.answers, [["use yarn"]])
 
 
+class Remarks(Base):
+    """What you say about an approval that cannot settle it goes with your decision, and decides nothing."""
+
+    def sent(self):
+        return [line for line in self.session.sent if "About “Use Bash”" in line]
+
+    def setUp(self):
+        super().setUp()
+        self.session.sent = []
+        self.session.dispatch = lambda agent, text, **more: self.session.sent.append(text)
+
+    def test_typed_words_wait_for_the_decision_and_never_make_it(self):
+        self.approval(destructive=True)
+        for text in ("keep the lockfile", "please keep the lockfile though", "keep the lockfile", "hold on"):
+            self.session.input(text)
+        self.assertEqual((self.decisions, self.sent()), ([], []))
+        self.session.input("yes")
+        self.assertEqual(self.decisions, [True])
+        self.assertEqual(len(self.sent()), 1)
+        self.assertIn("“keep the lockfile; please keep the lockfile though”", self.sent()[0])
+
+    def test_a_spoken_approval_that_needs_writing_keeps_its_remark(self):
+        self.approval(destructive=True)
+        request = self.session.requests[0]
+        self.session.judged(request, "yes and then run the tests", False, ("approve", True))
+        self.assertEqual(self.decisions, [])
+        self.session.decide(True, written=True)
+        self.assertIn("yes and then run the tests", self.sent()[0])
+
+    def test_a_remark_goes_with_a_decline_too_and_never_to_the_next_request(self):
+        self.approval(destructive=True)
+        self.session.input("use yarn instead")
+        self.session.decide(False)
+        self.assertIn("use yarn instead", self.sent()[0])
+        self.approval(destructive=True)
+        self.session.decide(False)
+        self.assertEqual(len(self.sent()), 1)
+
+
 TOOLS = {"question": "Which package manager?", "options": [{"label": "npm"}, {"label": "Status"}]}
 FILES = {"question": "Which files?", "multiSelect": True,
          "options": [{"label": "a.txt"}, {"label": "b.txt"}]}
