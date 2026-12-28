@@ -14,7 +14,7 @@ struct HomeView: View {
                 if model.running {
                     spoken
                     UnsureCard(model: model, actions: actions)
-                    ForEach(model.requests) { RequestCard(request: $0, actions: actions) }
+                    ForEach(model.requests) { RequestCard(request: $0, model: model, actions: actions) }
                     if !model.requests.isEmpty, !model.later.isEmpty {
                         Caption(text: "then \(model.later.joined(separator: ", "))", color: .amber)
                     }
@@ -28,6 +28,7 @@ struct HomeView: View {
             .padding(.bottom, 16)
         }
         .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
             if model.running { TalkButton(model: model, label: "Jarvis") { actions.talk(nil) } }
         }
@@ -251,7 +252,12 @@ struct AgentRow: View {
 /// Something is waiting on you.
 struct RequestCard: View {
     let request: WaitingRequest
+    let model: Model
     let actions: Actions
+
+    private var key: String { "\(request.id) \(request.title)" }
+    private var draft: Draft { model.draft.key == key ? model.draft : Draft(key: key) }
+    private var words: String { draft.text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         Panel(title: request.kind == "question" ? "\(request.agent) asks" : "\(request.agent) needs a decision",
@@ -261,9 +267,7 @@ struct RequestCard: View {
                 Text(request.details).mono(11).foregroundStyle(Color.amber.opacity(0.85)).lineLimit(5)
             }
             if request.kind == "question" {
-                ForEach(request.options, id: \.self) { option in
-                    button(option, filled: false) { actions.answer(request, nil, option) }
-                }
+                question
             } else {
                 if let warning = request.warning, !warning.isEmpty {
                     Label(warning, systemImage: "exclamationmark.triangle.fill")
@@ -279,6 +283,40 @@ struct RequestCard: View {
                     Label("This one can only be declined", systemImage: "lock.fill")
                         .mono(11).foregroundStyle(Color.amber)
                 }
+            }
+        }
+    }
+
+    /// Tap a choice, write your own answer or another instruction, or both.
+    @ViewBuilder private var question: some View {
+        let own = request.custom == true
+        ForEach(request.options, id: \.self) { option in
+            let picked = draft.picked.contains(option)
+            button(option, filled: picked) {
+                if !own {
+                    actions.answer(request, nil, option)
+                } else if request.multi == true {
+                    var next = draft
+                    if next.picked.remove(option) == nil { next.picked.insert(option) }
+                    model.draft = next
+                } else {
+                    actions.reply(request, [option], words)
+                }
+            }
+            .accessibilityAddTraits(picked ? .isSelected : [])
+        }
+        if own {
+            TextField(request.options.isEmpty ? "Your answer" : "Or answer in your own words",
+                      text: Binding(get: { draft.text }, set: { var next = draft; next.text = $0; model.draft = next }),
+                      axis: .vertical)
+                .lineLimit(2...6)
+                .mono(14).foregroundStyle(Color.core).tint(Color.amber)
+                .padding(10)
+                .background(Color.amber.opacity(0.05))
+                .overlay(Rectangle().stroke(Color.amber.opacity(0.45), lineWidth: 1))
+            button("Send", filled: true) {
+                let picked = request.options.filter { draft.picked.contains($0) }
+                if !picked.isEmpty || !words.isEmpty { actions.reply(request, picked, words) }
             }
         }
     }

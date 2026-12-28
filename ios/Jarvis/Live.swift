@@ -233,6 +233,11 @@ final class Live {
                 self?.send(message)
             }
         }
+        actions.reply = { [weak self] request, choices, text in
+            MainActor.assumeIsolated {
+                self?.send(["type": "answer", "request": request.id, "choices": choices, "text": text])
+            }
+        }
         actions.watch = { [weak self] agent in
             MainActor.assumeIsolated {
                 self?.watching = agent

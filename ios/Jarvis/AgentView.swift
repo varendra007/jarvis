@@ -33,7 +33,7 @@ struct AgentView: View {
                 header(agent, color)
                 core(agent, color, full)
                 UnsureCard(model: model, actions: actions)
-                ForEach(model.requests.filter { $0.agent == agent.name }) { RequestCard(request: $0, actions: actions) }
+                ForEach(model.requests.filter { $0.agent == agent.name }) { RequestCard(request: $0, model: model, actions: actions) }
                 Panel(title: "Task") {
                     Text(agent.task.isEmpty ? "Nothing assigned." : agent.task).mono(12).foregroundStyle(Color.core)
                     Text(agent.folder).mono(11).foregroundStyle(Color.ash).lineLimit(1).truncationMode(.head)
@@ -45,6 +45,7 @@ struct AgentView: View {
             .padding(.horizontal, 16).padding(.bottom, 16)
         }
         .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) { TalkButton(model: model, label: agent.name) { actions.talk(agent.id) } }
     }
 

@@ -51,6 +51,15 @@ struct WaitingRequest: Decodable, Identifiable, Equatable {
     var mac_only: Bool
     var warning: String?
     var options: [String]
+    var multi: Bool? // Several of the options may be picked.
+    var custom: Bool? // The Mac also takes your own words. One that has not been restarted takes an option only.
+}
+
+/// What you are writing on a question. Kept here, so that a redraw or a dropped line does not lose it.
+struct Draft: Equatable {
+    var key = "" // The question it is for.
+    var text = ""
+    var picked: Set<String> = []
 }
 
 struct MacInfo: Decodable, Equatable {
@@ -96,6 +105,7 @@ final class Model {
     var heard = ""
     var notice = ""
     var unsure: Unsure?
+    var draft = Draft()
 
     var jarvis: AgentInfo? { agents.first { $0.primary } }
     var others: [AgentInfo] { agents.filter { !$0.primary } }
@@ -107,6 +117,7 @@ struct Actions {
     var talk: (Int?) -> Void = { _ in } // Tap to start, tap again to send. An agent's number, or nil for Jarvis.
     var start: () -> Void = {}
     var answer: (WaitingRequest, Bool?, String?) -> Void = { _, _, _ in }
+    var reply: (WaitingRequest, [String], String) -> Void = { _, _, _ in } // Options picked, and your own words.
     var watch: (Int?) -> Void = { _ in }
     var confirm: (Bool) -> Void = { _ in } // Send what was heard unclearly, or drop it.
     var forget: () -> Void = {}

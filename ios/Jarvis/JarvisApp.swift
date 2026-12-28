@@ -91,6 +91,7 @@ struct DemoView: View {
         actions.talk = { _ in model.talk = model.talk == .listening ? .speaking : .listening }
         actions.start = { model.mac.starting = true }
         actions.answer = { request, _, _ in model.requests.removeAll { $0.id == request.id } }
+        actions.reply = { request, _, _ in model.requests.removeAll { $0.id == request.id } }
         return actions
     }
 
