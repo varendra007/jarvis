@@ -566,6 +566,43 @@ function allow(request) {
   if (Date.now() - front.at > 600) answer(request, true);
 }
 
+// What you are writing on a question stays here, so that a redraw or a dropped line does not lose it.
+let draft = { key: "", text: "", picked: new Set() };
+
+// Tap a choice, write your own answer or another instruction, or both.
+function questionParts(request) {
+  if (!request.custom) { // A Mac that has not been restarted takes a choice and nothing more.
+    return request.options.map((option) =>
+      h("button", { class: "choice", onclick: () => answer(request, null, option) }, option));
+  }
+  const key = JSON.stringify([request.id, request.title]);
+  if (draft.key !== key) draft = { key, text: "", picked: new Set() };
+  const mine = draft;
+  const reply = (choices) => send({ type: "answer", request: request.id, choices, text: mine.text.trim() });
+  const options = request.options.map((option) => {
+    if (!request.multi) return h("button", { class: "choice", onclick: () => reply([option]) }, option);
+    const button = h("button", {
+      class: `choice${mine.picked.has(option) ? " filled" : ""}`, "aria-pressed": String(mine.picked.has(option)),
+      onclick: () => {
+        if (!mine.picked.delete(option)) mine.picked.add(option);
+        button.classList.toggle("filled", mine.picked.has(option));
+        button.setAttribute("aria-pressed", String(mine.picked.has(option)));
+      },
+    }, option);
+    return button;
+  });
+  const box = h("textarea", {
+    class: "own", rows: 2, "aria-label": "Your own answer or another instruction",
+    placeholder: request.options.length ? "Or answer in your own words" : "Your answer",
+  });
+  box.value = mine.text;
+  box.addEventListener("input", () => { mine.text = box.value; });
+  return [options, box, h("button", {
+    class: "choice filled",
+    onclick: () => { if (mine.picked.size || mine.text.trim()) reply([...mine.picked]); },
+  }, "Send")];
+}
+
 function requestCard(request) {
   const question = request.kind === "question";
   if (front.id !== request.id) front = { id: request.id, at: Date.now() };
@@ -573,7 +610,7 @@ function requestCard(request) {
     h("p", { class: "strong" }, request.title),
     request.details ? h("p", { class: "details" }, request.details) : null,
     question
-      ? request.options.map((option) => h("button", { class: "choice", onclick: () => answer(request, null, option) }, option))
+      ? questionParts(request)
       : [
         request.warning ? h("p", { class: "warn" }, `⚠ ${request.warning}`) : null,
         h("div", { class: "row" },
@@ -699,7 +736,9 @@ function homeScreen() {
   const word = h("div", { class: "word" });
   hero.append(threads, nodes, word);
   const spoken = h("div", { class: "spoken" });
+  const unsure = h("div", { class: "stack" });
   const decisions = h("div", { class: "stack" });
+  const later = h("div", { class: "stack" });
   const agents = h("div", { class: "stack" });
   const talked = h("div", { class: "stack" });
   const offline = h("div", { class: "offline" });
@@ -708,7 +747,7 @@ function homeScreen() {
   const bottom = talkBar("Jarvis", null);
   const root = h("main", { class: "home" },
     h("header", null, h("div", null, h("h1", null, "J·A·R·V·I·S"), under), dot),
-    hero, decisions, spoken, talked, agents, offline, system, foot, bottom); // What waits on you comes first.
+    hero, unsure, decisions, later, spoken, talked, agents, offline, system, foot, bottom); // What waits on you is first.
 
   return {
     name: "home", root,
@@ -759,11 +798,10 @@ function homeScreen() {
       slot(talked, [live, notes], () => live && notes.length
         ? panel("Conversation", "newest first", "teal", h("div", { class: "log" }, notes.map(noteOf)))
         : []);
-      slot(decisions, [live, model.unsure, model.requests, model.later], () => live ? [
-        unsureCard(), model.requests.map(requestCard),
-        model.requests.length && model.later.length
-          ? h("p", { class: "caption amber centre" }, `then ${model.later.join(", ")}`) : null,
-      ] : []);
+      slot(unsure, [live, model.unsure], () => live ? unsureCard() : []);
+      slot(decisions, [live, model.requests], () => live ? model.requests.map(requestCard) : []);
+      slot(later, [live, model.requests.length, model.later], () => live && model.requests.length && model.later.length
+        ? h("p", { class: "caption amber centre" }, `then ${model.later.join(", ")}`) : []);
       slot(agents, [live, others.map((a) => [a.id, a.name, a.state, a.workspace, a.elapsed, a.usual, a.doing, a.task])], () => live
         ? panel("Agents", `${others.filter((a) => a.state === "working").length} active`, "teal",
           others.length ? null : h("p", { class: "ash" }, "No agents are running. Ask Jarvis to start one."),
@@ -822,6 +860,7 @@ function agentScreen(id) {
   core.append(s("svg", { class: "dial", viewBox: "0 0 200 200" },
     s("circle", { class: "track", cx: 100, cy: 100, r: 92, fill: "none" }), ring));
   const figures = h("div", { class: "figures" });
+  const unsure = h("div", { class: "stack" });
   const decisions = h("div", { class: "stack" });
   const task = h("div", { class: "stack" });
   const usage = h("div", { class: "stack" });
@@ -830,7 +869,7 @@ function agentScreen(id) {
   const found = model.agents.find((agent) => agent.id === id);
   const bottom = talkBar(found ? found.name : "it", id);
   const gone = h("p", { class: "strong centre" }, "This agent is no longer running.");
-  const body = h("div", { class: "stack" }, core, figures, decisions, task, usage, activity, conversation);
+  const body = h("div", { class: "stack" }, core, figures, unsure, decisions, task, usage, activity, conversation);
   const root = h("main", { class: "one talking" },
     h("header", null,
       h("button", { class: "back", "aria-label": "Back", onclick: () => watch(null) }, "‹"),
@@ -866,7 +905,8 @@ function agentScreen(id) {
           agent.usual ? `${clock(agent.elapsed)} in · usually ${clock(agent.usual)}` : `${clock(agent.elapsed)} in`),
       ]);
       const mine = model.requests.filter((request) => request.agent === agent.name);
-      slot(decisions, [model.unsure, mine], () => [unsureCard(), mine.map(requestCard)]);
+      slot(unsure, [model.unsure], () => unsureCard());
+      slot(decisions, mine, () => mine.map(requestCard));
       slot(task, [agent.task, agent.folder], () => panel("Task", "", "teal",
         h("p", null, agent.task || "Nothing assigned."), h("p", { class: "ash" }, agent.folder)));
       slot(usage, [agent.fresh, agent.cached, agent.output, agent.cpu, agent.memory, agent.compactions], () =>

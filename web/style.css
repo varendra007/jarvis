@@ -163,6 +163,20 @@ h1 { font-size: 22px; letter-spacing: 3px; text-shadow: 0 0 10px rgba(var(--mint
   border: 1px solid rgba(var(--c), 0.7);
 }
 .choice.filled { color: rgb(var(--void)); background: rgb(var(--c)); }
+/* 16px: below it, iPhone zooms the page when you start to type. */
+.own {
+  width: 100%;
+  padding: 10px;
+  font: inherit;
+  font-size: 16px;
+  color: rgb(var(--core));
+  background: rgba(var(--c), 0.05);
+  border: 1px solid rgba(var(--c), 0.45);
+  border-radius: 0;
+  resize: vertical;
+  -webkit-user-select: text;
+  user-select: text;
+}
 
 .agent { display: flex; flex-direction: column; gap: 6px; text-align: left; padding: 4px 0; width: 100%; }
 .agent .top { display: flex; align-items: center; gap: 8px; }
