@@ -85,6 +85,7 @@ class VoiceApprovals(unittest.TestCase):
         args = SimpleNamespace(engine="codex", demo=True, no_mic=False, mute=True,
                                mic_test=False, speech_locale="", confirm_voice=False, cwd=Path.cwd())
         self.session = Session(args, None)
+        self.session.speech_pause = lambda: 0
         self.session.mic = True
         self.decisions = []
 

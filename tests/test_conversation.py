@@ -12,6 +12,7 @@ class Conversation(unittest.TestCase):
                                mic_test=False, speech_locale="", confirm_voice=False,
                                wake_audio=None, voice="auto", voice_profile="studio", cwd=Path.cwd())
         self.session = Session(args, None)
+        self.session.speech_pause = lambda: 0
         self.messages = []
         self.session.audio = SimpleNamespace(send=self.messages.append)
         self.session.voice = self.session.mic = True

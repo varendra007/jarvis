@@ -1,0 +1,146 @@
+"""Jarvis waits its turn: for the sentence being said, for you, and for a pause after either."""
+
+import time
+import unittest
+from unittest import mock
+
+from jarvis.engines import Approval
+from jarvis.session import LONGEST_WAIT, SPEECH_PAUSE, Session
+
+from support import FakeSession, arguments, folder
+
+
+class Turns(unittest.TestCase):
+    def setUp(self):
+        self.session = FakeSession(arguments(cwd=folder(self), home=folder(self)))
+        self.session.pause = 1.0
+        self.now = time.monotonic() + 100
+        clock = mock.patch("time.monotonic", lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def later(self, seconds):
+        self.now += seconds
+        self.session.update()
+
+    def said(self):
+        return self.session.spoken()
+
+    def finish(self):
+        self.session.on_audio({"event": "speaking", "active": False, "id": self.session.playing[0]})
+
+    def microphone(self, event, **fields):
+        self.session.on_audio({"event": event, "epoch": self.session.epoch, **fields})
+
+    def test_a_pause_comes_between_one_thing_and_the_next(self):
+        self.session.speak("First.")
+        self.session.speak("Second.")
+        self.finish()
+        self.later(0.9)
+        self.assertEqual(self.said(), ["First."])
+        self.later(0.2)
+        self.assertEqual(self.said(), ["First.", "Second."])
+
+    def test_nothing_is_said_over_you_or_right_after_you(self):
+        self.microphone("speech_activity")
+        self.session.speak("Atlas is done.")
+        self.later(3)
+        self.assertEqual(self.said(), [])
+        self.microphone("no_transcript", message="")
+        self.later(0.9)
+        self.assertEqual(self.said(), [])
+        self.later(0.2)
+        self.assertEqual(self.said(), ["Atlas is done."])
+
+    def test_words_still_arriving_keep_it_waiting(self):
+        self.microphone("partial", text="and another thing")
+        self.session.speak("Atlas is done.")
+        self.later(3)
+        self.microphone("partial", text="and another thing about it")
+        self.later(3)
+        self.assertEqual(self.said(), [])
+
+    def test_a_noise_that_comes_to_nothing_is_soon_forgotten(self):
+        self.microphone("speech_activity")
+        self.session.speak("Atlas is done.")
+        self.later(4.1)
+        self.assertEqual(self.said(), ["Atlas is done."])
+
+    def test_a_long_recording_being_made_out_is_waited_for(self):
+        self.microphone("speech_activity", wait=30)
+        self.session.speak("Atlas is done.")
+        self.later(25)
+        self.assertEqual(self.said(), [])
+
+    def test_a_room_that_is_never_quiet_does_not_silence_it_for_good(self):
+        self.session.speak("First.")
+        self.finish()
+        self.microphone("speech_activity")
+        self.session.speak("Atlas is done.")
+        for _ in range(int(LONGEST_WAIT / 2)):
+            self.later(2)
+            self.microphone("speech_activity")
+        self.later(2)
+        self.assertEqual(self.said(), ["First.", "Atlas is done."])
+
+    def test_stop_is_immediate(self):
+        self.session.speak("A long report.")
+        self.session.speak("And more.")
+        self.microphone("speech_activity")
+        self.microphone("utterance", text="Jarvis, stop", confidence=0.99)
+        self.assertIn("stop", [message["action"] for message in self.session.audio_messages])
+        self.later(5)
+        self.assertEqual(self.said(), ["A long report."])
+
+    def test_the_sound_that_says_it_is_listening_does_not_wait(self):
+        self.session.breathe()
+        self.session.speak("", path="listening.wav")
+        self.assertEqual(self.session.audio_messages[-1]["action"], "play")
+
+    def test_a_question_waits_for_you_too(self):
+        self.microphone("speech_activity")
+        self.session.on_engine("approval", Approval(1, "Run tests", "make test", lambda allow: None, "May I test?"))
+        self.later(1)
+        self.assertEqual(self.said(), [])
+        self.later(4)
+        self.assertEqual(self.said(), ["May I test?"])
+
+    def test_nothing_answers_a_question_that_has_not_been_said(self):
+        decisions = []
+        self.session.speak("Checking the project.")
+        self.session.on_engine("approval", Approval(1, "Run tests", "make test", decisions.append, "May I test?"))
+        self.finish()
+        self.later(0.5)
+        self.session.utterance("yes", confidence=0.99)
+        self.assertEqual(decisions, [])
+        self.later(0.6)
+        self.assertEqual(self.said()[-1], "May I test?")
+        self.finish()
+        self.later(0.5)
+        self.session.utterance("yes", confidence=0.99)
+        self.assertEqual(decisions, [True])
+
+    def test_an_offer_not_yet_made_cannot_be_taken_up(self):
+        self.session.speak("First.")
+        self.session.speak("Should I run the tests?")
+        self.session.mind.proposal = {"remark": "", "action": "run the tests", "line": "Should I run the tests?"}
+        self.finish()
+        with mock.patch.object(self.session.mind, "answer") as answer:
+            self.session.utterance("yes", confidence=0.99)
+            answer.assert_not_called()
+            self.later(1.1)
+            self.finish()
+            self.session.utterance("yes", confidence=0.99)
+            answer.assert_called_once()
+
+    def test_the_length_of_the_pause_is_yours_to_set(self):
+        for value, pause in ((None, SPEECH_PAUSE), (0, 0), (2.5, 2.5), (99, 10),
+                             (-1, SPEECH_PAUSE), ("2", SPEECH_PAUSE), (True, SPEECH_PAUSE),
+                             (float("nan"), SPEECH_PAUSE)):
+            settings = {} if value is None else {"speech_pause_seconds": value}
+            with mock.patch.object(self.session.config, "read", return_value=settings):
+                self.assertEqual(Session.speech_pause(self.session), pause, value)
+
+
+if __name__ == "__main__":
+    unittest.main()

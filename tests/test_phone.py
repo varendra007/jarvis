@@ -333,6 +333,23 @@ class Remote(unittest.TestCase):
         self.listen()
         self.assertEqual([line for line in self.voiced if line in {"Second.", "Third."}], ["Second.", "Third."])
 
+    def test_the_phone_leaves_a_pause_and_takes_no_answer_to_a_question_it_has_not_said(self):
+        self.say("hello")
+        self.listen()
+        self.voiced.clear()
+        self.session.pause = 5
+        self.session.quiet_until = 0
+        self.session.speak("First.")
+        _request, answers = self.ask()
+        self.phone.receive({"type": "spoken", "id": self.phone.saying[0]})
+        self.assertEqual(self.voiced, ["First."])
+        self.session.front_changed_at = float("-inf")
+        self.say("yes")
+        self.assertEqual(answers, [])
+        self.session.quiet_until = 0
+        self.session.update()
+        self.assertEqual(len(self.voiced), 2)
+
     def test_only_the_newest_progress_note_waits_for_the_phone(self):
         self.say("hello")
         self.listen()

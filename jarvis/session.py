@@ -45,6 +45,9 @@ STOP = {"jarvis stop", "jarvis pause", "hey jarvis stop", "hey jarvis pause"}
 CONVERSE = {"stay with me", "keep listening", "conversation mode", "let s talk", "lets talk"}
 CONVERSED = {"that s all", "that is all", "that s it for now", "stop listening", "go to sleep", "end conversation"}
 CONVERSATION_MINUTES = 5  # Quiet minutes after which it ends; "conversation_minutes" in config.json.
+SPEECH_PAUSE = 1.0  # Seconds of quiet before the next thing is said; "speech_pause_seconds" in config.json.
+HEARD_FOR = 4.0  # How long one report from the microphone counts as you still talking.
+LONGEST_WAIT = 60  # A room that is never quiet must not keep Jarvis silent for good.
 MURMURS = {"um", "uh", "hmm", "mm", "mhm", "ah", "er"}
 CANCEL = {"jarvis cancel", "hey jarvis cancel"}
 ENGINE_NAMES = {
@@ -182,6 +185,8 @@ class Session:
         self.announcements = deque(maxlen=12)
         self.audio_id = 0
         self.playing = None
+        self.quiet_until = 0.0  # Nothing new is said before this.
+        self.hearing_since = self.hearing_until = 0.0  # The stretch in which you are talking.
         self.approval_voice_at = 0.0
         self.approval_feedback = ""
         self.reminded = False
@@ -349,11 +354,41 @@ class Session:
             self.audio_queue.append(job)
         self.pump_speech()
 
+    def speech_pause(self):
+        value = self.config.read("config.json", {}).get("speech_pause_seconds", SPEECH_PAUSE)
+        usable = isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0
+        return min(value, 10) if usable else SPEECH_PAUSE
+
+    def breathe(self):
+        """Someone has just stopped talking: leave a pause before the next thing is said."""
+        now = time.monotonic()
+        self.quiet_until = now + self.speech_pause()
+        self.hearing_since = now
+
+    def hear_you(self, seconds=HEARD_FOR):
+        """The microphone has you talking. Without another report, it is over after ``seconds``."""
+        now = time.monotonic()
+        if now >= self.hearing_until:
+            self.hearing_since = now
+        self.hearing_until = max(self.hearing_until, now + seconds)
+
+    def you_finished(self):
+        if self.hearing_until:
+            self.hearing_until = 0.0
+            self.breathe()
+
+    def my_turn(self):
+        """Whether something new may be said: the pause is over and you are not talking."""
+        now = time.monotonic()
+        return now >= self.quiet_until and (now >= self.hearing_until or now - self.hearing_since >= LONGEST_WAIT)
+
     def pump_speech(self):
         if self.playing or not self.audio_queue or not self.voice or not self.audio:
             return
         text, prompt, path = self.audio_queue[0]
         if self.requests and not prompt:
+            return
+        if not path and not self.my_turn():  # The sound that says it is listening does not wait.
             return
         self.audio_queue.popleft()
         self.audio_id += 1
@@ -426,6 +461,7 @@ class Session:
             self.playing = None
             self.speaking = False
             self.send_audio({"action": "stop"})
+            self.breathe()
         if asking:  # A question you have not heard yet is still asked.
             self.audio_queue.extend(asking)
             self.pump_speech()
@@ -651,7 +687,7 @@ class Session:
     def wake(self, silent=False):
         if self.selected is None or not self.mic or self.requests:
             return
-        if self.talking:
+        if self.talking or self.audio_queue:
             self.silence_reply()
         self.listening = True
         self.followup = False
@@ -1329,6 +1365,7 @@ class Session:
                     self.asked_at = time.monotonic()  # The time to reply starts when the question ends.
                 self.playing = None
                 self.speaking = False
+                self.breathe()
                 if self.listening:
                     self.deadline = time.monotonic() + 15
                 self.pump_speech()
@@ -1363,20 +1400,26 @@ class Session:
                 self.heard = ""
                 self.transcribing = False
                 self.speech_feedback = ""
+                self.you_finished()
                 self.utterance(message["text"], confidence=message.get("confidence"),
                                final=message.get("final", True))
             elif event == "speech_activity":
                 self.transcribing = True
+                if not self.phone.saying:  # Through this microphone, that is Jarvis on your phone.
+                    self.hear_you(max(HEARD_FOR, message.get("wait", 0) + 1))
                 self.speech_feedback = ""
                 if self.listening:
                     # A long recording takes longer to decode; do not close the window on it.
                     self.deadline = time.monotonic() + max(15, message.get("wait", 0) + 2)
             elif event == "no_transcript":
                 self.transcribing = False
+                self.you_finished()
                 self.speech_feedback = message["message"]
                 if self.listening:
                     self.deadline = time.monotonic() + 15
             elif event == "partial":
+                if not self.phone.saying:
+                    self.hear_you()
                 if self.mic_test or self.listening or self.requests or self.selected is None or WAKE.match(as_jarvis(message["text"])):
                     self.heard = message["text"]
                     self.transcribing = True
@@ -1670,7 +1713,7 @@ class Session:
         elif self.review:
             self.review = ""
             self.capture(force=True)
-        elif self.talking and not self.requests:
+        elif (self.talking or self.audio_queue) and not self.requests:
             self.silence_reply()
         elif self.demo_at:
             self.demo_at = 0.0

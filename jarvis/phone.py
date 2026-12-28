@@ -483,6 +483,7 @@ class Phone:
             if self.saying and message.get("id") == self.saying[0]:
                 _number, line, question, _deadline = self.saying
                 self.saying = None
+                self.session.breathe()
                 self.next_line()
                 self.session.phone_said(line, question)
 
@@ -678,7 +679,7 @@ class Phone:
         self.next_line()
 
     def next_line(self):
-        if self.saying or not self.lines:
+        if self.saying or not self.lines or not self.session.my_turn():
             return
         line, question, _note = self.lines.popleft()
         # A lost "spoken" must not silence Jarvis for good, so this waits far longer than the words take.
@@ -694,6 +695,7 @@ class Phone:
         self.saying = None
         self.voice.hush()
         self.send({"type": "hush"})
+        self.session.breathe()
         self.session.capture()
 
     def barge_in(self):
