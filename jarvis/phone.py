@@ -337,6 +337,20 @@ def as_said(text):
     return clip(plain(text) or text, SPOKEN)
 
 
+def combined(question, choices, own):
+    """The answer made of the choices tapped and what you wrote, or None when it cannot be one."""
+    labels = [str(option.get("label", "")) for option in question.get("options") or []]
+    several = bool(question.get("multiSelect"))
+    if any(choice not in labels for choice in choices) or (len(choices) > 1 and not several):
+        return None
+    picked = [label for label in labels if label in choices]
+    if own.strip():
+        picked.append(own.strip())
+    if several or len(picked) > 1:
+        return picked
+    return picked[0] if picked else ""
+
+
 def includes(subjects, subject):
     return bool(subject) and any(kept[0] is subject[0] and kept[1] == subject[1] for kept in subjects)
 
@@ -518,7 +532,7 @@ class Phone:
             if kind == "audio":
                 self.hear(message.get("data"), message.get("agent"), heard)
         elif kind == "answer":
-            self.answer(message.get("request"), message.get("allow"), message.get("text"))
+            self.answer(message.get("request"), message.get("allow"), message.get("text"), message.get("choices"))
         elif kind == "watch":
             agent = message.get("agent")
             self.watching = agent if isinstance(agent, int) else None
@@ -659,6 +673,7 @@ class Phone:
             checked, self.unsure = self.unsure, None
             heard = checked[1] if checked and checked[0] == text else tuple(self.played)
         text = as_jarvis(text.strip())
+        own = session.dictated(text)  # “Jarvis, answer …”, noted before the name is taken off.
         wake = WAKE.match(text)
         if wake:
             text = text[wake.end():].strip() or text
@@ -725,7 +740,7 @@ class Phone:
             elif (question or yes_or_no is not False) and not includes(heard, self.awaited()):
                 self.ask_again(self.awaited(), session.question_line)
             elif question:
-                session.answer(text)
+                session.answer(own or text, literal=own is not None)
             else:
                 session.hear_approval(f"Jarvis, {text}")
             return
@@ -748,16 +763,24 @@ class Phone:
         finally:
             self.answering = False
 
-    def answer(self, number, allow, text=None):
+    def answer(self, number, allow, text=None, choices=None):
         """A tap on a waiting request. It names the request, so that a newer one is never answered by mistake."""
         session = self.session
         request = session.requests[0] if session.requests else None
-        if not request or getattr(request, "phone_id", None) != number:
+        # Each question of a set has its own number, so a late tap never answers the one after it.
+        shown = getattr(request, "phone_id", None)  # None until the phone has been shown it.
+        if shown is None or shown != number or request.phone_step != self.awaited()[1]:
             self.tell("That is no longer waiting.")
             return
         self.away = True
         if isinstance(request, Questions):
-            if isinstance(text, str) and text.strip():
+            if isinstance(choices, list):  # Choices and your own words, sent apart and kept that way.
+                value = combined(request.current, choices, text if isinstance(text, str) else "")
+                if value is None:
+                    self.tell("That is not one of the choices.")
+                else:
+                    session.answered(value)
+            elif isinstance(text, str) and text.strip():
                 session.answer(text.strip())
             elif allow is False:
                 session.decide(False)
@@ -931,8 +954,9 @@ class Phone:
         return view
 
     def request_view(self, request):
-        if not getattr(request, "phone_id", None):
-            request.phone_id = next(self.numbers)
+        step = len(request.answers) if isinstance(request, Questions) else 0
+        if not getattr(request, "phone_id", None) or request.phone_step != step:
+            request.phone_id, request.phone_step = next(self.numbers), step
         owner = self.session.fleet.get(request.owner)
         # "mac_only" is what older copies of the page and the app go by: they offer no Allow where it is true.
         view = {"id": request.phone_id, "agent": owner.label if owner else "Jarvis",
@@ -940,7 +964,8 @@ class Phone:
         if isinstance(request, Questions):
             question = request.current
             view.update(kind="question", title=clip(question.get("question", ""), 600), details="",
-                        options=[str(option.get("label", "")) for option in question.get("options") or []])
+                        options=[str(option.get("label", "")) for option in question.get("options") or []],
+                        multi=bool(question.get("multiSelect")), custom=True)  # "custom": takes your own words.
         else:
             view.update(kind="approval", title=clip(request.title, 300), details=clip(request.details, 20000),
                         options=[])

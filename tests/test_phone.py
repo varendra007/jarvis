@@ -582,6 +582,53 @@ class Remote(unittest.TestCase):
         self.say("use yarn instead")
         self.assertEqual(request.remarks, [])
 
+    def questions(self, *prompts):
+        answers = []
+        request = Questions("q", list(prompts), answers.append)
+        self.session.enqueue(request, self.brain)
+        return request, answers
+
+    def reply(self, view, **message):
+        self.phone.receive({"type": "answer", "request": view["id"], **message})
+
+    def test_choices_and_your_own_words_reach_whoever_asked(self):
+        options = [{"label": "a.txt"}, {"label": "b.txt"}]
+        request, answers = self.questions(
+            {"question": "Which files?", "multiSelect": True, "options": options},
+            {"question": "Which one first?", "options": options},
+            {"question": "Anything else?"})
+        first = self.phone.request_view(request)
+        self.assertEqual((first["multi"], first["custom"]), (True, True))
+        self.reply(first, choices=["b.txt", "a.txt"], text="  but not the tests, please ")
+        second = self.phone.request_view(request)
+        self.assertNotEqual(second["id"], first["id"])
+        self.reply(first, choices=["a.txt"], text="")  # Late: it was for the question before.
+        self.reply(second, choices=["a.txt", "b.txt"])  # One choice only here.
+        self.reply(second, choices=["c.txt"])
+        self.assertEqual(len(request.answers), 1)
+        self.reply(second, choices=["b.txt"], text="then stop")
+        self.reply(self.phone.request_view(request), choices=[], text="=2")
+        self.assertEqual(answers, [[["a.txt", "b.txt", "but not the tests, please"], ["b.txt", "then stop"], "=2"]])
+
+    def test_a_tap_for_a_question_answered_at_the_mac_does_not_answer_the_next(self):
+        request, _answers = self.questions({"question": "First?"}, {"question": "Second?"})
+        view = self.phone.request_view(request)
+        self.session.input("mine")
+        self.reply(view, choices=[], text="late")
+        self.assertEqual(request.answers, ["mine"])
+
+    def test_answer_after_the_name_sends_your_words_exactly_from_the_phone_too(self):
+        _request, answers = self.questions({"question": "Which?", "options": [{"label": "one"}]})
+        self.listen()
+        self.say("Jarvis, answer 1")
+        self.assertEqual(answers, [["1"]])
+
+    def test_free_text_on_an_approval_allows_nothing(self):
+        request, answers = self.ask()
+        view = self.phone.request_view(request)
+        self.reply(view, choices=["Allow"], text="yes")
+        self.assertEqual(answers, [])
+
     def test_no_said_on_the_phone_still_declines_what_destroys_work(self):
         _request, answers = self.ask(destructive=True)
         self.say("no")
