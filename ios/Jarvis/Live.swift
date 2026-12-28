@@ -43,8 +43,12 @@ final class Live {
 #endif
         model.link = pairing == nil ? .unpaired : .offline
         model.macName = pairing?.name ?? "Mac"
-        speaker.spoken = { [weak self] number in
-            MainActor.assumeIsolated { self?.send(["type": "spoken", "id": number]) }
+        speaker.spoken = { [weak self] number, ended in
+            MainActor.assumeIsolated {
+                var message: [String: Any] = ["type": "spoken", "id": number]
+                if ended { message["ended"] = true } // A yes by voice needs the question to have been heard.
+                self?.send(message)
+            }
         }
         speaker.finished = { [weak self] in
             MainActor.assumeIsolated {
@@ -119,6 +123,7 @@ final class Live {
                 self.channel = nil
                 self.attempt += 1
                 self.recorder.cancel()
+                self.speaker.stop() // What the Mac was saying here, it now says itself.
                 self.clear()
                 self.model.link = .offline
                 // The next address at once; a pause only after every one of them has failed.
@@ -261,6 +266,7 @@ final class Live {
             speaker.stop()
             send(["type": "hush"])
         }
+        send(["type": "recording"]) // A yes in it answers only what had been said by now.
         asking = true
         Task { @MainActor in
             defer { self.asking = false }

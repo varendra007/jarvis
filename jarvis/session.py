@@ -47,7 +47,6 @@ CONVERSED = {"that s all", "that is all", "that s it for now", "stop listening",
 CONVERSATION_MINUTES = 5  # Quiet minutes after which it ends; "conversation_minutes" in config.json.
 SPEECH_PAUSE = 1.0  # Seconds of quiet before the next thing is said; "speech_pause_seconds" in config.json.
 HEARD_FOR = 4.0  # How long one report from the microphone counts as you still talking.
-LONGEST_WAIT = 60  # A room that is never quiet must not keep Jarvis silent for good.
 MURMURS = {"um", "uh", "hmm", "mm", "mhm", "ah", "er"}
 CANCEL = {"jarvis cancel", "hey jarvis cancel"}
 ENGINE_NAMES = {
@@ -186,7 +185,7 @@ class Session:
         self.audio_id = 0
         self.playing = None
         self.quiet_until = 0.0  # Nothing new is said before this.
-        self.hearing_since = self.hearing_until = 0.0  # The stretch in which you are talking.
+        self.hearing_until = 0.0  # The stretch in which you are talking.
         self.approval_voice_at = 0.0
         self.approval_feedback = ""
         self.reminded = False
@@ -201,6 +200,9 @@ class Session:
         self.in_background = lambda run: threading.Thread(target=run, daemon=True).start()
         self.asked_at = float("-inf")
         self.asked_words = ""
+        self.question_line = ""  # The words that ask the question at hand.
+        self.unheard = set()  # Lines asking for a yes that you did not get to hear.
+        self.failed = None  # The playback that stopped on an error.
         self.chrome_audio = False
         self.screensaver = ScreenSaver(self)
         self.talk_over = False  # Whether the sentence being spoken can be talked over.
@@ -363,14 +365,10 @@ class Session:
         """Someone has just stopped talking: leave a pause before the next thing is said."""
         now = time.monotonic()
         self.quiet_until = now + self.speech_pause()
-        self.hearing_since = now
 
     def hear_you(self, seconds=HEARD_FOR):
         """The microphone has you talking. Without another report, it is over after ``seconds``."""
-        now = time.monotonic()
-        if now >= self.hearing_until:
-            self.hearing_since = now
-        self.hearing_until = max(self.hearing_until, now + seconds)
+        self.hearing_until = max(self.hearing_until, time.monotonic() + seconds)
 
     def you_finished(self):
         if self.hearing_until:
@@ -380,7 +378,7 @@ class Session:
     def my_turn(self):
         """Whether something new may be said: the pause is over and you are not talking."""
         now = time.monotonic()
-        return now >= self.quiet_until and (now >= self.hearing_until or now - self.hearing_since >= LONGEST_WAIT)
+        return now >= self.quiet_until and now >= self.hearing_until
 
     def pump_speech(self):
         if self.playing or not self.audio_queue or not self.voice or not self.audio:
@@ -451,9 +449,16 @@ class Session:
         elif action == "wake":
             self.wake(silent=True)
 
+    def consent_line(self, text):
+        """Whether ``text`` asks for your yes: the question at hand, an offer, or the offer of music."""
+        proposal = self.mind.proposal
+        return bool(text) and (text == self.question_line or text == MUSIC_QUESTION
+                               or bool(proposal) and text == proposal.get("line"))
+
     def stop_speech(self, *, clear=False):
         asking = [job for job in self.audio_queue if job[1]] if clear and self.requests and self.voice else []
         if clear:
+            self.unheard.update(job[0] for job in self.audio_queue if not job[1] and self.consent_line(job[0]))
             self.audio_queue.clear()
         else:
             self.audio_queue = deque(job for job in self.audio_queue if not job[1])
@@ -465,6 +470,13 @@ class Session:
         if asking:  # A question you have not heard yet is still asked.
             self.audio_queue.extend(asking)
             self.pump_speech()
+
+    def hand_to_phone(self):
+        """The app has just opened: what has not been started here is said there, so there is one voice."""
+        waiting = [job for job in self.audio_queue if job[0]]
+        self.audio_queue = deque(job for job in self.audio_queue if not job[0])
+        for text, prompt, _path in waiting:
+            self.phone.speaks(text, prompt)
 
     def drop_narration(self):
         """Forget a progress note that has not started playing."""
@@ -538,11 +550,11 @@ class Session:
         self.stop_speech(clear=True)
         self.phone.barge_in()
 
-    def phone_said(self, line, question):
-        """The phone has finished saying something. As after the Mac's own voice, your answer is timed from here."""
-        if self.screensaver.asking and line == MUSIC_QUESTION:
+    def phone_said(self, line, question, ended=True):
+        """The phone has finished with something. As after the Mac's own voice, your answer is timed from here."""
+        if ended and self.screensaver.asking and line == MUSIC_QUESTION:
             self.screensaver.heard_out()
-        if question:
+        if ended and question:
             self.approval_voice_at = time.monotonic() + 0.35
             self.asked_at = time.monotonic()
         if self.listening:
@@ -966,6 +978,7 @@ class Session:
         self.approval_feedback = ""
         self.reminded = False
         self.judging += 1  # A reading still under way was about an earlier request.
+        self.question_line = ""  # What is said to ask it.
         if not self.requests:
             self.audio_queue = deque(job for job in self.audio_queue if not job[1])  # Nothing left to ask.
             if self.playing and self.playing[2]:
@@ -990,15 +1003,20 @@ class Session:
         if isinstance(request, Questions):
             question = request.current
             options = " or ".join(option["label"] for option in question.get("options") or [])
-            self.speak(lead + spoken(f"{question['question']} {options}", 310), prompt=True)
+            self.say_question(lead + spoken(f"{question['question']} {options}", 310))
             self.capture(force=True)
             return
         question = (spoken(request.question, 520) if request.can_allow
                     else "I can't approve this one from here. Please decline it.")
         self.asked_words = consent.words(lead + question)
         self.asked_at = time.monotonic()
-        self.speak(lead + question, prompt=True)
+        self.say_question(lead + question)
         self.capture(force=True)
+
+    def say_question(self, line):
+        self.question_line = line
+        self.unheard.discard(line)
+        self.speak(line, prompt=True)
 
     def waiting_to_say(self, text):
         return any(job[0] == text for job in self.audio_queue)
@@ -1285,6 +1303,16 @@ class Session:
             if self.question_unsaid():
                 return
             question = isinstance(self.requests[0], Questions)
+            if self.question_line in self.unheard:
+                said = consent.addressed(text) or text
+                reply = approval_reply(said)
+                if reply is None:
+                    reply = consent.plain_reply(said)
+                if question or reply is not False:  # Declining is always safe.
+                    self.approval_feedback = "That question did not play to the end, so nothing was answered."
+                    if consent.addressed(text) or consent.opens_like_reply(said):
+                        self.remind(self.question_line)
+                    return
             answer = consent.addressed(text) if question else text
             if answer is None:  # Background talk must not become the answer.
                 self.approval_feedback = f'Heard “{text}”. Start your answer with “Jarvis”, or type it.'
@@ -1304,11 +1332,11 @@ class Session:
             self.input(text, voice=True)
             return
         if self.mind.proposal and not self.speaking and not self.waiting_to_say(self.mind.proposal.get("line")) \
-                and final and confidence is not None and confidence >= 0.72:
+                and self.mind.proposal.get("line") not in self.unheard and final and confidence is not None and confidence >= 0.72:
             if self.hear_proposal(text):
                 return
         if self.screensaver.asking and not self.speaking and not self.waiting_to_say(MUSIC_QUESTION) \
-                and final and confidence is not None and confidence >= 0.72 and time.monotonic() >= self.approval_voice_at:
+                and MUSIC_QUESTION not in self.unheard and final and confidence is not None and confidence >= 0.72 and time.monotonic() >= self.approval_voice_at:
             if self.screensaver.reply(text):
                 return
         if wake or self.listening:
@@ -1358,11 +1386,17 @@ class Session:
             if not self.playing or message.get("id") != self.playing[0]:
                 return
             if not message["active"]:
-                if self.screensaver.asking and self.playing[1] == MUSIC_QUESTION:
-                    self.screensaver.heard_out()
-                if self.playing[2]:
-                    self.approval_voice_at = time.monotonic() + 0.35
-                    self.asked_at = time.monotonic()  # The time to reply starts when the question ends.
+                text = self.playing[1]
+                if self.playing[0] == self.failed:  # It stopped on an error, so you did not hear it.
+                    if self.consent_line(text):
+                        self.unheard.add(text)
+                else:
+                    self.unheard.discard(text)
+                    if self.screensaver.asking and text == MUSIC_QUESTION:
+                        self.screensaver.heard_out()
+                    if self.playing[2]:
+                        self.approval_voice_at = time.monotonic() + 0.35
+                        self.asked_at = time.monotonic()  # The time to reply starts when the question ends.
                 self.playing = None
                 self.speaking = False
                 self.breathe()
@@ -1391,6 +1425,8 @@ class Session:
         elif event == "voice_note":
             self.log("Audio", message["message"])
         elif event == "error":
+            if message.get("source") == "speaker" and self.playing:
+                self.failed = self.playing[0]
             self.audio_problem = message["message"]
             self.log("Audio", self.audio_problem)
         elif message.get("epoch") == self.epoch and self.mic and not message.get("overlap"):
@@ -1714,6 +1750,7 @@ class Session:
             self.review = ""
             self.capture(force=True)
         elif (self.talking or self.audio_queue) and not self.requests:
+            self.announcements.clear()  # Stop means the news waiting behind it too.
             self.silence_reply()
         elif self.demo_at:
             self.demo_at = 0.0

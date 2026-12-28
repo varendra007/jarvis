@@ -162,8 +162,12 @@ class Remote(unittest.TestCase):
             self.session.update()
             if not self.phone.saying:
                 return
-            self.phone.receive({"type": "spoken", "id": self.phone.saying[0]})
+            self.played()
         self.fail("the phone never finished")
+
+    def played(self):
+        """The phone has played what it is saying to the end."""
+        self.phone.receive({"type": "spoken", "id": self.phone.saying[0], "ended": True})
 
     def asked(self):
         return " ".join(str(message) for message in self.session.sent[self.brain.id])
@@ -251,11 +255,86 @@ class Remote(unittest.TestCase):
 
     def test_an_ordinary_approval_can_be_given_by_voice_or_tap(self):
         _request, answers = self.ask()
+        self.listen()
         self.say("yes go ahead")
         self.assertEqual(answers, [True])
         request, answers = self.ask()
         number = self.phone.request_view(request)["id"]
         self.phone.receive({"type": "answer", "request": number, "allow": True})
+        self.assertEqual(answers, [True])
+
+    def skipped(self):
+        """The phone could not play what it was saying, or did not try."""
+        self.phone.receive({"type": "spoken", "id": self.phone.saying[0]})
+
+    def test_a_question_that_was_not_played_takes_no_yes_and_is_read_once_more(self):
+        _request, answers = self.ask()
+        question = self.voiced[-1]
+        self.skipped()
+        self.say("yes")
+        self.assertEqual(answers, [])
+        self.assertIn("notice", [message["type"] for message in self.received])
+        self.assertEqual(self.voiced.count(question), 2)
+        self.skipped()
+        self.say("yes")
+        self.assertEqual(answers, [])
+        self.assertEqual(self.voiced.count(question), 2, "it is not read again and again")
+
+    def test_a_question_read_once_more_and_heard_can_be_answered(self):
+        _request, answers = self.ask()
+        self.skipped()
+        self.say("yes")
+        self.listen()
+        self.say("yes")
+        self.assertEqual(answers, [True])
+
+    def test_a_recording_answers_only_what_had_been_heard_when_it_began(self):
+        _request, answers = self.ask()
+        self.phone.receive({"type": "recording"})
+        self.listen()  # The question finishes while the recording is being made out.
+        self.record("yes", 0.93)
+        self.assertEqual(answers, [])
+        self.listen()
+        self.phone.receive({"type": "recording"})
+        self.record("yes", 0.93)
+        self.assertEqual(answers, [True])
+
+    def test_unclear_words_you_confirm_go_by_what_you_had_heard_when_you_spoke(self):
+        _request, answers = self.ask()
+        self.phone.receive({"type": "recording"})
+        self.record("yes", 0.4)
+        self.listen()
+        self.say("yes")
+        self.assertEqual(answers, [])
+
+    def test_no_needs_nothing_to_have_been_played(self):
+        _request, answers = self.ask()
+        self.skipped()
+        self.say("no")
+        self.assertEqual(answers, [False])
+
+    def test_the_app_opening_part_way_through_a_sentence_waits_for_it(self):
+        self.phone.receive({"type": "phone", "connected": False})
+        self.session.speak("Started on the Mac.")
+        self.session.speak("Waiting behind it.")
+        self.voiced.clear()
+        self.phone.receive({"type": "phone", "connected": True})
+        self.session.update()
+        self.assertEqual(self.voiced, [])
+        self.session.finish_speaking()
+        self.listen()
+        self.assertEqual(self.voiced, ["Waiting behind it."])
+        self.assertNotIn("Waiting behind it.", self.session.spoken())
+
+    def test_a_question_the_phone_had_not_finished_is_asked_on_the_mac_when_it_goes(self):
+        _request, answers = self.ask()
+        before = len(self.session.spoken())
+        self.phone.receive({"type": "phone", "connected": False})
+        self.assertEqual(self.session.spoken()[before:], [self.session.question_line])
+        self.session.utterance("yes", confidence=0.95)
+        self.assertEqual(answers, [], "not before it has been said")
+        self.session.finish_speaking()
+        self.session.utterance("yes", confidence=0.95)
         self.assertEqual(answers, [True])
 
     def test_asking_something_else_while_a_decision_waits_is_not_taken_as_an_answer(self):
@@ -267,6 +346,7 @@ class Remote(unittest.TestCase):
 
     def test_saying_the_name_first_changes_nothing(self):
         _request, answers = self.ask()
+        self.listen()
         self.voiced.clear()
         self.say("Jarvis, what is everyone doing?")
         self.assertEqual(answers, [])
@@ -278,6 +358,7 @@ class Remote(unittest.TestCase):
         self.say("hello")
         _first, first = self.ask()
         _second, second = self.ask()
+        self.listen()
         self.voiced.clear()
         view = self.phone.snapshot()
         self.assertEqual(len(view["requests"]), 1)
@@ -286,7 +367,6 @@ class Remote(unittest.TestCase):
         self.assertEqual(self.voiced, [], "other news waits while you decide")
         self.say("yes")
         self.assertEqual((first, second), ([True], []))
-        self.assertIn({"type": "hush"}, self.received)
         self.assertTrue(self.voiced[-1].startswith("Okay, going ahead."))
         self.session.front_changed_at = float("-inf")
         self.say("no")
@@ -324,7 +404,7 @@ class Remote(unittest.TestCase):
         self.assertEqual(self.voiced, ["First."])
         self.ask()
         self.assertNotIn({"type": "hush"}, self.received, "a question cuts nothing off")
-        self.phone.receive({"type": "spoken", "id": self.phone.saying[0]})
+        self.played()
         self.assertEqual(len(self.voiced), 2)
         self.assertNotIn("Second.", self.voiced, "the question is next in line")
         self.session.front_changed_at = float("-inf")
@@ -341,7 +421,7 @@ class Remote(unittest.TestCase):
         self.session.quiet_until = 0
         self.session.speak("First.")
         _request, answers = self.ask()
-        self.phone.receive({"type": "spoken", "id": self.phone.saying[0]})
+        self.played()
         self.assertEqual(self.voiced, ["First."])
         self.session.front_changed_at = float("-inf")
         self.say("yes")
@@ -415,6 +495,7 @@ class Remote(unittest.TestCase):
     def test_a_tap_meant_for_an_older_request_answers_nothing(self):
         first, _ = self.ask()
         number = self.phone.request_view(first)["id"]
+        self.listen()
         self.say("yes")
         _second, answers = self.ask()
         self.phone.receive({"type": "answer", "request": number, "allow": True})
@@ -426,6 +507,7 @@ class Remote(unittest.TestCase):
         request = Questions(("q", 1), [question], answers.append)
         self.session.enqueue(request, self.brain)
         self.assertEqual(self.phone.request_view(request)["options"], ["Blue", "Green"])
+        self.listen()
         self.say("green")
         self.assertEqual(answers, [["Green"]])
 

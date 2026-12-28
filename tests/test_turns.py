@@ -5,7 +5,7 @@ import unittest
 from unittest import mock
 
 from jarvis.engines import Approval
-from jarvis.session import LONGEST_WAIT, SPEECH_PAUSE, Session
+from jarvis.session import SPEECH_PAUSE, Session
 
 from support import FakeSession, arguments, folder
 
@@ -72,16 +72,38 @@ class Turns(unittest.TestCase):
         self.later(25)
         self.assertEqual(self.said(), [])
 
-    def test_a_room_that_is_never_quiet_does_not_silence_it_for_good(self):
+    def test_however_long_you_talk_it_waits(self):
         self.session.speak("First.")
         self.finish()
         self.microphone("speech_activity")
         self.session.speak("Atlas is done.")
-        for _ in range(int(LONGEST_WAIT / 2)):
+        for _ in range(200):
             self.later(2)
             self.microphone("speech_activity")
-        self.later(2)
+        self.assertEqual(self.said(), ["First."])
+        self.later(5)
         self.assertEqual(self.said(), ["First.", "Atlas is done."])
+
+    def test_a_question_that_could_not_be_played_takes_no_yes(self):
+        decisions = []
+        self.session.on_engine("approval", Approval(1, "Run tests", "make test", decisions.append, "May I test?"))
+        self.session.on_audio({"event": "error", "source": "speaker", "message": "That could not be played."})
+        self.finish()
+        self.later(5)
+        self.session.utterance("yes", confidence=0.99)
+        self.assertEqual(decisions, [])
+        self.later(2)
+        self.finish()  # It was asked again, and this time it played.
+        self.later(1)
+        self.session.utterance("yes", confidence=0.99)
+        self.assertEqual(decisions, [True])
+
+    def test_stop_drops_the_news_waiting_behind_it(self):
+        self.session.speak("A long report.")
+        self.session.announce("Atlas is done.")
+        self.session.cancel()
+        self.later(5)
+        self.assertEqual(self.said(), ["A long report."])
 
     def test_stop_is_immediate(self):
         self.session.speak("A long report.")

@@ -131,6 +131,7 @@ function connect() {
 function lost() {
   socket = null;
   recorder.cancel();
+  speaker.stop(); // What the Mac was saying here, it now says itself.
   clearState();
   model.link = "offline";
   if (entering) {
@@ -289,8 +290,9 @@ function session(type) {
   if (navigator.audioSession) navigator.audioSession.type = type;
 }
 
-function spoken(id) {
-  if (id !== undefined) send({ type: "spoken", id });
+// "ended" only when it played to the end: a yes by voice needs the question to have been heard.
+function spoken(id, ended) {
+  if (id !== undefined) send({ type: "spoken", id, ...(ended ? { ended: true } : {}) });
 }
 
 // Said to the Mac's log, so that a silent phone can be explained. Never anything that was said.
@@ -348,7 +350,7 @@ const speaker = {
     this.url = URL.createObjectURL(new Blob([bytes], { type: "audio/mp4" }));
     player.onended = () => {
       if (generation !== this.generation) return;
-      spoken(id); // The Mac says one thing at a time, and waits to hear that this one is over.
+      spoken(id, true); // The Mac says one thing at a time, and waits to hear that this one is over.
       this.next();
     };
     player.onerror = () => {
@@ -430,6 +432,7 @@ const recorder = {
   async start(agent) {
     if (this.active || this.asking) return;
     this.asking = true;
+    send({ type: "recording" }); // A yes in it answers only what had been said by now.
     unlock();
     try {
       session("play-and-record");
