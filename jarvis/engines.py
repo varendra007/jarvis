@@ -336,7 +336,7 @@ class Codex(Engine):
             questions = params.get("questions", [])
 
             def answer(values):
-                replies = {question["id"]: {"answers": [value]}
+                replies = {question["id"]: {"answers": value if isinstance(value, list) else [value]}
                            for question, value in zip(questions, values or [])}
                 self.send({"id": key, "result": {"answers": replies}})
 
@@ -547,7 +547,8 @@ class Claude(Engine):
             questions = payload.get("questions", [])
 
             def answer(values):
-                answers = dict(zip((question["question"] for question in questions), values or []))
+                answers = {question["question"]: ", ".join(value) if isinstance(value, list) else value
+                           for question, value in zip(questions, values or [])}
                 respond(values is not None, {**payload, "answers": answers})
 
             if questions:

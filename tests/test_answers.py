@@ -99,5 +99,121 @@ class StaleDrafts(Base):
         self.assertEqual(self.answers, [["use yarn"]])
 
 
+TOOLS = {"question": "Which package manager?", "options": [{"label": "npm"}, {"label": "Status"}]}
+FILES = {"question": "Which files?", "multiSelect": True,
+         "options": [{"label": "a.txt"}, {"label": "b.txt"}]}
+
+
+class OwnWords(Base):
+    """Whatever you type or dictate reaches the agent that asked, as you put it."""
+
+    def given(self, prompt, text, **how):
+        self.answers.clear()
+        self.ask(dict(prompt))
+        self.session.input(text, **how)
+        self.assertEqual(len(self.answers), 1, text)
+        return self.answers[0][0]
+
+    def test_an_instruction_of_your_own_goes_as_typed(self):
+        for text in ("Don't pick either, use Yarn 4 instead.", "नहीं, yarn इस्तेमाल करो", "C++"):
+            self.assertEqual(self.given(TOOLS, text), text)
+
+    def test_a_choice_is_taken_by_label_or_number(self):
+        for text in ("npm", "NPM.", "1"):
+            self.assertEqual(self.given(TOOLS, text), "npm")
+
+    def test_labels_in_other_scripts_are_told_apart(self):
+        prompt = {"question": "?", "options": [{"label": "हाँ"}, {"label": "नहीं"}]}
+        self.assertEqual(self.given(prompt, "नहीं।"), "नहीं")
+        self.assertEqual(self.given(prompt, "शायद"), "शायद")
+
+    def test_several_choices_and_a_note_kept_in_one_piece(self):
+        self.assertEqual(self.given(FILES, "1, b.txt, but skip the tests, please"),
+                         ["a.txt", "b.txt", "but skip the tests, please"])
+        self.assertEqual(self.given(FILES, "Add logging, then tests"), ["Add logging, then tests"])
+
+    def test_an_equals_sign_sends_the_rest_exactly(self):
+        for text, sent in (("=status", "status"), ("=1", "1"), ("==x", "=x"), ("=/help", "/help")):
+            self.assertEqual(self.given(TOOLS, text), sent)
+        self.assertEqual(self.given(FILES, "=1, 2"), ["1, 2"])
+
+    def test_an_equals_sign_approves_nothing(self):
+        self.approval(destructive=True)
+        self.session.input("=use yarn instead")
+        self.assertEqual(self.decisions, [])
+
+
+class AmongAgents(Base):
+    def setUp(self):
+        super().setUp()
+        for _ in range(2):
+            self.session.conductor.spawn(folder(self), "task")
+        self.atlas, self.nova = list(self.session.fleet)[1:3]
+
+    def agent(self):
+        return self.atlas
+
+    def test_naming_the_one_who_asks_answers_the_question(self):
+        self.ask({"question": "Carry on?"})
+        self.session.input("Atlas, write the docs instead")
+        self.assertEqual(self.answers, [["Atlas, write the docs instead"]])
+
+    def test_naming_another_agent_still_gives_it_work(self):
+        self.ask({"question": "Carry on?"})
+        self.session.input("Nova, write the docs")
+        self.assertEqual(self.answers, [])
+        self.assertIn("write the docs", " ".join(self.nova.pending_prompts) + str(self.session.sent[self.nova.id]))
+
+    def test_an_option_outranks_a_command_of_the_same_name(self):
+        self.ask(dict(TOOLS))
+        self.session.input("status")
+        self.assertEqual(self.answers, [["Status"]])
+
+    def say(self, text):
+        self.session.approval_voice_at = 0.0
+        self.session.utterance(text, confidence=0.9, final=True)
+
+    def test_saying_answer_sends_what_follows_exactly(self):
+        for text, sent in (("Jarvis, answer status", "status"), ("Hey Jarvis, answer: Nova, do the docs",
+                                                                "Nova, do the docs"),
+                           ("Jarvis, answer 1", "1")):
+            self.answers.clear()
+            self.ask({"question": "?", "options": [{"label": "npm"}]})
+            self.say(text)
+            self.assertEqual(self.answers, [[sent]], text)
+
+    def test_saying_answer_keeps_every_speech_check(self):
+        self.ask({"question": "Carry on?"})
+        self.session.utterance("Jarvis, answer stop here", confidence=0.4, final=True)
+        self.session.utterance("Jarvis, answer stop here", confidence=0.9, final=False)
+        self.say("answer stop here")
+        self.assertEqual(self.answers, [])
+
+    def test_saying_answer_approves_nothing(self):
+        self.approval(destructive=True)
+        self.say("Jarvis, answer yes")
+        self.assertEqual(self.decisions, [])
+
+
+class Engines(unittest.TestCase):
+    def test_each_engine_is_sent_the_shape_it_reads(self):
+        from jarvis.engines import Claude, Codex
+        for kind, message, expected in (
+            (Claude, {"type": "control_request", "request_id": "r", "request": {
+                "subtype": "can_use_tool", "tool_name": "AskUserQuestion",
+                "input": {"questions": [{"question": "Which?", "multiSelect": True}]}}},
+             lambda sent: sent["response"]["response"]["updatedInput"]["answers"] == {"Which?": "a, and b"}),
+            (Codex, {"id": "r", "method": "item/tool/requestUserInput",
+                     "params": {"questions": [{"id": "q", "question": "Which?"}]}},
+             lambda sent: sent["result"]["answers"] == {"q": {"answers": ["a", "and b"]}}),
+        ):
+            events, sent = [], []
+            engine = kind(".", lambda event, data: events.append(data))
+            engine.send = sent.append
+            engine.receive(message)
+            events[-1].respond([["a", "and b"]])
+            self.assertTrue(expected(sent[-1]), sent[-1])
+
+
 if __name__ == "__main__":
     unittest.main()

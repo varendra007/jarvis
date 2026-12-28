@@ -7,6 +7,7 @@ from pathlib import Path
 from . import projects
 from .agents import NAMES
 from .conductor import Refusal
+from .engines import Questions
 
 HELP = ("/spawn <workspace> <task> [--codex] [--pair|--solo] · /focus <name> · /stop <name|all> · /agents · Tab switches agent\n"
         "/fork <name> [task] · /resume [name] · /merge <name> · /discard <name>\n"
@@ -56,6 +57,8 @@ def route(session, text, *, voice=False):
     """Handle a request meant for Jarvis or a named agent. True when it was taken."""
     conductor, fleet = session.conductor, session.fleet
     phrase = normalize(text)
+    if session.names_option(text):
+        return False
     try:
         if phrase in STATUS:
             report(session, conductor.status(), voice=voice)
@@ -116,7 +119,10 @@ def route(session, text, *, voice=False):
             return True
         match = ADDRESS.match(text)
         agent = match and fleet.find(match["name"])
-        if agent and not (session.requests and agent is fleet.primary):
+        request = session.requests[0] if session.requests else None
+        # Named to the one who is asking, it is your answer, not a task to queue behind the question.
+        asking = agent and isinstance(request, Questions) and agent.id == request.owner
+        if agent and not asking and not (request and agent is fleet.primary):
             session.dispatch(agent, match["rest"], voice=voice)
             return True
     except Refusal as error:

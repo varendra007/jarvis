@@ -5,6 +5,7 @@ import re
 import shutil
 import threading
 import time
+import unicodedata
 from collections import deque
 from pathlib import Path
 
@@ -40,6 +41,8 @@ SAYS_NAME = re.compile(r"\b(?:jarv|jerv|javi|java)", re.I)
 ALIKE = re.compile(r"^(hey|hello)([ ,]+)(?:javis|javies|javez|javas|javaas|javers|javavis|javi)\b(?!['’])", re.I)
 # While Jarvis has your mouse, any of these gives it back, however the sentence goes.
 HALT = re.compile(r"\b(?:stop|wait|hold on|hang on|cancel)\b")
+DICTATED = re.compile(r"^answer\b[\s,.:;!?\-–—]*(?=\S)", re.I)
+PUNCTUATION = re.compile(r"[\s\-_.,;:!?…\"'“”‘’()\[\]।]+")
 STOP = {"jarvis stop", "jarvis pause", "hey jarvis stop", "hey jarvis pause"}
 # "Stay with me" keeps Jarvis listening without its name until you end it or go quiet.
 CONVERSE = {"stay with me", "keep listening", "conversation mode", "let s talk", "lets talk"}
@@ -78,6 +81,53 @@ DENY = {
 
 def words(text):
     return " ".join(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def fold(text):
+    """A label or reply as compared with another, in any language: case and punctuation set aside."""
+    return PUNCTUATION.sub(" ", unicodedata.normalize("NFC", text).casefold()).strip()
+
+
+def matching(text, labels):
+    """The one label these words name, or None."""
+    exact = next((label for label in labels if label.casefold().strip() == text.casefold().strip()), None)
+    if exact:
+        return exact
+    close = [label for label in labels if fold(label) == fold(text)] if fold(text) else []
+    return close[0] if len(close) == 1 else None
+
+
+def chosen(question, text):
+    """What your words answer: a choice named by its label or number, else the words as you put them.
+    Where several may be picked, the choices lead and whatever follows them stays in one piece."""
+    labels = [option["label"] for option in question.get("options") or []]
+    decisions = {label: approval_reply(label) for label in labels}
+    binary = len(labels) == 2 and set(decisions.values()) == {True, False}
+
+    def option(value):
+        number = value.rstrip(".")
+        if number.isascii() and number.isdecimal() and len(number) < 4 and 0 < int(number) <= len(labels):
+            return labels[int(number) - 1]
+        label = matching(value, labels)
+        if label or not binary:
+            return label
+        decision = approval_reply(value)
+        return next((label for label, choice in decisions.items() if choice is decision), None)
+
+    if not question.get("multiSelect"):
+        return option(text) or text
+    if matching(text, labels):  # A label may have a comma of its own.
+        return [matching(text, labels)]
+    picked, rest = [], text
+    while rest:
+        part, _, after = rest.partition(",")
+        label = option(part.strip())
+        if part.strip() and not label:
+            break
+        if label and label not in picked:
+            picked.append(label)
+        rest = after
+    return picked + [rest.strip()] if rest.strip() else picked
 
 
 def engine_choice(text):
@@ -760,6 +810,8 @@ class Session:
             self.toggle_mic_test()
         elif self.mic_test:
             return
+        elif text.startswith("=") and self.requests and isinstance(self.requests[0], Questions):
+            self.answer(text[1:], literal=True)
         elif command in {"/voice", "/voice summary", "/voice verbose"}:
             if command != "/voice":
                 self.voice_replies = command.split()[1]
@@ -1169,32 +1221,35 @@ class Session:
             self.pass_on(agent, request, allow)
         self.ask(after, request.owner)
 
-    def answer(self, text):
-        request = self.requests[0]
-        question = request.current
-        labels = [option["label"] for option in question.get("options") or []]
-        decisions = {label: approval_reply(label) for label in labels}
-        binary = len(labels) == 2 and set(decisions.values()) == {True, False}
+    def names_option(self, text):
+        """Whether these words are one of the choices on offer, which outranks a command of the same name."""
+        request = self.requests[0] if self.requests else None
+        return isinstance(request, Questions) and matching(
+            text, [option["label"] for option in request.current.get("options") or []]) is not None
 
-        def option(value):
-            if value.isascii() and value.isdecimal() and len(value) < 4:
-                index = int(value) - 1
-                if 0 <= index < len(labels):
-                    return labels[index]
-            exact = next((label for label in labels if words(label) == words(value)), None)
-            if exact:
-                return exact
-            if binary:
-                decision = approval_reply(value)
-                return next((label for label, choice in decisions.items() if choice is decision), value)
-            return value
+    def dictated(self, text):
+        """The words after “Jarvis, answer”, which go to the asking agent exactly: no command, no option."""
+        said = consent.addressed(text) or ""
+        match = DICTATED.match(said)
+        if not match or self.names_option(said):
+            return None
+        return said[match.end():].strip() or None
 
-        if question.get("multiSelect"):
-            value = [option(part.strip()) for part in text.split(",") if part.strip()]
+    def answer(self, text, *, literal=False):
+        """Answer the question in front in your own words; ``literal`` sends them exactly."""
+        question, text = self.requests[0].current, text.strip()
+        if not text:
+            return
+        if literal:
+            self.answered([text] if question.get("multiSelect") else text)
         else:
-            value = option(text)
+            self.answered(chosen(question, text))
+
+    def answered(self, value):
+        """Record one answer, and send them all once the last question has its own."""
         if not value:
             return
+        request = self.requests[0]
         if self.playing and self.playing[2]:
             self.stop_speech()
         request.answers.append(value)
@@ -1299,8 +1354,9 @@ class Session:
         if self.requests:
             if self.speaking or not final or time.monotonic() < self.approval_voice_at:
                 return
+            own = self.dictated(text) if isinstance(self.requests[0], Questions) else None
             # A new request for Jarvis or a named agent is not an answer to the pending one.
-            if wake and self.is_fleet and confidence is not None and confidence >= 0.72:
+            if wake and own is None and self.is_fleet and confidence is not None and confidence >= 0.72:
                 rest = text[wake.end():].strip()
                 if approval_reply(rest) is None and consent.plain_reply(rest) is None \
                         and commands.route(self, rest, voice=True):
@@ -1321,13 +1377,12 @@ class Session:
             answer = consent.addressed(text) if question else text
             if answer is None:  # Background talk must not become the answer.
                 self.approval_feedback = f'Heard “{text}”. Start your answer with “Jarvis”, or type it.'
-                options = self.requests[0].current.get("options") or []
-                if approval_reply(text) is not None or words(text) in {words(item["label"]) for item in options}:
+                if approval_reply(text) is not None or self.names_option(text):
                     self.remind("To answer, start with Jarvis.")
             elif confidence is not None and confidence < 0.72:
                 self.approval_feedback = f'Heard “{text}” unclearly. Please say it again.'
             elif question:
-                self.answer(answer)
+                self.answer(answer if own is None else own, literal=own is not None)
             else:
                 self.hear_approval(text)
             return

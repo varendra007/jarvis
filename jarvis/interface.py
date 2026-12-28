@@ -436,7 +436,8 @@ class Terminal:
                 choices = [f"{index}. {option['label']}   {option.get('description', '')}"
                            for index, option in enumerate(question.get("options") or [], 1)]
                 details = "\n".join([question["question"], *choices])
-                choice = "Use commas for multiple choices" if question.get("multiSelect") else "Say “Jarvis, …” or type · Esc skips"
+                choice = "Commas for several · =words sends them as is" if question.get("multiSelect") \
+                    else "Say or type · =words sends as is · Esc skips"
             else:
                 title = approval.title
                 details = "\n\n".join(filter(None, [approval.question, approval.details]))

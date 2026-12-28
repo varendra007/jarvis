@@ -76,7 +76,7 @@ class EnginePermissions(unittest.TestCase):
         self.assertEqual(event, "question")
         request.respond([["a.txt", "b.txt"]])
         self.assertEqual(self.sent.pop()["response"]["response"]["updatedInput"], {
-            "questions": prompts, "answers": {"Which files?": ["a.txt", "b.txt"]},
+            "questions": prompts, "answers": {"Which files?": "a.txt, b.txt"},
         })
 
 
