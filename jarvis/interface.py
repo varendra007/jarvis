@@ -197,7 +197,7 @@ class Terminal:
             return "APPROVAL REQUESTED", hint, "a", "review"
         if state.review:
             return "REVIEW VOICE REQUEST", "Edit below · Enter sends · Esc discards", "a", "review"
-        if state.speaking:
+        if state.talking:
             hint = "Say “Jarvis, stop” or press Esc" if getattr(state, "talk_over", False) else "Esc stops playback"
             return "SPEAKING", hint, "i", "voice"
         if state.selected is None:
@@ -483,7 +483,7 @@ class Terminal:
         elif key == "\x15":
             self.buffer = ""
         elif key == "\x1b":
-            if state.busy or state.requests or state.listening or state.speaking or state.mic_test or state.review:
+            if state.busy or state.requests or state.listening or state.talking or state.mic_test or state.review:
                 state.cancel()
             else:
                 self.buffer = ""

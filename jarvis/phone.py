@@ -41,7 +41,8 @@ WAKE_APP = "/Applications/Jarvis Wake.app/Contents/MacOS/JarvisWake"
 REFRESH = 0.7  # Seconds between snapshots.
 SAMPLE = 3.0  # Seconds between readings of what the agents' processes use.
 SPOKEN = 900  # Characters of one reply read out on the phone.
-NOT_HERE = "That one has to be answered at the Mac."
+NEEDS_TAP = "That one needs a tap. Press Allow or Decline on your phone."
+DECLINE_ONLY = "That one can only be declined."
 SURE = 0.72  # Below this, what was heard is shown on the phone to be checked before anything is done.
 LONGEST = 6_000_000  # Bytes of one recording, about three minutes.
 
@@ -198,12 +199,16 @@ def is_wake(connection):
         return False
 
 
-def mac_only(request):
-    """Requests the phone may turn down but never allow: what destroys work, and your keyboard and mouse."""
+def warning(request):
+    """What allowing this puts at stake. On the phone such a request takes a tap: a word heard by mistake
+    must not do it. "" when a spoken yes will do."""
     if not isinstance(request, Approval):
-        return False
-    hands = isinstance(request.key, tuple) and request.key[:1] == ("hands",)
-    return request.destructive or hands or not request.can_allow
+        return ""
+    if isinstance(request.key, tuple) and request.key[:1] == ("hands",):
+        return "This gives Jarvis your Mac's keyboard and mouse. Say “stop” to take them back."
+    if request.destructive:
+        return "This can destroy work, or do something that cannot be undone."
+    return ""
 
 
 def clip(text, limit):
@@ -438,6 +443,7 @@ class Phone:
         self.lines.clear()
         self.saying = None
         self.voice.hush()
+        self.session.capture()
 
     def close(self):
         self.drop()
@@ -475,8 +481,10 @@ class Phone:
             self.barge_in()
         elif kind == "spoken":  # The phone has finished saying one.
             if self.saying and message.get("id") == self.saying[0]:
+                _number, line, question, _deadline = self.saying
                 self.saying = None
                 self.next_line()
+                self.session.phone_said(line, question)
 
     def refresh(self):
         """Send the next snapshot at once, changed or not."""
@@ -576,12 +584,13 @@ class Phone:
                 session.dispatch(target, text, voice=True)
             elif question:
                 session.answer(text)
-            elif mac_only(request):
+            elif warning(request) or not request.can_allow:
                 if yes_or_no is False:
                     session.decide(False)
                 else:
-                    self.tell(NOT_HERE)
-                    self.queue(NOT_HERE, question=True)
+                    words_ = NEEDS_TAP if request.can_allow else DECLINE_ONLY
+                    self.tell(words_)
+                    self.queue(words_, question=True)
             else:
                 session.hear_approval(f"Jarvis, {text}")
             return
@@ -617,26 +626,31 @@ class Phone:
         elif allow is False:
             session.decide(False)
         elif allow is True:
-            if mac_only(request):
-                self.tell(NOT_HERE)
+            if not request.can_allow:
+                self.tell(DECLINE_ONLY)
                 return
-            session.decide(True)
+            at_stake = warning(request)
+            session.decide(True, written=True)  # A tap is as deliberate as a key press.
             if session.requests and session.requests[0] is request:
                 self.tell(session.approval_feedback or "Check it, then approve.")
+            elif at_stake:
+                session.log("System", f"Allowed from your iPhone · {request.title}")
         self.refresh()
 
     # What the phone hears and sees ----------------------------------------------
 
     def speaks(self, text, prompt=False, note=False):
-        """Send what Jarvis is saying to the phone. True when the Mac should not say it as well."""
-        if not self.connected or not text:
+        """Send what Jarvis is saying to the phone. True while the app is open there: the Mac stays quiet."""
+        if not self.connected:
             return False
+        if not text:  # A sound of the Mac's own, such as the one that says it is listening.
+            return True
         line = clip(plain(text) or text, SPOKEN)
         if self.session.requests and not prompt and not self.answering:
             self.held.append(line)  # One thing at a time: the request first.
         else:
             self.queue(line, question=prompt, note=note)
-        return self.away
+        return True
 
     @property
     def talking(self):
@@ -663,6 +677,7 @@ class Phone:
         line, question, _note = self.lines.popleft()
         # A lost "spoken" must not silence Jarvis for good, so this waits far longer than the words take.
         self.saying = (next(self.said), line, question, time.monotonic() + 15 + len(line) / 10)
+        self.session.capture()  # The Mac can hear the phone, so meanwhile it listens only for its name.
         self.voice.say(line)
 
     def drop_notes(self):
@@ -673,6 +688,7 @@ class Phone:
         self.saying = None
         self.voice.hush()
         self.send({"type": "hush"})
+        self.session.capture()
 
     def barge_in(self):
         """You spoke, so it stops. A question you have not heard yet is still asked."""
@@ -704,6 +720,7 @@ class Phone:
         now = time.monotonic()
         if self.saying and now > self.saying[3]:
             self.saying = None
+            self.session.capture()
         self.next_line()
         if self.held and not self.session.requests and not self.talking:
             self.queue(self.held.popleft())
@@ -769,14 +786,15 @@ class Phone:
         if not getattr(request, "phone_id", None):
             request.phone_id = next(self.numbers)
         owner = self.session.fleet.get(request.owner)
+        # "mac_only" is what older copies of the page and the app go by: they offer no Allow where it is true.
         view = {"id": request.phone_id, "agent": owner.label if owner else "Jarvis",
-                "mac_only": mac_only(request)}
+                "mac_only": isinstance(request, Approval) and not request.can_allow, "warning": warning(request)}
         if isinstance(request, Questions):
             question = request.current
             view.update(kind="question", title=clip(question.get("question", ""), 600), details="",
                         options=[str(option.get("label", "")) for option in question.get("options") or []])
         else:
-            view.update(kind="approval", title=clip(request.title, 300), details=clip(request.details, 2000),
+            view.update(kind="approval", title=clip(request.title, 300), details=clip(request.details, 20000),
                         options=[])
         return view
 

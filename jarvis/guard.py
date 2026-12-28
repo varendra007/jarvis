@@ -22,7 +22,9 @@ from jarvis import consent, reading  # noqa: E402
 from jarvis.shellwords import Body, Word, tokens  # noqa: E402
 
 REASON = "Jarvis: this can destroy work."
-MATCHER = "Bash|PowerShell|Write|mcp__.*"
+MATCHER = "Bash|PowerShell|Write|Edit|mcp__.*"
+# The phone's pairing decides who may answer for you, so changing it is asked about like anything destructive.
+PAIRING = re.compile(r"\.jarvis/+phone(?:-device)?\.json")
 
 FRESH = "\0fresh"  # Stands for a folder or file made by mktemp in this command: nothing of yours is in it.
 UNKNOWN = "\0unknown"  # A path that cannot be worked out from the command.
@@ -412,10 +414,14 @@ def destroys(tool, arguments, cwd=None, scratch=None):
         command = str(arguments.get("command", ""))
         if tool == "Bash" and reading.read_only(command, cwd):
             return False
+        if PAIRING.search(command):
+            return True
         try:
             return Shell(cwd, scratch).destroys(command)
         except Exception:  # Something it cannot follow: fall back to the wider net used for voice.
             return consent.destructive("Run a command", command)
+    if tool in {"Write", "Edit"} and PAIRING.search(str(arguments.get("file_path", ""))):
+        return True
     if tool == "Write":
         return Shell(cwd, scratch).overwrites(str(arguments.get("file_path") or UNKNOWN))
     if tool.startswith("mcp__") and not tool.startswith("mcp__jarvis__"):

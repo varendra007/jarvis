@@ -121,6 +121,18 @@ class Hook(unittest.TestCase):
         self.assertNotIn("--settings", Claude(".", None, Options(prompts="none")).arguments())
 
 
+class PhonePairing(unittest.TestCase):
+    def test_changing_who_may_answer_from_the_phone_is_asked_about(self):
+        cwd = folder(self)
+        for name in ("phone-device.json", "phone.json"):
+            path = f"/Users/someone/.jarvis/{name}"
+            for tool in ("Write", "Edit"):
+                self.assertTrue(guard.destroys(tool, {"file_path": path}, cwd), (tool, name))
+            self.assertTrue(guard.destroys("Bash", {"command": f"touch ~/.jarvis/{name}"}, cwd), name)
+            self.assertFalse(guard.destroys("Bash", {"command": f"cat ~/.jarvis/{name}"}, cwd), name)
+        self.assertFalse(guard.destroys("Edit", {"file_path": str(cwd / "phone.json")}, cwd))
+
+
 class Asked(unittest.TestCase):
     def test_what_the_check_stopped_is_approved_only_in_writing(self):
         session = FakeSession(arguments(cwd=folder(self), home=folder(self)))

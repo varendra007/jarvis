@@ -413,7 +413,7 @@ class ScreenSaver:
                 self.interrupted()
             elif not self.enabled() or s.mic_in_use or not (s.mic and s.voice):
                 self.close_question()
-            elif now > self.deadline and not s.speaking and not s.transcribing:
+            elif now > self.deadline and not s.talking and not s.transcribing:
                 self.unanswered()
         elif self.due(now):
             self.ask()

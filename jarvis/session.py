@@ -331,7 +331,7 @@ class Session:
 
     def speak(self, text, *, prompt=False, path=None):
         note = not prompt and bool(self.narration) and text == self.narration
-        if self.phone.speaks(text, prompt, note):  # You are talking from the phone, so it is said there only.
+        if self.phone.speaks(text, prompt, note):  # The app is open on your phone, so it is said there only.
             return
         if not self.voice or not self.audio or not (text or path):
             return
@@ -484,7 +484,7 @@ class Session:
         if not self.mic or self.screen_locked or self.mic_test:
             self.converse(False, "The microphone or the screen went off.")
             return
-        if self.speaking or self.transcribing or self.requests or self.fleet.primary.busy:
+        if self.talking or self.transcribing or self.requests or self.fleet.primary.busy:
             self.conversed = now
         minutes = self.config.read("config.json", {}).get("conversation_minutes", CONVERSATION_MINUTES)
         if now - self.conversed > minutes * 60:
@@ -498,6 +498,18 @@ class Session:
     def silence_reply(self):
         self.silence_output = True
         self.stop_speech(clear=True)
+        self.phone.barge_in()
+
+    def phone_said(self, line, question):
+        """The phone has finished saying something. As after the Mac's own voice, your answer is timed from here."""
+        if self.screensaver.asking and line == MUSIC_QUESTION:
+            self.screensaver.heard_out()
+        if question:
+            self.approval_voice_at = time.monotonic() + 0.35
+            self.asked_at = time.monotonic()
+        if self.listening:
+            self.deadline = time.monotonic() + 15
+        self.capture()
 
     def toggle_voice(self):
         if self.audio:
@@ -513,6 +525,8 @@ class Session:
         if self.mic:
             if self.mic_test:
                 mode = "test"
+            elif self.phone.saying:  # Its voice is not yours. Only a call by name is listened for.
+                mode = "music" if self.screensaver.playing else "wake"
             elif self.requests:
                 request = self.requests[0]
                 if isinstance(request, Questions):
@@ -635,7 +649,7 @@ class Session:
     def wake(self, silent=False):
         if self.selected is None or not self.mic or self.requests:
             return
-        if self.speaking:
+        if self.talking:
             self.silence_reply()
         self.listening = True
         self.followup = False
@@ -1175,6 +1189,10 @@ class Session:
         text = as_jarvis(text)
         normalized = words(text)
         wake = WAKE.match(text)
+        if self.phone.saying:  # Through this microphone that is Jarvis too: only a call by name is yours.
+            if SAYS_NAME.search(self.phone.saying[1]) or not (wake or consent.addressed(text) is not None):
+                return
+            self.phone.barge_in()
         if self.screensaver.stop_phrase(text):
             # With another application playing and none of ours to be heard, it may be meant for that one too.
             elsewhere = self.other_audio and not self.screensaver.playing
@@ -1606,7 +1624,7 @@ class Session:
             self.listen_at_start = False
             self.wake(silent=True)
         now = time.monotonic()
-        if self.listening and not self.speaking and now > self.deadline:
+        if self.listening and not self.talking and now > self.deadline:
             self.listening = self.followup = False
             self.capture()
         self.keep_conversing(now)
@@ -1640,7 +1658,7 @@ class Session:
         elif self.review:
             self.review = ""
             self.capture(force=True)
-        elif self.speaking and not self.requests:
+        elif self.talking and not self.requests:
             self.silence_reply()
         elif self.demo_at:
             self.demo_at = 0.0

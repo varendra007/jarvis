@@ -265,6 +265,10 @@ struct RequestCard: View {
                     button(option, filled: false) { actions.answer(request, nil, option) }
                 }
             } else {
+                if let warning = request.warning, !warning.isEmpty {
+                    Label(warning, systemImage: "exclamationmark.triangle.fill")
+                        .mono(11).foregroundStyle(Color.amber)
+                }
                 HStack(spacing: 10) {
                     button("Decline", filled: false) { actions.answer(request, false, nil) }
                     if !request.mac_only {
@@ -272,7 +276,7 @@ struct RequestCard: View {
                     }
                 }
                 if request.mac_only {
-                    Label("Only the Mac can allow this one", systemImage: "lock.fill")
+                    Label("This one can only be declined", systemImage: "lock.fill")
                         .mono(11).foregroundStyle(Color.amber)
                 }
             }

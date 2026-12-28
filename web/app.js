@@ -547,18 +547,27 @@ function panel(title, trailing, colour, ...content) {
     content);
 }
 
+let front = { id: null, at: 0 }; // The request on the card, and since when.
+
+function allow(request) {
+  // A new card can slide under a thumb that was aimed at the one before it.
+  if (Date.now() - front.at > 600) answer(request, true);
+}
+
 function requestCard(request) {
   const question = request.kind === "question";
+  if (front.id !== request.id) front = { id: request.id, at: Date.now() };
   return panel(question ? `${request.agent} asks` : `${request.agent} needs a decision`, "", "amber",
     h("p", { class: "strong" }, request.title),
     request.details ? h("p", { class: "details" }, request.details) : null,
     question
       ? request.options.map((option) => h("button", { class: "choice", onclick: () => answer(request, null, option) }, option))
       : [
+        request.warning ? h("p", { class: "warn" }, `⚠ ${request.warning}`) : null,
         h("div", { class: "row" },
           h("button", { class: "choice", onclick: () => answer(request, false) }, "Decline"),
-          request.mac_only ? null : h("button", { class: "choice filled", onclick: () => answer(request, true) }, "Allow")),
-        request.mac_only ? h("p", { class: "details" }, "🔒 Only the Mac can allow this one") : null,
+          request.mac_only ? null : h("button", { class: "choice filled", onclick: () => allow(request) }, "Allow")),
+        request.mac_only ? h("p", { class: "details" }, "🔒 This one can only be declined") : null,
       ]);
 }
 

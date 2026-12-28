@@ -185,13 +185,37 @@ class Remote(unittest.TestCase):
         self.assertTrue(any("none" in line for line in self.voiced))
         self.assertFalse(self.session.listening, "a turn from the phone must not open the Mac's microphone")
 
-    def test_back_at_the_mac_it_speaks_in_both_places(self):
+    def test_the_mac_stays_quiet_while_the_app_is_open(self):
         self.say("hello there")
         self.session.input("and from the keyboard")
+        before = list(self.session.spoken())
         self.voiced.clear()
         self.session.speak("Right here.")
-        self.assertIn("Right here.", self.session.spoken())
-        self.assertIn("Right here.", self.voiced)
+        self.listen()
+        self.assertEqual((self.session.spoken(), self.voiced), (before, ["Right here."]))
+        self.phone.receive({"type": "phone", "connected": False})
+        self.session.speak("Back with you.")
+        self.assertIn("Back with you.", self.session.spoken())
+
+    def test_the_mac_does_not_take_the_phone_s_voice_for_yours(self):
+        _request, answers = self.ask()
+        self.assertEqual(self.session.capture_mode, "wake")
+        for heard in ("yes", "okay go ahead"):
+            self.session.utterance(heard, confidence=0.95)
+        self.assertEqual(answers, [])
+        self.listen()
+        self.assertEqual(self.session.capture_mode, "approval")
+
+    def test_calling_jarvis_at_the_mac_cuts_the_phone_off(self):
+        self.session.speak("A long story about the build.")
+        self.session.utterance("Jarvis, stop", confidence=0.95)
+        self.assertIsNone(self.phone.saying)
+        self.assertIn({"type": "hush"}, self.received)
+
+    def test_the_escape_key_stops_the_phone(self):
+        self.session.speak("A long story about the build.")
+        self.session.cancel()
+        self.assertFalse(self.phone.talking)
 
     def record(self, words, confidence):
         self.session.in_background = lambda run: run()
@@ -331,27 +355,45 @@ class Remote(unittest.TestCase):
         self.session.update()
         self.assertEqual(self.voiced, ["First.", "Second."])
 
-    def test_what_destroys_work_is_only_declined_from_the_phone(self):
+    def test_what_destroys_work_is_allowed_by_a_tap_and_never_by_voice(self):
         request, answers = self.ask(destructive=True)
         view = self.phone.request_view(request)
-        self.assertTrue(view["mac_only"])
-        self.phone.receive({"type": "answer", "request": view["id"], "allow": True})
-        for words in ("yes", "approve", "yes please delete it all"):
-            self.say(words)
+        self.assertEqual((view["mac_only"], bool(view["warning"])), (False, True))
+        for heard in ("yes", "approve", "yes please delete it all"):
+            self.say(heard)
         self.assertEqual(answers, [])
+        self.assertIn(phone.NEEDS_TAP, self.voiced + [line[0] for line in self.phone.lines])
+        self.phone.receive({"type": "answer", "request": view["id"], "allow": True})
+        self.assertEqual(answers, [True])
+
+    def test_no_said_on_the_phone_still_declines_what_destroys_work(self):
+        _request, answers = self.ask(destructive=True)
         self.say("no")
         self.assertEqual(answers, [False])
 
-    def test_the_keyboard_and_mouse_are_only_granted_at_the_mac(self):
+    def test_the_keyboard_and_mouse_are_granted_by_a_tap_and_never_by_voice(self):
         answers = []
         request = Approval(("hands", 1), "Take the keyboard and mouse", "tidy", answers.append)
         self.session.enqueue_own(request)
         self.session.front_changed_at = float("-inf")
         view = self.phone.request_view(request)
-        self.phone.receive({"type": "answer", "request": view["id"], "allow": True})
         self.say("okay go ahead")
         self.assertEqual(answers, [])
-        self.assertIn(phone.NOT_HERE, self.voiced)
+        self.assertIn("keyboard and mouse", view["warning"])
+        self.phone.receive({"type": "answer", "request": view["id"], "allow": True})
+        self.assertEqual(answers, [True])
+
+    def test_what_cannot_be_allowed_is_not_allowed_by_a_tap_either(self):
+        request, answers = self.ask(can_allow=False)
+        view = self.phone.request_view(request)
+        self.assertTrue(view["mac_only"])
+        self.phone.receive({"type": "answer", "request": view["id"], "allow": True})
+        self.assertEqual(answers, [])
+
+    def test_the_whole_command_is_shown_before_you_allow_it(self):
+        command = "echo " + "x" * 5000 + "; rm -rf build"
+        request = Approval(("test", "long"), "Run a command", command, lambda allow: None, destructive=True)
+        self.assertEqual(self.phone.request_view(request)["details"], command)
 
     def test_a_tap_meant_for_an_older_request_answers_nothing(self):
         first, _ = self.ask()

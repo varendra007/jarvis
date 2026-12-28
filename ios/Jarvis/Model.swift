@@ -49,6 +49,7 @@ struct WaitingRequest: Decodable, Identifiable, Equatable {
     var title: String
     var details: String
     var mac_only: Bool
+    var warning: String?
     var options: [String]
 }
 

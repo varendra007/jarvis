@@ -78,7 +78,7 @@ class Mind:
         now = time.monotonic()
         session = self.session
         if self.proposal:
-            if session.speaking:
+            if session.talking:
                 self.proposal_until = now + ANSWER_WINDOW
             elif now > self.proposal_until:
                 self.proposal = None
