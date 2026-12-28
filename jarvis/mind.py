@@ -118,7 +118,7 @@ class Mind:
         line = remark
         if action:
             line = f"{remark} Should I {action[0].lower()}{action[1:]}?".strip()
-            self.proposal = {"remark": remark, "action": action}
+            self.proposal = {"remark": remark, "action": action, "line": line}
             self.proposal_until = time.monotonic() + ANSWER_WINDOW
         self.thoughts.append((datetime.now().strftime("%H:%M"), "said: " + line))
         session.fleet.primary.log("Jarvis", line)

@@ -327,6 +327,8 @@ class Session:
             self.audio = None
             self.audio_problem = "Audio helper disconnected."
             self.mic = self.voice = self.speaking = self.capturing = False
+            self.playing = None
+            self.audio_queue.clear()
             self.log("System", self.audio_problem)
 
     def speak(self, text, *, prompt=False, path=None):
@@ -962,6 +964,13 @@ class Session:
         self.speak(lead + question, prompt=True)
         self.capture(force=True)
 
+    def waiting_to_say(self, text):
+        return any(job[0] == text for job in self.audio_queue)
+
+    def question_unsaid(self):
+        """Whether the question at hand is still waiting its turn, here or on the phone."""
+        return any(job[1] for job in self.audio_queue) or any(line[1] for line in self.phone.lines)
+
     def answer_approval(self, text):
         """A typed reply. Writing may approve anything."""
         request = self.requests[0]
@@ -1237,6 +1246,8 @@ class Session:
                 if approval_reply(rest) is None and consent.plain_reply(rest) is None \
                         and commands.route(self, rest, voice=True):
                     return
+            if self.question_unsaid():
+                return
             question = isinstance(self.requests[0], Questions)
             answer = consent.addressed(text) if question else text
             if answer is None:  # Background talk must not become the answer.
@@ -1256,11 +1267,12 @@ class Session:
             # Engine selection uses a closed grammar and does not submit a task.
             self.input(text, voice=True)
             return
-        if self.mind.proposal and not self.speaking and final and confidence is not None and confidence >= 0.72:
+        if self.mind.proposal and not self.speaking and not self.waiting_to_say(self.mind.proposal.get("line")) \
+                and final and confidence is not None and confidence >= 0.72:
             if self.hear_proposal(text):
                 return
-        if self.screensaver.asking and not self.speaking and final and confidence is not None \
-                and confidence >= 0.72 and time.monotonic() >= self.approval_voice_at:
+        if self.screensaver.asking and not self.speaking and not self.waiting_to_say(MUSIC_QUESTION) \
+                and final and confidence is not None and confidence >= 0.72 and time.monotonic() >= self.approval_voice_at:
             if self.screensaver.reply(text):
                 return
         if wake or self.listening:

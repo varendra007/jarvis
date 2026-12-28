@@ -545,6 +545,10 @@ class Phone:
             self.tell("Commands that start with / are typed at the Mac.")
             return
         self.away = True
+        # What has not been said yet cannot be what you are agreeing to.
+        unasked = any(line[1] for line in self.lines)
+        proposal = session.mind.proposal
+        unoffered = bool(proposal) and any(line[0] == proposal.get("line") for line in self.lines)
         session.screensaver.engaged()
         session.stop_speech(clear=True)
         self.barge_in()
@@ -582,6 +586,8 @@ class Phone:
                 return
             if target and target.id != request.owner and yes_or_no is None and not question:
                 session.dispatch(target, text, voice=True)
+            elif unasked and yes_or_no is not False:
+                return  # It is read to you next.
             elif question:
                 session.answer(text)
             elif warning(request) or not request.can_allow:
@@ -598,7 +604,7 @@ class Phone:
             session.dispatch(target, text, voice=True)
         elif session.is_fleet and self.route(text):
             return
-        elif session.mind.proposal and approval_reply(text) is not None:
+        elif session.mind.proposal and not unoffered and approval_reply(text) is not None:
             session.mind.answer(approval_reply(text))
         else:
             session.dispatch(session.fleet.primary, text, voice=True)
