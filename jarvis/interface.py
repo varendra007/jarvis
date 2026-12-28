@@ -70,6 +70,9 @@ class Terminal:
         self.review_key = None
         self.focus_key = None
         self.voice_draft = ""
+        self.shown = self.drafted = (None, 0)  # What was on screen: now, and when the box was begun.
+        self.parked = ""  # Words kept out of the box while an approval they were not written for shows.
+        self.notice = None  # (prompt, why the box was not sent)
         self.started = time.monotonic()
         self.palette()
         try:
@@ -183,17 +186,18 @@ class Terminal:
 
     def stage_status(self, approval, question, label):
         state = self.session
+        notice = self.notice[1] if self.notice and self.same(self.notice[0], self.prompt()) else ""
         if state.mic_test:
             return "MICROPHONE CHECK", "Speak freely · F8 or Esc to return", "m", "listen"
         if question:
             hint = "Type now or speak after playback" if state.speaking else "Say “Jarvis, …” or type your answer"
-            hint = state.approval_feedback or hint
+            hint = notice or state.approval_feedback or hint
             return "WAITING FOR AN ANSWER", hint, "a", "review"
         if approval:
             hint = consent.hint(approval) if approval.can_allow else "Decline this request with F6"
             if approval.can_allow and state.speaking:
                 hint = "Type now or speak after playback"
-            hint = state.approval_feedback or hint
+            hint = notice or state.approval_feedback or hint
             return "APPROVAL REQUESTED", hint, "a", "review"
         if state.review:
             return "REVIEW VOICE REQUEST", "Edit below · Enter sends · Esc discards", "a", "review"
@@ -234,6 +238,40 @@ class Terminal:
             hint = f"Speech {state.speech_state} · F8 Mic check"
         return "STANDBY", hint, "c", "idle"
 
+    def prompt(self):
+        """What the box would answer now: the request in front and, for questions, which one."""
+        request = self.session.requests[0] if self.session.requests else None
+        return request, len(request.answers) if isinstance(request, Questions) else 0
+
+    @staticmethod
+    def same(one, other):
+        return one[0] is other[0] and one[1] == other[1]
+
+    def follow(self):
+        """Keep the box in step with what is about to be shown."""
+        state = self.session
+        self.shown = self.prompt()
+        if state.review != self.voice_draft:
+            self.voice_draft = state.review
+            self.buffer, self.parked = state.review, ""
+            self.drafted = (None, 0)  # Speech is only held for checking while nothing is being asked.
+        if self.parked and not self.buffer and not state.requests:
+            self.buffer, self.parked, self.drafted = self.parked, "", (None, 0)
+
+    def hold(self):
+        """Enter on words begun before what is on screen now. They were not meant for it, so nothing is
+        sent: an old “yes” must never approve something that has appeared since."""
+        now = self.prompt()
+        if now[0] and not isinstance(now[0], Questions):
+            self.parked, self.buffer = self.buffer, ""
+            message = "Not sent: typed before this approval appeared."
+        else:
+            self.drafted = now
+            message = "Not sent: what is asked changed. Enter sends it."
+        self.notice = (now, message)
+        if not now[0]:
+            self.session.log("System", message)
+
     def draw(self):
         self.height, self.width = self.window.getmaxyx()
         h, w = self.height, self.width
@@ -252,9 +290,7 @@ class Terminal:
         focused = state.fleet.focused
         if focused.id != self.focus_key:
             self.focus_key, self.offset = focused.id, 0
-        if state.review != self.voice_draft:
-            self.voice_draft = state.review
-            self.buffer = state.review
+        self.follow()
         if key != self.review_key:
             self.review_key, self.offset = key, 0
 
@@ -473,9 +509,15 @@ class Terminal:
             if self.buffer.strip().lower() == "/quit":
                 return False
             self.offset = 0
+            if self.buffer.strip() and not self.same(self.drafted, self.prompt()):
+                self.hold()
+                return True
             if state.review and not state.requests:
                 state.submit_review(self.buffer)
             else:
+                if state.review and self.buffer.strip():  # The spoken draft went as typed words.
+                    state.review = self.voice_draft = ""
+                    state.capture(force=True)
                 state.input(self.buffer)
             self.buffer = ""
         elif key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
@@ -513,6 +555,8 @@ class Terminal:
         elif state.selected is None and not state.mic_test and not self.buffer and key in ("1", "2"):
             state.input(key)
         elif isinstance(key, str) and key.isprintable() and len(self.buffer) < 8000:
+            if not self.buffer:
+                self.drafted = self.shown
             self.buffer += key
         return True
 
