@@ -7,6 +7,19 @@ Updated 29 December 2026, based on commit `eec0cfc` (clean checkout). I changed 
 
 The ranking and effort sizes are my judgement. **S** is a contained change in a file or two, **M** spans several files and needs tuning on real use, **L** is a new subsystem. Paths are relative to the Jarvis folder.
 
+## Asked for on 29 December
+
+The goal in the user's words: a friend who informs, discusses and does the work, not one who keeps asking.
+
+1. **Never drop what the user says (bug).** While an approval or question is waiting, speech can be treated as a reply to it and discarded, with no acknowledgement (`Phone.say` in `jarvis/phone.py`). Acknowledge it, send it to Jarvis to assign or note, and only then return to the waiting question. Same behaviour on the Mac and the phone.
+2. **Wait for the user to finish (bug).** No question spoken or popped up while the user is talking: finish listening, acknowledge, act on it, then ask.
+3. **Ask far less.** Ordinary reading and writing should never ask. Agents edit files through Python scripts, which still need written approval: tell them to use their file-editing tools instead. Ask in writing only for what destroys work or cannot be undone.
+4. **Fewer spoken progress notes.** Speak when a stage changes, something needs the user, or work finishes, not on a timer. Show what each agent is doing on the Mac screen, as the phone does.
+5. **Reminders that cannot be missed.** Say the words in the notification, reach the phone, repeat until acknowledged, and keep a record of what was delivered. Today an item is removed from `schedule.json` before it is delivered once.
+6. **Honest time estimates (bug).** `durations.json` counts hours spent waiting for approval as work, so "usually takes" is badly inflated. Leave waiting time out.
+7. **Reviewer sees later instructions.** The second model is not told what the user asked after the task began, and can object to it.
+8. **Chit-chat while working (not urgent).** Jarvis makes small talk as a person would while the work goes on.
+
 ## Build these three first
 
 1. **Make the pair's review trustworthy, then add a lighter version.** Today the review can be skipped without anyone knowing. A lighter "one worker, one fresh reviewer" mode should also cut the time and tokens you noticed.
