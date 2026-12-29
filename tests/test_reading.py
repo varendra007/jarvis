@@ -20,6 +20,11 @@ READS = (
     "docker ps -a", "docker logs rm", "helm status remove-x", "ls *.py", "grep -n x src/*.py", "[ -f a ] && cat a",
     "gcloud run services list", "aws sts get-caller-identity", "aws ec2 describe-instances --instance-ids i-1",
     "ps aux", "ps -ef", "jq -r .name a.json",
+    "lsof -nP -iTCP:8080", "lsof -iUDP:53", "mdfind -name report", "mdls a", "system_profiler SPHardwareDataType",
+    "otool -L /bin/ls", "launchctl list", "launchctl print-disabled system", "defaults read com.apple.dock",
+    "defaults domains", "brew list --versions", "brew info jq", "pip list", "pip3 show requests", "pip freeze",
+    "plutil -p a.plist", "codesign -dv /bin/ls", "codesign --verify --deep /bin/ls", "gh auth status",
+    "python3 --version", "node --version", "git --version",
 )
 # These only read too, but not inside a yes that leaves Codex's sandbox: Git takes settings from the folder.
 GIT_READS = (
@@ -53,6 +58,12 @@ NOT_READS = (
     "git diff --outp=f", "git grep -lO x", "aws s3 ls --endpoint e.com", "aws ssm get-parameter --name a --with-d",
     "aws iot-data get-thing-shadow --thing-name x out", "ps eww", "ps -E", "jq -n env", "jq -n 'env.HOME'",
     "awk 'BEGIN{print ENVIRON[1]}'", "gcloud run deploy x", "curl https://e.com/{a,b}",
+    "lsof -D b", "lsof -nDb", "mdls -plist out a", "launchctl unload x", "launchctl print system/x",
+    "launchctl kickstart x", "defaults write a b c", "defaults delete a", "defaults read", "defaults export a f",
+    "brew install jq", "brew info --github jq", "pip install x", "pip list --log f", "plutil -convert xml1 a",
+    "plutil -p a -o b", "codesign -s me f", "codesign -d --extract-certificates f", "codesign -d --entitlements f a",
+    "codesign --remove-signature f", "gh auth status --show-token", "gh auth status -t", "npm --version",
+    "python3 x.py --version", "bash --version -c x",
 )
 
 

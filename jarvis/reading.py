@@ -25,7 +25,7 @@ PLAIN = {"ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "fin
          "dirname", "realpath", "readlink", "sort", "uniq", "cut", "tr", "column", "comm", "diff", "cmp", "nl",
          "tac", "rev", "fold", "expand", "od", "xxd", "hexdump", "strings", "shasum", "sha256sum", "md5", "jq",
          "yq", "tree", "ps", "pgrep", "sw_vers", "uptime", "true", "false", "test", "[", "sleep", "seq", "cd",
-         "sed", "awk", "base64"}
+         "sed", "awk", "base64", "lsof", "mdfind", "mdls", "system_profiler", "otool"}
 # Safe whatever file names they are handed, even ones that look like options: none has an option that writes or
 # runs. Only these may be fed by xargs or given wildcards.
 FROM_PIPE = {"cat", "wc", "grep", "egrep", "fgrep", "head", "tail", "ls", "stat", "du"}
@@ -41,7 +41,15 @@ NOT_WITH = {  # Short options may be bundled, as in -ro.
     "base64": r"-[a-zA-Z]*o.*|--output",
     "ps": r"-[a-zA-Z]*E.*",
     "jq": r"-[a-zA-Z]*f|--from-file",
+    "lsof": r"-[abClnNOPRtUvVwX]*D.*",  # It can write a device cache.
+    "mdls": r"-plist",
 }
+# Asking one of these which version it is runs nothing else.
+VERSIONED = {"python", "python3", "node", "ruby", "swift", "java", "docker", "git", "make", "terraform", "aws",
+             "gcloud", "kubectl", "helm", "brew", "pip", "pip3", "gh", "curl", "jq", "rg"}
+BREW = {"list", "ls", "info", "deps", "--prefix", "--cellar"}
+BREW_FLAGS = {"--versions", "--formula", "--cask", "--json", "--installed", "--tree", "-1", "-l"}
+PIP_FLAGS = {"--format", "-v", "--verbose", "--not-required", "-l", "--local", "--user", "--all", "-f", "--files"}
 WRAPPERS = {"time", "nice", "nohup", "command", "timeout"}
 ENVIRONMENT = {"AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION", "CLOUDSDK_CORE_PROJECT", "LC_ALL", "LANG",
                "NO_COLOR"}
@@ -203,6 +211,8 @@ def one(words, cwd, outside, globbed):
         return False
     if not known(program, cwd):
         return False
+    if args == ["--version"] and name in VERSIONED:
+        return True
     if name in PLAIN:
         return plain_reader(name, args)
     if name == "git":
@@ -210,7 +220,8 @@ def one(words, cwd, outside, globbed):
     if name == "curl":
         return curl(args)
     check = {"kubectl": kubectl, "helm": helm, "docker": docker, "gh": gh, "aws": aws, "gcloud": cloud,
-             "az": cloud}.get(name)
+             "az": cloud, "launchctl": launchctl, "defaults": defaults, "brew": brew, "pip": pip, "pip3": pip,
+             "plutil": plutil, "codesign": codesign}.get(name)
     return bool(check) and check(args)
 
 
@@ -345,7 +356,38 @@ def docker(args):
     return (tuple(args[:1]) in DOCKER or tuple(args[:2]) in DOCKER) and not SECRET.search(" ".join(args))
 
 
+def launchctl(args):
+    return args[:1] in (["list"], ["print-disabled"], ["blame"])  # "print" shows a service's environment.
+
+
+def defaults(args):
+    """One named set of preferences, not the lot."""
+    if args == ["domains"]:
+        return True
+    return len(args) > 1 and args[0] in {"read", "read-type"} and not SECRET.search(" ".join(args))
+
+
+def brew(args):
+    return bool(args) and args[0] in BREW and set(flags(args[1:])) <= BREW_FLAGS
+
+
+def pip(args):
+    return bool(args) and args[0] in {"list", "show", "freeze"} and set(flags(args[1:])) <= PIP_FLAGS
+
+
+def plutil(args):
+    return args[:1] in (["-p"], ["-lint"]) and len(args) > 1 and not flags(args[1:])
+
+
+def codesign(args):
+    options = [arg for arg in args if arg.startswith("-")]
+    return (all(re.fullmatch(r"-[dv]+|--display|--verify|--verbose(=\d)?|--deep|--strict", arg) for arg in options)
+            and any(re.match(r"-[dv]|--display|--verify", arg) for arg in options))
+
+
 def gh(args):
+    if args[:2] == ["auth", "status"] and set(args[2:]) <= {"-a", "--active"}:
+        return True  # It hides the token unless told otherwise.
     if forbidden(args, GH_NOT) or SECRET.search(" ".join(args)):
         return False
     words = positionals(args, {"-R", "--repo", "-L", "--limit", "--json", "-q", "--jq", "-X", "--method", "-t",
