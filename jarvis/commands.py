@@ -15,6 +15,7 @@ HELP = ("/spawn <workspace> <task> [--codex] [--pair|--review|--solo] · /focus 
         "/workspaces · /workspace add <name> [path] · /workspace remove <name> · /projects [folder]\n"
         "/mode <name> · /remember <fact> · /tasks [add <task> | done <number>]\n"
         "/brief · /quiet · /thoughts · /usage · /workspace test <name> <command>\n"
+        "/heard, or “did you hear me?”, lists what Jarvis heard and did with it\n"
         "“What did I approve today?” lists what you allowed and refused, kept for a week\n"
         "/undo [name] takes back an agent's last change · /check [name] has the other model read it\n"
         "/actions shows what Jarvis did with the keyboard and mouse · /hands off takes them back\n"
@@ -40,6 +41,7 @@ HANDS_OFF = {"hands off", "take your hands off", "give it back", "give me back c
              "stop controlling", "let go"}
 USAGE = {"usage", "token usage", "how many tokens", "how many tokens have we used", "plan usage",
          "how much of my plan have i used", "how much of my plan is left"}
+HEARD = {"what did you hear", "did you hear me", "did you get that", "what did you hear me say"}
 BRIEF = {"brief me", "give me a briefing", "what did i miss", "briefing"}
 REPORT = {"what was done", "what got done", "what has been done", "give me the report", "read me the report",
           "tell me the report", "read the report to me", "what did you find"}
@@ -104,7 +106,24 @@ def retell(session, records, *, voice, then=""):
     report(session, text, voice=voice)
 
 
+def heard(session, *, voice):
+    """What Jarvis heard lately and what it did with it: all of it on screen, the last two aloud."""
+    entries = session.heardlog.entries()
+    session.log("Jarvis", "\n".join(session.heardlog.lines(20)) or "I have no record of hearing anything yet.")
+    if voice:
+        latest = [f"I heard: {entry['heard'][:120]}. Then: {', '.join(entry['did']) or 'nothing was sent or answered'}."
+                  for entry in entries[-2:]]
+        session.tell(" ".join(latest) or "I have no record of hearing anything yet.")
+
+
 def route(session, text, *, voice=False):
+    taken = carry_out(session, text, voice=voice)
+    if taken:
+        session.heardlog.did("carried out here")
+    return taken
+
+
+def carry_out(session, text, *, voice=False):
     """Handle a request meant for Jarvis or a named agent. True when it was taken."""
     conductor, fleet = session.conductor, session.fleet
     phrase = normalize(text)
@@ -123,6 +142,11 @@ def route(session, text, *, voice=False):
                 session.capture()
                 return True
         if phrase.removeprefix("jarvis ") in HANDS_OFF and session.hands.release():
+            return True
+        if phrase.removeprefix("jarvis ") in HEARD:
+            heard(session, voice=voice)
+            session.listening = False
+            session.capture()
             return True
         if phrase in USAGE:
             report(session, session.ledger.report(), voice=voice)
@@ -403,13 +427,17 @@ def quiet(session, arguments):
                 else "Jarvis may speak up again.")
 
 
+def heard_list(session, arguments):
+    heard(session, voice=False)
+
+
 def thoughts(session, arguments):
     lines = [f"{when}  {what}" for when, what in list(session.mind.thoughts)[-20:]]
     session.log("Jarvis", "\n".join(lines) or "Nothing noticed yet.")
 
 
 COMMANDS = {
-    "/undo": undo, "/check": check, "/usage": usage, "/measures": measures, "/actions": actions, "/schedule": schedule, "/hands": hands, "/brief": brief, "/quiet": quiet, "/thoughts": thoughts,
+    "/undo": undo, "/check": check, "/usage": usage, "/measures": measures, "/actions": actions, "/schedule": schedule, "/hands": hands, "/brief": brief, "/quiet": quiet, "/thoughts": thoughts, "/heard": heard_list,
     "/mode": mode, "/remember": remember, "/tasks": tasks,
     "/spawn": spawn, "/focus": focus, "/stop": stop, "/agents": agents, "/status": agents,
     "/fork": fork, "/resume": resume, "/merge": merge, "/discard": discard,

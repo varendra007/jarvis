@@ -17,6 +17,7 @@ from .conductor import Conductor, Refusal
 from .engines import ENGINES, Approval, Options, Questions, user_said
 from .gate import Gate
 from .hands import Hands
+from .heardlog import HeardLog
 from .meetings import Meetings
 from .memory import Memory, Store
 from .mind import Mind
@@ -280,6 +281,7 @@ class Session:
         self.glimpse = None  # Set by the app: a mac.Glimpse for what was there before Jarvis came forward.
         self.notifier = None  # Set by the app: posts a macOS notification.
         self.alerter = None  # The same, posted even while you are looking at Jarvis.
+        self.heardlog = HeardLog(self)
         self.player = None  # Set by the app: a music.Player, which the Jarvis extension listens to.
         self.other_audio = False
         self.mic_in_use = False  # Another application has a microphone open, as in a call.
@@ -955,6 +957,7 @@ class Session:
                 self.log("System", "The engine is busy. Press Esc to interrupt.")
                 return
             agent.pending_prompts.append(text)
+            self.heardlog.did(f"queued for {agent.label}")
             self.log("You", "Queued follow-up: " + text if focused else f"Queued for {agent.label}: {text}")
             self.listening = False
             self.capture()
@@ -972,6 +975,8 @@ class Session:
             agent.log("You", shown)
             if not focused:
                 self.log("System", f"Sent to {agent.label}: {shown}")
+        if not internal:
+            self.heardlog.did(f"sent to {agent.label}")
         agent.busy = True
         agent.voice_turn = voice
         agent.aside = isinstance(text, Aside)
@@ -1330,6 +1335,7 @@ class Session:
             return False  # "Hold on" tells whoever asked nothing.
         if said not in request.remarks:
             request.remarks.append(said)
+        self.heardlog.did("kept to go with your decision")
         return True
 
     def set_aside_rest(self, request, rest):
@@ -1350,6 +1356,7 @@ class Session:
             return
         request = self.requests[0]
         agent = self.fleet.get(request.owner) or self.fleet.primary
+        self.heardlog.did(f"{'approved' if allow else 'declined'}: {getattr(request, 'title', 'the question')}")
         if isinstance(request, Questions):
             if not allow:
                 after = self.acknowledgement(request, False)
@@ -1427,6 +1434,7 @@ class Session:
             self.answered(chosen(question, text))
 
     def answered(self, value):
+        self.heardlog.did("given as your answer")
         """Record one answer, and send them all once the last question has its own."""
         if not value:
             return
@@ -1484,6 +1492,16 @@ class Session:
         return True
 
     def utterance(self, text, *, confidence=None, final=True, overlap=False):
+        heard = {"confidence": confidence, "final": final, "overlap": overlap}
+        if overlap or not final or self.mic_test:
+            self.take_utterance(text, **heard)
+            return
+        said = as_jarvis(text)
+        addressed = bool(WAKE.match(said)) or consent.addressed(said) is not None
+        with self.heardlog.taking(text, "Mac", addressed=addressed):
+            self.take_utterance(text, **heard)
+
+    def take_utterance(self, text, *, confidence, final, overlap):
         if overlap:
             return
         if self.mic_test:

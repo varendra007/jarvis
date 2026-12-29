@@ -707,6 +707,10 @@ class Phone:
         self.session.in_background(work)
 
     def say(self, text, agent=None, heard=None):
+        with self.session.heardlog.taking(text, "iPhone", addressed=True):
+            self.take(text, agent, heard)
+
+    def take(self, text, agent=None, heard=None):
         """What was said on the phone. Tapping to talk there is as good as saying Jarvis's name, except to allow
         what leaves your Mac: that takes the name said aloud, or a tap."""
         from .session import CANCEL, ENGINE_PREFIX, HALT, STOP, WAKE, approval_reply, as_jarvis, engine_choice, for_a_question, words

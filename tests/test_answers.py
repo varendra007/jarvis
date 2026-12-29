@@ -86,6 +86,26 @@ class SaidWhileSomethingWaits(unittest.TestCase):
         self.assertIn("I have noted it as task nine. Your approval is still waiting.", heard)
         self.untouched()
 
+    def test_what_was_heard_and_what_became_of_it_is_on_record(self):
+        self.say("some talk across the room")  # Nothing waits and Jarvis is not named: not written down.
+        self.ask()
+        self.say("Jarvis, " + self.NOTE)
+        self.session.finish_speaking()  # "Got it", and the question again.
+        self.say("some more talk across the room")
+        self.say("Jarvis, yes")
+        entries = self.session.heardlog.entries()
+        self.assertEqual([entry["heard"] for entry in entries],
+                         ["Jarvis, " + self.NOTE, "some more talk across the room", "Jarvis, yes"])
+        self.assertIn("sent to Jarvis", entries[0]["did"])
+        self.assertIn("nothing was sent or answered", " ".join(self.session.heardlog.lines(3)[1:2]))
+        self.assertIn("approved: Use Bash", entries[2]["did"])
+
+    def test_the_record_can_be_switched_off(self):
+        self.session.config.write("config.json", {"record_heard": False})
+        self.ask()
+        self.say("Jarvis, " + self.NOTE)
+        self.assertEqual(self.session.heardlog.entries(), [])
+
     def test_a_note_typed_reaches_jarvis(self):
         self.ask()
         self.session.input(self.NOTE)
