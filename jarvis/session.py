@@ -143,6 +143,18 @@ def as_jarvis(text):
     return ALIKE.sub(r"\1\2Jarvis", text)
 
 
+# Speech that is for Jarvis even while a question waits.
+LEAD_IN = r"^(?:(?:and|also|hey|okay|ok|so|jarvis)[\s,.]+)*(?:(?:can|could|will|would) you |please )?"
+FOR_LATER = re.compile(LEAD_IN + r"(?:(?:take|make) (?:(?:a|one more|this) )?note\b|note (?:this|that|down)\b|"
+                       r"(?:take )?one more (?:note|thing)\b|remind me\b|remember (?:this|that|to)\b|"
+                       r"add (?:(?:a|this|one more) )?(?:task|feature|reminder|note)\b)", re.I)
+NEW_REQUEST = re.compile(r"^(?:(?:hey|jarvis)[\s,.]+)*(?:(?:can|could|will|would) you\b|i (?:want|need)\b|"
+                         r"we (?:want|need)\b|one more\b|another thing\b|what(?:'s| is| are)\b|"
+                         r"how(?:'s| is| are| do)\b)", re.I)
+LONG_TALK = 15  # Words: nobody answers yes or no at this length without opening with one of them.
+TAKEN = "Got it, I'll take care of that. "
+
+
 def for_a_question(text):
     """What follows “=” or “answer”, the ways words are sent to a question. None when neither starts it.
 
@@ -907,6 +919,8 @@ class Session:
                 self.picker_heard = text
         elif self.is_fleet and commands.route(self, text, voice=voice):
             return
+        elif self.requests and (voice and self.aside(text) or FOR_LATER.match(text)) and self.take_aside(text):
+            return
         elif self.requests:
             if isinstance(self.requests[0], Questions):
                 self.answer(text)
@@ -1060,6 +1074,31 @@ class Session:
                               if item.owner != agent.id or (key is not None and item.key != key))
         if not self.requests or self.requests[0] is not front:
             self.ask()
+
+    def aside(self, said):
+        """Whether what you said while something waits is plainly not the answer to it: a note, a new job
+        or a long stretch of talk."""
+        if not self.requests or for_a_question(said) is not None:
+            return False
+        if FOR_LATER.match(said):
+            return True
+        if isinstance(self.requests[0], Questions) or approval_reply(said) is not None \
+                or consent.plain_reply(said) is not None or consent.opens_like_reply(said):
+            return False
+        return bool(NEW_REQUEST.match(said)) or len(consent.words(said).split()) >= LONG_TALK
+
+    def take_aside(self, said):
+        """Jarvis takes it on now, says so, and asks again. False when there is no one to take it."""
+        primary = self.fleet.primary
+        if primary.role != "brain" or self.requests[0].owner == primary.id:
+            return False  # It is Jarvis that is asking, and cannot take anything else until answered.
+        self.dispatch(primary, said, voice=True)
+        primary.log("Jarvis", TAKEN.strip())
+        # A copy of the question still waiting its turn would have it asked twice.
+        self.audio_queue = deque(job for job in self.audio_queue if not job[1])
+        self.phone.lines = deque((job for job in self.phone.lines if not job[1]), maxlen=self.phone.lines.maxlen)
+        self.say_question(TAKEN + self.question_line.removeprefix(TAKEN))
+        return True
 
     def remind(self, words):
         """Say how to answer, once per request, when something like an answer was not enough."""
@@ -1319,7 +1358,7 @@ class Session:
             self.approval_feedback = consent.hint(request)
             self.remind(consent.NEEDS_JARVIS)
             return
-        if allow and time.monotonic() - self.front_changed_at < 0.5:
+        if allow and (time.monotonic() - self.front_changed_at < 0.5 or self.holding_back()):
             # The request on screen only just replaced another one.
             self.approval_feedback = "A new request just appeared. Check it, then approve."
             return
@@ -1343,6 +1382,10 @@ class Session:
         if request.note and not request.delivered:
             self.pass_on(agent, request, allow)
         self.ask(after, request.owner)
+
+    def holding_back(self):
+        """A question not yet put to you is kept off the screen while you are talking."""
+        return bool(self.requests) and time.monotonic() < self.hearing_until and self.question_unsaid()
 
     def names_option(self, text):
         """Whether these words are one of the choices on offer, which outranks a command of the same name."""
@@ -1489,7 +1532,17 @@ class Session:
                 if approval_reply(rest) is None and consent.plain_reply(rest) is None \
                         and commands.route(self, rest, voice=True):
                     return
+            # Something else for Jarvis, said by name or while it listens: taken on, never dropped.
+            other = consent.addressed(text) or (text[wake.end():].strip() if wake else
+                                                text if self.listening or self.conversing else "")
+            if other and confidence is not None and confidence >= 0.72 and self.aside(other) \
+                    and self.take_aside(other):
+                return
             if self.question_unsaid():
+                # You have not heard it, so this was never its answer. A request for Jarvis is taken on.
+                if other and confidence is not None and confidence >= 0.72 and approval_reply(other) is None \
+                        and consent.plain_reply(other) is None:
+                    self.take_aside(other)
                 return
             question = isinstance(self.requests[0], Questions)
             if self.question_line in self.unheard:

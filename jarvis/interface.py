@@ -308,7 +308,7 @@ class Terminal:
             self.show(previous)
             return
 
-        approval = state.requests[0] if state.requests else None
+        approval = state.requests[0] if state.requests and not state.holding_back() else None
         question = isinstance(approval, Questions)
         key = (approval.owner, approval.key, len(approval.answers) if question else 0) if approval else None
         focused = state.fleet.focused

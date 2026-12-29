@@ -764,7 +764,14 @@ class Phone:
                 return
             if target and target.id != request.owner and yes_or_no is None and not question:
                 session.dispatch(target, text, voice=True)
+            elif own is None and session.aside(text) and session.take_aside(text):
+                return
+            # What you had not heard cannot be what you were answering, so it is for Jarvis.
+            elif own is None and yes_or_no is None and (unasked or not includes(heard, self.awaited())) \
+                    and session.take_aside(text):
+                return
             elif unasked and yes_or_no is not False:
+                self.tell("Let me ask you this first.")
                 return  # It is read to you next.
             elif not question and (warning(request) or not request.can_allow):
                 if yes_or_no is False:
@@ -1020,6 +1027,8 @@ class Phone:
         agents = [self.agent_view(agent, detail=agent.id in {session.fleet.primary_id, self.watching})
                   for agent in session.fleet.visible()]
         waiting = list(session.requests)
+        if self.hearing and waiting and getattr(waiting[0], "phone_id", None) is None:
+            waiting = []  # A new one is not put in front of you while you are talking.
         return {"type": "state", "mode": session.mode, "agents": agents,
                 # One at a time, as on the Mac. The rest are only named.
                 "requests": [self.request_view(request) for request in waiting[:1]],

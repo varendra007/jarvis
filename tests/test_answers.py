@@ -36,6 +36,74 @@ class Base(unittest.TestCase):
         self.session.front_changed_at = float("-inf")
 
 
+class SaidWhileSomethingWaits(unittest.TestCase):
+    """Nothing you say is dropped because an approval or a question is waiting."""
+
+    NOTE = "take one more note, the agents are still confused when they ask for permission"
+
+    def setUp(self):
+        self.session = FakeSession(arguments(engine=None, brain=True, cwd=folder(self), home=folder(self)))
+        self.addCleanup(self.session.close)
+        self.session.in_background = lambda run: run()
+        self.brain = self.session.fleet.primary
+        self.worker = self.session.conductor.spawn(folder(self), "task")
+        self.session.finish_speaking()
+        self.decisions = []
+
+    def ask(self, settle=True):
+        self.session.on_engine("approval", Approval(
+            "a", "Use Bash", "npm test", self.decisions.append), self.worker)
+        if settle:
+            self.session.finish_speaking()
+        self.session.front_changed_at = float("-inf")
+
+    def say(self, text):
+        self.session.approval_voice_at = 0.0
+        self.session.utterance(text, confidence=0.9, final=True)
+
+    def taken(self):
+        return str(self.session.sent[self.brain.id]) + str(list(self.brain.pending_prompts))
+
+    def untouched(self):
+        self.assertEqual(self.decisions, [])
+        self.assertEqual(len(self.session.requests), 1)
+
+    def test_a_note_said_by_name_reaches_jarvis_and_the_question_stays(self):
+        self.ask()
+        self.say("Jarvis, " + self.NOTE)
+        self.assertIn(self.NOTE, self.taken())
+        self.assertIn("Got it", " ".join(self.session.spoken()))
+        self.untouched()
+
+    def test_a_note_typed_reaches_jarvis(self):
+        self.ask()
+        self.session.input(self.NOTE)
+        self.assertIn(self.NOTE, self.taken())
+        self.untouched()
+
+    def test_a_new_job_begun_before_the_question_was_read_out_is_not_lost(self):
+        self.session.hear_you()
+        self.ask(settle=False)
+        self.assertTrue(self.session.holding_back())
+        self.say("Jarvis, fix the readme")
+        self.assertIn("fix the readme", self.taken())
+        self.untouched()
+
+    def test_nothing_can_be_allowed_while_it_is_held_back(self):
+        self.session.hear_you()
+        self.ask(settle=False)
+        self.session.decide(True, written=True)
+        self.untouched()
+        self.session.you_finished()
+        self.assertFalse(self.session.holding_back())
+
+    def test_an_answer_is_still_an_answer(self):
+        self.ask()
+        self.say("Jarvis, yes")
+        self.assertEqual(self.decisions, [True])
+        self.assertNotIn("npm", self.taken())
+
+
 class RepeatedName(Base):
     """Calling Jarvis more than once changes nothing about what the words after it may do."""
 

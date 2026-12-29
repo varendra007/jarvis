@@ -607,6 +607,17 @@ class Remote(unittest.TestCase):
         self.say("use yarn instead")
         self.assertEqual(request.remarks, [])
 
+    def test_what_is_not_an_answer_goes_to_jarvis_and_the_question_stays(self):
+        worker = self.session.conductor.spawn(folder(self), "task")
+        answers = []
+        self.session.enqueue(Approval(("test", "w"), "Run a command", "ls", answers.append), worker)
+        self.say("fix the readme")  # Before the question was read out.
+        self.listen()
+        self.say("take one more note, the agents are still confused when they ask for permission")
+        self.assertIn("fix the readme", self.asked())
+        self.assertIn("take one more note", str(list(self.brain.pending_prompts)))  # Jarvis is still on the first.
+        self.assertEqual((answers, len(self.session.requests)), ([], 1))
+
     def questions(self, *prompts):
         answers = []
         request = Questions("q", list(prompts), answers.append)
