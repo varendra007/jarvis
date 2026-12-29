@@ -20,6 +20,8 @@ mkdir -p "$HOME/.local/bin"
 ln -s "$PWD/run-jarvis" "$HOME/.local/bin/jarvis"
 ```
 
+Only one Jarvis runs at a time; a second one tells you so and quits.
+
 Then run `jarvis` from the project you want to work on. `--engine codex` and `--engine claude` skip the picker.
 
 The demo runs locally with simulated engine events. For a live session, run `claude auth login` (and `codex login` for Codex agents) in a regular terminal if needed. A larger window (roughly 100 × 28 or more) gives the orbit and conversation separate panes.
@@ -79,13 +81,28 @@ On substantial work, such as a design decision, a risky change or a hard bug, a 
 
 ### Tokens
 
-A long conversation is read again at every step, so Jarvis keeps them short. Agents compact at about 150,000 tokens and the brain at 100,000 (`"compact_at": {"worker": 150000, "brain": 100000}`; `0` leaves the CLI's own limit; Claude takes nothing under 100,000). The brain starts a new conversation after a day idle (`"brain_fresh_hours": 24`) or when the saved one is over its limit, carrying its notes and the last three exchanges, and each request tells it only what changed. Unrelated work sent to a running agent starts that agent's conversation afresh. `/usage` shows each agent's context and tokens for this run; the short one-shot calls are not counted.
+A long conversation is read again at every step, so Jarvis keeps them short. Agents compact at about 150,000 tokens and the brain at 100,000 (`"compact_at": {"worker": 150000, "brain": 100000}`; `0` leaves the CLI's own limit; Claude takes nothing under 100,000). The brain starts a new conversation after a day idle (`"brain_fresh_hours": 24`) or when the saved one is over its limit, carrying its notes and the last three exchanges, and each request tells it only what changed. Unrelated work sent to a running agent starts that agent's conversation afresh. `/usage` shows each agent's context and tokens for this run; the short one-shot calls are not counted. It also shows how much of your Claude and Codex plan windows is used, when they report it: ask **how much of my plan is left**. From 80% Jarvis warns you before starting more work.
+
+The brain gives an agent low effort for a lookup or a small mechanical change and high effort for hard debugging, design or security, and otherwise leaves the CLI's default. Set `"reviewer_effort"` to `"low"`, `"medium"` or `"high"` in `~/.jarvis/config.json` for the second model. `/measures` lists what recent jobs took: time and tokens for each step, how the review came out and whether you seemed to correct it.
+
+## Hearing what was done
+
+You don’t have to read the reports. When a job or research finishes, Jarvis briefs you aloud the way a colleague would: what it did and how it came out, each finding or change in order, what is still open and what you should do next. A briefing you did not hear is kept for three days.
+
+- **Brief me** or **what did I miss** tells you the latest unheard work and where things stand.
+- **Read me the report**, **what did Atlas do** or **report from the research** tells one again.
+- **Say that again** repeats the last one.
+
+## Checking and undoing work
+
+- **Have Codex check it** (or **have Claude check what Atlas did**, or `/check [name]`) puts the other model, reading only, on work already done. After a paired job the screen says whether it was reviewed, and how many files.
+- **Undo what Atlas did** (or `/undo [name]`) shows which files would change and puts the folder back as it was before that agent’s last request, once you approve **in writing**. It works in git repositories, for requests made since Jarvis started. Ignored files are not covered, later changes to the same files are overwritten, and nothing that left the folder (a push, a message) can be taken back. It leaves alone, and names, a file behind a folder that has since become a link, and one it could only put back by clearing away whatever is there now.
 
 ## Your Mac and your screen
 
 When you are not looking at Jarvis, a macOS notification tells you that an approval or a question is waiting, or that an agent finished or failed. It names the agent only, never the command or the reply, because notifications can show on a locked screen; you still approve in Jarvis. macOS lists these under **Script Editor** in **System Settings → Notifications**. Set `"notifications": false` in `~/.jarvis/config.json` to switch them off.
 
-Ask the brain to open an app, web address, file or folder, send a notification, or report battery and disk space. Folders and ordinary documents open at once; anything that could run code asks first.
+Ask the brain to open an app, web address, file or folder, send a notification, or report battery, disk space and memory. Ask **what’s slowing my Mac** and it names the applications using most processor and memory. Folders and ordinary documents open at once; anything that could run code asks first.
 
 Say **what is this error** and the brain looks at your screen: the front app, window title, selected text and a screenshot of the display holding the front window (the main display if that cannot be told). With more than one display you can say **look at my second screen**, **the other monitor**, **the left screen** or **all my screens**; the main display is number 1 and the rest count from left to right. It sees only what is visible on each display at that moment: hidden desktops (Spaces), minimized and hidden windows are not visible, and it does not switch desktops. It does this only when your request calls for it, says so in the conversation, and deletes the screenshot file at once. What it sees is sent to the model provider. Grant your terminal **Screen Recording**, and **Accessibility** for window titles and selections, in **System Settings → Privacy & Security**. The small helper compiles on first use.
 
@@ -93,7 +110,7 @@ Calling Jarvis with a bare **Hey Jarvis** or a double clap brings it forward, wh
 
 ## Your keyboard and mouse
 
-Say what you want done in an app, such as **write ship it in a new note**. Jarvis opens the app, asks **“May I take the keyboard and mouse to …?”**, and on your yes reads the window as named buttons and fields, clicks and types, checks the result and gives them back. While it has them the top of the screen says **HANDS ON**.
+Say what you want done in an app, such as **write ship it in a new note**. Jarvis says something was done only when the window shows the expected result; otherwise it says it couldn’t confirm it. Jarvis opens the app, asks **“May I take the keyboard and mouse to …?”**, and on your yes reads the window as named buttons and fields, clicks and types, checks the result and gives them back. While it has them the top of the screen says **HANDS ON**.
 
 **Take them back** by moving the mouse, saying **Jarvis, stop** or **give it back**, pressing **Esc** in Jarvis, or locking the screen. They also go back after two idle minutes. After you take them back, Jarvis does not ask again until you say something new. It needs **Accessibility** for your terminal.
 
@@ -108,7 +125,7 @@ What this does not cover: the gate governs the keyboard and mouse only, not what
 
 ## Looking things up
 
-Ask anything that needs the web. A separate session on Claude Code (or Codex, if you say so) searches and reads, weighs the sources and answers you aloud, with the full reasoning and links on screen. Follow-ups go to the same session. For decisions and comparisons, or when you say to dig in, both research it separately and one reconciles them, which costs more than twice as much.
+Ask anything that needs the web. A separate session on Claude Code (or Codex, if you say so) searches and reads, weighs the sources and answers you aloud, with the full reasoning and links on screen. Follow-ups go to the same session. For decisions and comparisons, or when you say to dig in, both research it separately and one reconciles them, which costs more than twice as much. The one that reconciles is told to open the links behind the main conclusion, and for a contested question one side can be asked to look for evidence against the obvious answer.
 
 That session can only search and read the web. The Codex one is read-only but can read files on this Mac. What it finds is never put into the brain's conversation, so a web page cannot direct your agents; say **have Atlas use that** to hand the answer over, marked as information.
 
@@ -129,6 +146,7 @@ Every five minutes Jarvis looks at your workspaces: uncommitted and unpushed wor
 New findings go to a separate one-shot Claude call with every tool switched off. It can only say something or stay silent. If it proposes a next step, answer as you would an approval: **yeah**, **no**, or a sentence with your conditions, which reaches the brain with your words. It thinks at most once every five minutes.
 
 - **Brief me** summarizes agents, findings and open tasks. The first **Hey Jarvis** of a run does the same when something is waiting.
+- Say **warn me before meetings** to hear about each one five minutes ahead (`"meeting_warning_minutes"` changes that); **stop warning me before meetings** turns it off. It is off until you ask. It reads the macOS Calendar app through a small helper, so your calendar must be there and macOS asks once for permission. It works only while Jarvis runs, and in quiet mode or during a call it is not spoken.
 - **Be quiet** and **you can speak** control unprompted remarks. `/thoughts` shows what it noticed and said.
 - In `~/.jarvis/config.json`, `"quiet_hours": "22:00-08:00"` silences it overnight and `"watch_minutes": 0` turns watching off.
 
@@ -158,7 +176,13 @@ Jarvis reads the engine’s approval question aloud and keeps the exact command 
 
 **What destroys work is approved in writing only**: press **F5** or type **yes**, or tap **Allow** on your [paired phone](#your-iphone). No spoken words approve it; you can still say **no**. This covers merging or deleting an agent’s copy; deleting, moving or copying over files; emptying one, or replacing it with another file’s contents or a program’s output; writing over secrets, settings or databases; Git commands that discard work or rewrite or force history (including any **checkout** of something other than a new branch); dropping data, removing cloud or cluster resources and publishing; connected tools that delete or send; **sudo**, killing processes and piping into a shell; and Codex permission grants. Commands are recognised by their text, so a script or program that deletes something inside itself is not recognised.
 
+**What leaves your Mac needs my name.** For a push, a deploy, publishing, sending, network access or a change through a connected tool, say **Jarvis, yes**, press **F5** or tap **Allow**; a bare **yes** does not count, from the room or from your phone. This too is read from the text of the command.
+
 **Everything else you can answer in your own words**: **okay**, **yeah**, **go ahead**, or **yes, and then update the readme**. Plain yes and no are understood on your Mac. A longer reply is read by a one-shot Claude call with every tool off, which gets the question, the start of the command and your words. Remarks are passed on to whoever asked. A condition (**yes, but skip the tests**) does not approve: the request is turned down with your words so that the agent can adjust and ask again. A doubtful reply (**okay, wait**, **yeah no**) leaves it waiting. Speech recognition is in one language, English unless set with `--speech-locale` (local Whisper is English only); typed replies can be in any.
+
+Ask **what did I approve today** (or **yesterday**, **this week**) to hear what you allowed and declined. The record stays on your Mac for a week, with anything that looks like a password or key hidden; do not rely on that to catch every secret.
+
+After **stop** or a plain **no**, Jarvis answers sooner than after other speech. It also listens for your agents’ and projects’ names, so it is more likely to hear them correctly.
 
 To keep other people’s words out, a reply without **Jarvis** counts only within 30 seconds of the question, when it starts like an answer and nothing else is playing sound. Nothing is heard as an answer while Jarvis is talking. Answering an agent’s **question** still starts with **Jarvis**. An approval applies to the current request, or the current turn for Codex permission grants.
 
@@ -166,7 +190,7 @@ To keep other people’s words out, a reply without **Jarvis** counts only withi
 
 **Claude Code is made to ask for those** even where its permission mode or an allow rule would let them through. Jarvis gives the processes it starts a small check (`jarvis/guard.py`, a `PreToolUse` hook; your own settings are not changed) that reads the command. It leaves alone reading and **ordinary writing and editing**: the editing and writing tools, new files, appending, text written into the command (a here-document or `echo` into a file), plain `sed -i` and `perl -pi` substitutions, one-file edits from a Python or Node one-off, switching Git branches and temporary files. It still asks when a file would be emptied, when secrets, settings (`.env`, shell startup files, `~/.ssh`, `~/.claude`), databases or other binary files would be written over, and when it cannot tell what would be lost. What a script or program does inside itself is not seen. Where Claude would still ask before an ordinary write or edit, as it can when auto mode is not available, Jarvis says yes for you, unless a rule, a hook or Claude’s own safety check is what asks, or you started with `--permission-mode manual`.
 
-**Codex has no such check**, because its hooks cannot make it ask. In its project folder and temporary folders it can delete, overwrite and run `git clean` without asking. Its sandbox makes it ask before writing to `.git` or anywhere else, or using the network, except for commands you have told Codex to always allow (`~/.codex/rules`). Jarvis answers some of that itself: it says yes to a command it can tell only reads, to writing or editing an ordinary file outside those folders (not deleting, moving or emptying one, or touching secrets, settings or databases), and to a request to read what is not secret.
+**Codex is made to ask too.** Jarvis gives each Codex session that may write a `PreToolUse` hook (`jarvis/codex_guard.py`), trusted for that one process only; your Codex settings are not changed. Codex hooks cannot ask, so for what destroys, the hook waits while Jarvis asks you in writing and refuses unless you say yes. This is a guardrail, not a complete boundary: text typed into a program that is already running does not pass through it, and as with Claude, what a script does inside itself is not seen. If the hook cannot be set up or Codex is not running it, a Codex session that may write is not started, and Jarvis tells you why; Claude agents are not affected. Codex’s sandbox also still asks before writing to `.git` or outside its project and temporary folders, or using the network, except for commands you have told Codex to always allow (`~/.codex/rules`). Jarvis answers some of that itself: it says yes to a command it can tell only reads, to writing or editing an ordinary file outside those folders (not deleting, moving or emptying one, or touching secrets, settings or databases), and to a request to read what is not secret.
 
 Claude Code runs in **auto mode**: most edits and commands go ahead without asking, and Claude's own safety check blocks risky ones. Start with `--permission-mode manual` to be asked as before, or `acceptEdits` to skip questions for file edits only. The secretary always stays read-only. Codex keeps its own approval policy.
 
@@ -185,7 +209,7 @@ Music works like a screen saver. After a quiet minute Jarvis asks **“Would you
 1. In the Chrome profile that has the YouTube Music app, open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and pick the `extension/jarvis` folder.
 2. Quit and reopen YouTube Music, then restart Jarvis. **/music** shows whether they are connected.
 
-After updating Jarvis, press the reload button on the extension and quit and reopen YouTube Music: an open window keeps the old scripts.
+After updating Jarvis, press the reload button on the extension and quit and reopen YouTube Music: an open window keeps the old scripts. Skipping songs needs version 1.3 of the extension.
 
 It needs no macOS permission (no Accessibility or Automation). Developer mode is the one browser setting, because Chrome only loads an extension from a folder with it on. The extension runs on `music.youtube.com` only and talks only to Jarvis on this Mac, over `127.0.0.1:47615`. [extension/jarvis/README.md](extension/jarvis/README.md) says how to add another feature.
 
@@ -195,7 +219,7 @@ It needs no macOS permission (no Accessibility or Automation). Developer mode is
 
 **A yes lasts until you stop it.** Jarvis does not ask again until you say **“Jarvis, stop the music”** (or “turn off the music”) or type **/music off**. This survives a restart of Jarvis: after the quiet minute it carries on without asking.
 
-**While it plays.** The music pauses while Jarvis talks or listens, and during a call. It comes back by itself after a minute with no such talk, whether or not you are typing. Jarvis listens only for phrases with its name over music: **“Hey Jarvis”** to talk to it, **“Jarvis, stop the music”** to end it, **“Jarvis, stop”** or **“Jarvis, pause the music”** to quiet it for a while. It does not start by itself into a locked screen, a call or other sound. A pause you make in YouTube Music stays until you press play there, and if you close the app Jarvis does not reopen it; neither ends your yes, so it still does not ask. **/music** shows what it is waiting for, **/music on** lifts the hour after a “no”, **/music 30** sets the volume, **/music default** leaves YouTube Music's own, and `--no-music` turns all of it off for one run.
+**While it plays.** The music pauses while Jarvis talks or listens, and during a call. It comes back by itself after a minute with no such talk, whether or not you are typing. Jarvis listens only for phrases with its name over music: **“Hey Jarvis”** to talk to it, **“Jarvis, stop the music”** to end it, **“Jarvis, stop”** or **“Jarvis, pause the music”** to quiet it for a while, and **“Jarvis, skip this song”** or **“Jarvis, next song”** for the next one (on YouTube Music only; other players are not controlled). It does not start by itself into a locked screen, a call or other sound. A pause you make in YouTube Music stays until you press play there, and if you close the app Jarvis does not reopen it; neither ends your yes, so it still does not ask. **/music** shows what it is waiting for, **/music on** lifts the hour after a “no”, **/music 30** sets the volume, **/music default** leaves YouTube Music's own, and `--no-music` turns all of it off for one run.
 
 ### Start hands-free
 
@@ -234,9 +258,10 @@ To pair:
 
 - **Who can reach it.** Jarvis Wake serves the page on the Mac's loopback address only, and `tailscale serve` offers it over HTTPS to your own devices. It never uses Funnel, which would open it to the internet. The page's files are read from `web/` in this folder, as Jarvis itself is, so a change there reaches the phone without rebuilding anything.
 - **The key.** The phone makes its own key pair. The private half cannot be read out of the browser, and the Mac keeps only the public half, in `~/.jarvis/phone-device.json`. A program on the Mac therefore cannot pose as the phone by reading a file, and Claude agents have to ask before changing the pairing files. Pairing again replaces the key.
-- **What the phone may do.** What you say there goes the way speech does: it runs no `/` command. It can answer ordinary approvals, and questions with an option, your own words or both. For what destroys work, and for your keyboard and mouse, the card carries a warning and takes a tap on **Allow**: nothing you say on the phone approves it. Anyone holding your unlocked phone with the page open can tap it too.
+- **What the phone may do.** What you say there goes the way speech does: it runs no `/` command. It can answer ordinary approvals, and questions with an option, your own words or both. What leaves your Mac still needs **Jarvis, yes** or a tap. For what destroys work, and for your keyboard and mouse, the card carries a warning and takes a tap on **Allow**: nothing you say on the phone approves it. Anyone holding your unlocked phone with the page open can tap it too.
 - **Sound.** While the page is open on the phone, Jarvis speaks there and not on the Mac, and the Mac, which may hear the phone, listens only for its name until the sentence ends. An iPhone lets a page make sound only once it has been touched, so after opening it, the first reply may wait for a tap. It may also ask for the microphone again after the page has been closed.
-- **Limits.** The Mac must be on, logged in and on Tailscale. On charger Jarvis Wake keeps a paired Mac from idling to sleep; a sleeping Mac or a closed lid cannot be reached. It sends no notifications.
+- **Limits.** The Mac must be on, logged in and on Tailscale. On charger Jarvis Wake keeps a paired Mac from idling to sleep; a sleeping Mac or a closed lid cannot be reached.
+- **Notifications.** Tap **Notify me when an agent waits** in the web app. When the page is closed and something waits for you, your phone then buzzes through Apple’s push service. The Mac sends no words with it, so no command or file name leaves that way.
 
 **The iPhone app** (`ios/`) is the same thing built natively. It needs Xcode, an Apple signing identity and Developer Mode: `./setup-phone` installs it on a connected iPhone (`./setup-phone simulator` in the Simulator), and `/phone pair app` pairs it. An older installed app does not report that a question played, and does not number its recordings, so run `./setup-phone` again; until then its spoken **yes** is not taken, though tapping still works, and a question offers its options only. It connects over TLS with a shared key kept in `~/.jarvis/phone.json`, on the same network or over Tailscale. Only one of the two can be paired at a time.
 
@@ -274,7 +299,7 @@ python3 -m unittest discover -s tests
 mkdir -p .build
 swiftc tests/native_speech_check.swift native/Transcription.swift -o .build/native-speech-check
 .build/native-speech-check
-swiftc -parse-as-library tests/native_wake_check.swift native/Transcription.swift native/wake/Detect.swift native/wake/Listener.swift -o .build/native-wake-check
+swiftc -parse-as-library tests/native_wake_check.swift native/Transcription.swift native/Clap.swift native/wake/Detect.swift native/wake/Listener.swift -o .build/native-wake-check
 .build/native-wake-check
 swiftc -parse-as-library tests/native_link_check.swift tests/native_check_support.swift native/link/Link.swift native/wake/PhoneServer.swift native/wake/WebServer.swift -o .build/native-link-check && .build/native-link-check
 swiftc -parse-as-library tests/native_web_check.swift tests/native_check_support.swift native/link/Link.swift native/wake/PhoneServer.swift native/wake/WebServer.swift -o .build/native-web-check && .build/native-web-check

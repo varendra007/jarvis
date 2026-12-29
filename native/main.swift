@@ -26,6 +26,7 @@ final class Audio {
     private var preferredBackend: SpeechBackend = .auto
     private var whisperConfig: WhisperConfig?
     private var whisperArmed = false
+    private var whisperNames = ""
     private var whisperJob: WhisperJob?
     private var replay: [AVAudioPCMBuffer] = []
     private var retryingUtterance = false
@@ -73,8 +74,7 @@ final class Audio {
     private var mode = "off"
     private var epoch = 0
     private var resumeAt = 0.0
-    private var lastImpulse = 0.0
-    private var firstClap: Double?
+    private var clap = ClapDetector(minimumPeak: 0.16)
     private var player: AVAudioPlayer?
     private var synthesizing: Process?
     private var renderedFile: URL?
@@ -87,7 +87,7 @@ final class Audio {
     func handle(_ message: [String: Any]) {
         switch message["action"] as? String {
         case "capture":
-            workspaceHint = String((message["workspace"] as? String ?? "").prefix(100))
+            workspaceHint = String((message["workspace"] as? String ?? "").prefix(400))
             preferredBackend = SpeechBackend(rawValue: message["backend"] as? String ?? "auto") ?? .auto
             if let paths = message["whisper"] as? [String: String], let binary = paths["binary"], let model = paths["model"],
                FileManager.default.isExecutableFile(atPath: binary), FileManager.default.isReadableFile(atPath: model) {
@@ -130,7 +130,7 @@ final class Audio {
         mode = next
         epoch = nextEpoch
         configuredLanguage = language
-        firstClap = nil
+        clap.reset()
         replay.removeAll()
         retryingUtterance = false
         resetRecognition()
@@ -305,6 +305,7 @@ final class Audio {
             let peak = capture.peak
             DispatchQueue.main.async { [weak self] in
                 self?.micLevel(rms: rms, peak: peak, at: capturedAt)
+                self?.listenForClaps(capture.buffer, at: capturedAt)
             }
         }
         do {
@@ -343,15 +344,13 @@ final class Audio {
                 emit(["event": "speech_activity", "epoch": epoch])
             }
         }
+    }
 
-        guard mode == "wake", peak > 0.16, peak > rms * 3.7, now - lastImpulse > 0.09 else { return }
-        lastImpulse = now
-        if let first = firstClap, (0.16...0.68).contains(now - first) {
-            firstClap = nil
-            emit(["event": "clap", "epoch": epoch])
-        } else if now - (firstClap ?? 0) > 0.68 {
-            firstClap = now
-        }
+    private func listenForClaps(_ buffer: AVAudioPCMBuffer, at now: Double) {
+        guard captureRunning, mode == "wake", now >= resumeAt, !audioPlaying,
+              let samples = buffer.floatChannelData?[0] else { return }
+        let heard = UnsafeBufferPointer(start: samples, count: Int(buffer.frameLength))
+        if clap.feed(heard, rate: buffer.format.sampleRate) { emit(["event": "clap", "epoch": epoch]) }
     }
 
     private func resetRecognition(keepingPendingAudio: Bool = false) {
@@ -393,7 +392,7 @@ final class Audio {
     private func startRecognition() {
         let wake = ["Hey Jarvis", "Hello Jarvis", "Wake up buddy", "Jarvis stop", "Jarvis cancel"]
         let taskHints = ["Codex", "Claude Code", "Git", "GitHub", "Python", "JavaScript", "TypeScript", "Swift"]
-        let project = workspaceHint.isEmpty ? [] : [workspaceHint]
+        let project = workspaceHint.components(separatedBy: ", ").filter { !$0.isEmpty }  // One name each.
         let hints: [String]
         switch mode {
         case "engine":
@@ -415,6 +414,7 @@ final class Audio {
             finalizationLimit = min(120, max(5, seconds * 0.6 + 3))
         }
         if backend == .whisper {
+            whisperNames = (["Jarvis"] + project).joined(separator: ", ")  // Never yes or no: those must be heard.
             startWhisper(id: id)
             return
         }
@@ -530,7 +530,7 @@ final class Audio {
             emit(["event": "voice_note", "message":
                 "That was longer than \(Int(CaptureBuffer.retention / 60)) minutes, so the beginning was not transcribed."])
         }
-        let job = WhisperJob(config)
+        let job = WhisperJob(config, names: whisperNames)
         whisperJob = job
         job.start(recording) { result in
             guard self.recognitionID == id else { return }
@@ -656,7 +656,7 @@ final class Audio {
     }
 
     private func pauseMicrophoneForPlayback() {
-        firstClap = nil
+        clap.reset()
         replay.removeAll()
         retryingUtterance = false
         resetRecognition()
@@ -927,7 +927,8 @@ final class Audio {
             return
         }
         let minimum = backend == .whisper && mode == "approval" ? 0.12 : 0.22
-        if legacyClosed || activity.hasEnded(at: clock, minimumVoiced: minimum) ||
+        let pause = SpeechActivity.pause(after: recognized, answering: mode == "approval")
+        if legacyClosed || activity.hasEnded(at: clock, minimumVoiced: minimum, pause: pause) ||
             (heardAt > 0 && activity.voiced < 0.22 && clock - heardAt >= SpeechActivity.endPause) {
             finishUtterance()
         } else if clock - recognitionStarted > 45, heardAt == 0, activity.voiced < 0.22,

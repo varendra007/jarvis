@@ -24,7 +24,7 @@ from collections import deque
 from contextlib import suppress
 from pathlib import Path
 
-from . import commands, consent, mac
+from . import commands, consent, mac, push
 from .audio import ROOT, whisper_config
 from .screensaver import ASK as MUSIC_QUESTION
 from .engines import Approval, Questions
@@ -135,6 +135,7 @@ def save(home, value):
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     with suppress(FileNotFoundError):
         device_file(home).unlink()
+    push.unsubscribe(home)  # The phone paired before is told nothing more.
     path = pairing_file(home)
     staging = path.with_suffix(".new")
     with suppress(FileNotFoundError):
@@ -180,6 +181,7 @@ def pairing_kind(home):
 def forget(home):
     """True when there was a phone to forget."""
     kind = pairing_kind(home)
+    push.unsubscribe(home)
     for path in (pairing_file(home), device_file(home)):
         with suppress(FileNotFoundError):
             path.unlink()
@@ -386,6 +388,7 @@ class Phone:
         self.voice = Voice(lambda: session.args.voice, self.deliver_speech)
         self.trusted = is_wake
         self.code = None  # The window showing the pairing code.
+        self.push_key = ""  # What the web app subscribes to notifications with.
 
     # The socket ---------------------------------------------------------------
 
@@ -518,6 +521,7 @@ class Phone:
                 self.close_code()
                 self.session.log("System", "Your iPhone is connected.")
                 self.session.hand_to_phone()
+                self.make_push_key()
             elif was and not self.connected:
                 self.forget_lines()
             return
@@ -540,6 +544,9 @@ class Phone:
             self.refresh()
         elif kind == "hush":
             self.barge_in()
+        elif kind == "push":  # Where the web app's notifications go.
+            if self.home and not push.subscribe(self.home, message.get("endpoint")):
+                self.session.log("System", "Your phone's notification address was not one I will send to.")
         elif kind == "spoken":  # The phone has finished saying one.
             if self.saying and message.get("id") == self.saying[0]:
                 _number, line, question, _deadline = self.saying
@@ -549,6 +556,35 @@ class Phone:
                 self.finished(line, ended)
                 self.next_line()
                 self.session.phone_said(line, question, ended)
+
+    def make_push_key(self):
+        home = self.home
+        if not home or self.push_key or pairing_kind(home) != "web":
+            return
+
+        def make():
+            try:
+                key = push.public_key(home)
+            except (push.PushError, OSError) as error:
+                self.later(lambda error=error: self.session.log("System", f"No phone notifications: {error}"))
+                return
+            self.later(lambda: setattr(self, "push_key", key))
+
+        self.session.in_background(make)
+
+    def nudge(self):
+        """Something waits for you. With the app closed on the phone, have it buzz."""
+        home = self.home
+        if not home or self.connected or not push.subscription(home):
+            return
+
+        def send():
+            try:
+                push.send(home)
+            except (push.PushError, OSError) as error:
+                self.later(lambda error=error: self.session.log("System", f"Your phone was not notified: {error}"))
+
+        self.session.in_background(send)
 
     @property
     def hearing(self):
@@ -642,7 +678,7 @@ class Phone:
         self.barge_in()
         self.session.stop_speech(clear=True)
         self.reading += 1
-        names = "Jarvis. " + " ".join(agent.label for agent in self.session.fleet.visible())
+        names = "Jarvis, " + self.session.vocabulary()
 
         def work():
             text, confidence = "", 0.0
@@ -667,7 +703,8 @@ class Phone:
         self.session.in_background(work)
 
     def say(self, text, agent=None, heard=None):
-        """What was said on the phone. Tapping to talk there is as good as saying Jarvis's name."""
+        """What was said on the phone. Tapping to talk there is as good as saying Jarvis's name, except to allow
+        what leaves your Mac: that takes the name said aloud, or a tap."""
         from .session import CANCEL, ENGINE_PREFIX, HALT, STOP, WAKE, approval_reply, as_jarvis, engine_choice, for_a_question, words
         session = self.session
         if heard is None:  # Words you were asked to check go by what you had heard when you spoke them.
@@ -676,6 +713,7 @@ class Phone:
         text = as_jarvis(text.strip())
         own = session.dictated(text)  # “Jarvis, answer …”, noted before the name is taken off.
         wake = WAKE.match(text)
+        named = bool(wake) or consent.addressed(text) is not None  # Said aloud, not implied by the tap.
         if wake:
             text = text[wake.end():].strip() or text
         text = consent.addressed(text) or text  # You tapped to talk to Jarvis, so naming it adds nothing.
@@ -745,7 +783,7 @@ class Phone:
             elif question:
                 session.answer(own or text, literal=own is not None)
             else:
-                session.hear_approval(f"Jarvis, {text}")
+                session.hear_approval(f"Jarvis, {text}", by_name=named)
             return
         if target and target is not session.fleet.primary:
             session.dispatch(target, text, voice=True)
@@ -962,8 +1000,11 @@ class Phone:
             request.phone_id, request.phone_step = next(self.numbers), step
         owner = self.session.fleet.get(request.owner)
         # "mac_only" is what older copies of the page and the app go by: they offer no Allow where it is true.
+        note = warning(request)
+        if not note and getattr(request, "leaving", False):
+            note = "This sends something off your Mac. Say “Jarvis, yes” or tap Allow."
         view = {"id": request.phone_id, "agent": owner.label if owner else "Jarvis",
-                "mac_only": isinstance(request, Approval) and not request.can_allow, "warning": warning(request)}
+                "mac_only": isinstance(request, Approval) and not request.can_allow, "warning": note}
         if isinstance(request, Questions):
             question = request.current
             view.update(kind="question", title=clip(question.get("question", ""), 600), details="",
@@ -983,7 +1024,7 @@ class Phone:
                 # One at a time, as on the Mac. The rest are only named.
                 "requests": [self.request_view(request) for request in waiting[:1]],
                 "later": [session.asker_name(request) for request in waiting[1:]],
-                "feedback": session.approval_feedback}
+                "feedback": session.approval_feedback, "push_key": self.push_key}
 
     # Pairing -------------------------------------------------------------------
 

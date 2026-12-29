@@ -2,7 +2,7 @@
 // The Mac is always asked first. Nothing about your agents passes through here: that is all on the socket.
 "use strict";
 
-const CACHE = "jarvis-page-1";
+const CACHE = "jarvis-page-2";
 const FILES = ["/", "/app.js", "/orb.js", "/style.css", "/manifest.webmanifest", "/icon.png"];
 
 self.addEventListener("install", (event) => {
@@ -24,4 +24,18 @@ self.addEventListener("fetch", (event) => {
     event.waitUntil(caches.open(CACHE).then((cache) => cache.put(url.pathname, copy)));
     return response;
   }).catch(() => caches.match(url.pathname)));
+});
+
+// The Mac sends these with nothing in them, so no command or file name ever reaches a lock screen.
+// Safari withdraws permission from a page that is woken and shows nothing.
+self.addEventListener("push", (event) => {
+  event.waitUntil(self.registration.showNotification("Jarvis", {
+    body: "An agent is waiting for you.", tag: "waiting", renotify: true, icon: "/icon.png",
+  }));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true })
+    .then((open) => (open.length ? open[0].focus() : self.clients.openWindow("/"))));
 });

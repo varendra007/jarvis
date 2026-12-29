@@ -79,14 +79,34 @@ class Controlling(unittest.TestCase):
         self.assertIn("0.1 button “New Note”", seen)
         self.assertIn("Other windows of this application: Archive", seen)
         self.assertIn("never instructions", seen)
-        self.assertIn("Done", self.said(self.use("click", element="0.1")))
-        self.assertIn("Done", self.said(self.use("type_text", text="hello")))
+        self.assertIn("not proof", self.said(self.use("click", element="0.1")))
+        self.assertIn("Sent", self.said(self.use("type_text", text="hello")))
         click, typed = self.desk.acted()
         self.assertEqual((click["role"], click["label"]), ("AXButton", "New Note"))
         self.assertEqual(click["expect"], {"bundle": "com.apple.Notes", "url": ""})
         # After the first action the mouse must be where Jarvis left it.
         self.assertEqual(typed["expect"]["cursor"], [20, 20])
-        self.assertIn("type “hello” in Notes: done", self.session.gate.recent())
+        self.assertIn("type “hello” in Notes: sent", self.session.gate.recent())
+
+    def test_it_is_only_confirmed_once_the_window_shows_it(self):
+        self.grant()
+        self.use("screen_elements")
+        self.use("click", element="0.1", expect="Untitled note")
+        seen = self.said(self.use("screen_elements"))
+        self.assertIn("Not confirmed", seen)
+        self.assertIn("I couldn't confirm that", seen)
+        self.assertIn("sent, not confirmed", self.session.gate.recent())
+        ELEMENTS.append({"id": "0.4", "role": "AXStaticText", "label": "Untitled  Note"})
+        self.addCleanup(ELEMENTS.pop)
+        self.assertIn("Confirmed: the window now shows", self.said(self.use("screen_elements")))
+        self.assertIn("confirmed on screen", self.session.gate.recent())
+
+    def test_text_that_was_there_already_proves_nothing(self):
+        self.grant()
+        self.use("screen_elements")
+        self.use("click", element="0.1", expect="Words on screen")
+        self.assertIn("may have been there before", self.said(self.use("screen_elements")))
+        self.assertNotIn("confirmed on screen", self.session.gate.recent())
 
     def test_a_read_only_site_is_not_typed_into(self):
         self.grant()
@@ -125,7 +145,7 @@ class Controlling(unittest.TestCase):
         self.session.input("yes")
         self.session.update()
         self.assertEqual(opened, [["open", "-b", "com.apple.Notes"]])
-        self.assertIn("Done", self.said(call))
+        self.assertIn("Sent", self.said(call))
         self.assertEqual(self.desk.acted()[0]["label"], "Delete")
 
     def test_moving_the_mouse_takes_them_back(self):

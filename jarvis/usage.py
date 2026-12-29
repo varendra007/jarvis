@@ -1,8 +1,15 @@
-"""How many tokens the agents have used in this run, and how large each conversation has grown.
+"""How many tokens the agents have used in this run, how large each conversation has grown, and how
+much of your plan each CLI says is used.
 
-The short one-shot calls that read a reply or think of a remark are not counted."""
+The short one-shot calls that read a reply or think of a remark are not counted. Plan usage is only
+what a CLI has reported: with no report, or one whose window has since reset, it is unknown."""
 
+import time
 from dataclasses import dataclass
+
+NEARLY = 80  # Percent of a window at which new work comes with a warning.
+UNDATED = 3600  # A figure without a reset time is trusted this long.
+NAMES = {"claude": "Claude", "codex": "Codex"}
 
 
 @dataclass
@@ -24,9 +31,53 @@ def short(number):
     return f"{number / 1_000_000:.1f}M"
 
 
+def clock(moment, now):
+    day = "" if time.localtime(moment)[:3] == time.localtime(now)[:3] else time.strftime("%A ", time.localtime(moment))
+    return day + "at " + time.strftime("%H:%M", time.localtime(moment))
+
+
 class Ledger:
     def __init__(self):
         self.counts = {}  # By agent id, so that a closed agent stays counted.
+        self.limits = {}  # Plan windows by engine, then by the window's name.
+
+    def limit(self, engine, windows, now=None):
+        """Take in what a CLI just reported. An update may name only some fields."""
+        now = now or time.time()
+        known = self.limits.setdefault(engine, {})
+        for window in windows or []:
+            before = known.get(window["window"], {})
+            if window.get("resets") and window["resets"] != before.get("resets"):
+                before = {}  # A new window: the old figure says nothing about it.
+            given = {name: value for name, value in window.items() if value is not None}
+            known[window["window"]] = {**before, **given, "seen": now}
+
+    def windows(self, engine, now):
+        def holds(window):
+            resets = window.get("resets")
+            return resets > now if resets else now - window["seen"] < UNDATED
+
+        return [window for window in self.limits.get(engine, {}).values()
+                if holds(window) and (window.get("used") is not None or window.get("reached"))]
+
+    def said(self, window, now):
+        used = window.get("used")
+        of = f"the {window['window']}"
+        text = f"{of} is used up" if window.get("reached") else f"{used}% of {of} used"
+        return text + (f", resets {clock(window['resets'], now)}" if window.get("resets") else "")
+
+    def plan(self, engine, now=None):
+        now = now or time.time()
+        name = NAMES.get(engine, engine)
+        found = [self.said(window, now) for window in self.windows(engine, now)]
+        return f"{name} plan: {'; '.join(found)}." if found else f"{name} plan usage: unknown."
+
+    def warning(self, engine, now=None):
+        """A sentence to say before more work, or "" when nothing reported is close to a limit."""
+        now = now or time.time()
+        close = [self.said(window, now) for window in self.windows(engine, now)
+                 if window.get("reached") or (window.get("used") or 0) >= NEARLY]
+        return f"Heads up on your {NAMES.get(engine, engine)} plan: {'; '.join(close)}." if close else ""
 
     def of(self, agent):
         if agent.id not in self.counts:
@@ -44,10 +95,11 @@ class Ledger:
         for name in ("fresh", "cached", "output"):
             setattr(count, name, getattr(count, name) + used.get(name, 0))
 
-    def report(self):
+    def report(self, now=None):
+        engines = sorted({count.engine for count in self.counts.values()} | set(self.limits))
+        lines = [self.plan(engine, now) for engine in engines if engine in NAMES]
         if not self.counts:
-            return "No tokens used yet in this run."
-        lines = []
+            return "\n".join([*lines, "No tokens used yet in this run."])
         for count in self.counts.values():
             compacted = f", compacted {count.compactions}×" if count.compactions else ""
             lines.append(f"{count.label} ({count.engine}): context {short(count.context)}{compacted} · "

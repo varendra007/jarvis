@@ -8,6 +8,36 @@ def codex_command(agent, command, key=1):
                           "params": {"command": command}})
 
 
+class Unsent(unittest.TestCase):
+    """A follow-up that is queued behind a busy agent must not vanish without anyone being told."""
+
+    def setUp(self):
+        self.session = FakeSession(arguments(cwd=folder(self)))
+        self.agent = self.session.conductor.spawn(folder(self), "Look into it", engine="codex")
+        self.session.finish_speaking()
+        self.assertTrue(self.agent.busy)
+        self.session.dispatch(self.agent, "Then push the list", voice=True)
+
+    def shown(self):
+        return [text for _, text in self.agent.notes]
+
+    def test_interrupting_says_which_queued_message_was_not_sent(self):
+        dropped = self.session.conductor.interrupt(self.agent)
+        self.assertEqual(dropped, ["Then push the list"])
+        self.assertFalse(self.agent.pending_prompts, "stopping still stops it from running")
+        self.assertTrue(any("Not sent" in text and "push the list" in text for text in self.shown()))
+
+    def test_an_agent_that_dies_says_what_it_never_got(self):
+        self.session.events.put(("engine", self.agent.id, "exit", 1))
+        self.session.update()
+        self.assertTrue(any("stopped unexpectedly: Then push the list" in text for text in self.shown()))
+
+    def test_nothing_queued_means_nothing_said(self):
+        self.agent.pending_prompts.clear()
+        self.assertEqual(self.session.conductor.interrupt(self.agent), [])
+        self.assertFalse(any("Not sent" in text for text in self.shown()))
+
+
 class Fleet(unittest.TestCase):
     def setUp(self):
         self.session = FakeSession(arguments(cwd=folder(self)))

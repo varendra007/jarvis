@@ -37,7 +37,7 @@ def arguments():
     parser.add_argument("--speech-backend", choices=("auto", "speech", "dictation", "legacy", "whisper"), default="auto",
                         help="on-device recognizer (auto uses local Whisper when installed)")
     parser.add_argument("--listen", action="store_true",
-                        help="start ready for a request, and only if Jarvis is not already running")
+                        help="start ready for a request; if Jarvis is already running, bring it forward instead")
     parser.add_argument("--confirm-voice", action="store_true", help="review every dictated request before sending")
     parser.add_argument("--mic-test", action="store_true", help="open the local microphone and transcription check")
     parser.add_argument("--voice-test", action="store_true", help="play a short voice sample and exit")
@@ -91,10 +91,12 @@ def main():
         except OSError as problem:
             print(f"Could not mark Jarvis as running: {problem}", file=sys.stderr)
         else:
-            if running is None and args.listen:
+            if running is None:  # Two would share one microphone, and overwrite each other's notes.
                 handsfree.call(args.home)
-                print("Jarvis is already running.", file=sys.stderr)
-                return
+                if args.listen:
+                    print("Jarvis is already running.", file=sys.stderr)
+                    return
+                sys.exit("Jarvis is already running. Use that window, or quit it first.")
     locale.setlocale(locale.LC_ALL, "")
     os.environ.setdefault("ESCDELAY", "75")
     binary = None

@@ -117,14 +117,15 @@ class Conversation(unittest.TestCase):
         self.assertIn(("Jarvis", body), state.notes)
         self.assertEqual([item["text"] for item in self.spoken()], [summary])
 
-    def test_long_reply_without_a_complete_summary_stays_readable(self):
+    def test_long_reply_without_a_complete_summary_is_still_told_to_you(self):
         state = self.session
         engine, _ = self.connect_engine(Claude)
         state.input("Show the details")
         reply = "Here are the details.\n" + "An extended technical explanation. " * 10 + state.spoken_reply.opening
         engine.receive({"type": "result", "result": reply})
         self.assertIn(("Jarvis", reply), state.notes)
-        self.assertEqual([item["text"] for item in self.spoken()], ["I've put the full answer in the terminal."])
+        self.assertEqual([item["text"] for item in self.spoken()],
+                         ["Here are the details. An extended technical explanation. An extended technical explanation."])
 
     def test_verbose_mode_sends_the_original_prompt_to_the_engine(self):
         state = self.session

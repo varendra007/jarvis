@@ -49,6 +49,25 @@ class Running(unittest.TestCase):
         self.assertEqual((home / "running").read_text(), before)
 
 
+    def test_a_second_copy_started_by_hand_is_refused(self):
+        home = folder(self)
+        held = handsfree.claim(home)
+        self.addCleanup(held.close)
+        leader, follower = pty.openpty()
+        self.addCleanup(os.close, leader)
+        try:
+            process = subprocess.Popen(
+                [sys.executable, str(ROOT / "run-jarvis"), "--text-only", "--engine", "claude"],
+                stdin=follower, stdout=follower, stderr=subprocess.PIPE, cwd=str(folder(self)),
+                env=dict(os.environ, JARVIS_HOME=str(home)))
+        finally:
+            os.close(follower)
+        self.addCleanup(process.kill)
+        said = process.communicate(timeout=20)[1]
+        self.assertEqual(process.returncode, 1)
+        self.assertIn(b"Jarvis is already running", said)
+
+
 class Listening(unittest.TestCase):
     def session(self, **values):
         session = FakeSession(arguments(home=folder(self), **values))

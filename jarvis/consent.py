@@ -1,6 +1,7 @@
 """How a reply to something Jarvis asked is understood.
 
 - What destroys work or cannot be undone is approved in writing only: the keyboard, never a voice.
+- What sends something off this Mac takes a yes with the name in front, so that an "okay" nearby is not enough.
 - Anything else can be agreed to in your own words. A plain yes or no is understood here; anything longer is
   read by a one-shot Claude call with every tool switched off, and when that is in doubt nothing happens.
 - A reply without the name counts only right after the question, with nothing else making sound.
@@ -101,6 +102,7 @@ def command(names):
 
 
 GIT = r"\bgit\b[^\n;&|]*?(?<![\w-])"
+PERL_IN_PLACE = r"-[acfglnpsStTuUvwWX0-9]*i"  # Editing files in place. Not the i in -Ilib or -Mstrict.
 DESTRUCTIVE = tuple(re.compile(pattern, re.I) for pattern in (
     # Deleting, overwriting and moving files.
     command(r"rm|rmdir|unlink|shred|srm|trash|mv|cp|rsync|ditto|truncate|mkfs(?:\.\w+)?|sudo|kill|killall|pkill|"
@@ -108,7 +110,8 @@ DESTRUCTIVE = tuple(re.compile(pattern, re.I) for pattern in (
     r"\bfind\b.*\s-delete\b",
     r"(?<![-=<>|&])(?:[12&])?>(?![>&=])\s*(?![\"']?/dev/null\b)[\"']?[\w~/.$]",  # Redirecting over a file.
     r"(?<![\w.-])tee(?![\w-])(?![^\n;&|]*\s(?:-a|--append)\b)",
-    r"(?<![\w.-])(?:sed|perl)(?=\s)[^\n;&|]*\s-\w*i",
+    r"(?<![\w.-])sed(?=\s)[^\n;&|]*\s-\w*i",
+    rf"(?<![\w.-])perl(?=\s)[^\n;&|]*\s(?-i:{PERL_IN_PLACE})",
     r"(?<![\w.-])ln(?=\s)[^\n;&|]*\s-\w*f",
     r"(?<![\w.-])(?:unzip|tar\s+-?\w*x|curl\b[^\n;&|]*\s(?:-o|-O|--output|--remote-name)|wget\b[^\n;&|]*\s-O)",
     r"\b(?:rmtree|os\.remove|os\.unlink|os\.replace|os\.rename|shutil\.move|unlinkSync|rmSync|writeFileSync)\b",
@@ -162,15 +165,70 @@ def destructive(title, details, cwd=None):
     return any(pattern.search(lines) for pattern in DESTRUCTIVE)
 
 
+# --- What leaves this Mac -----------------------------------------------------------------------------------
+
+# Read from the text of a command, so this can miss what a script or a program does inside itself.
+LEAVING = tuple(re.compile(pattern, re.I) for pattern in (
+    # Code and its hosting.
+    r"\bgit\b(?:\s+(?:-[cC]\s+\S+|--?[\w-]+(?:=\S+)?))*\s+(?:push|send-email)(?![\w-])",
+    r"(?<![\w.-])gh\s+(?:pr|issue|release|repo|gist|workflow|run|secret|variable|label)\s+(?:create|merge|comment|"
+    r"review|close|reopen|edit|ready|upload|run|rerun|cancel|set|fork|sync|rename|archive|enable|disable|transfer|"
+    r"lock)(?![\w-])",
+    r"(?<![\w.-])gh\s+api\b[^\n]*\s(?:(?:-X|--method)[\s=]*(?!GET\b)\w+|(?-i:-[fF])\b|--(?:raw-)?field\b|--input\b)",
+    # Deploying and publishing.
+    r"(?<![\w.-])kubectl\b[^\n;&|]*\s(?:apply|create|patch|replace|scale|rollout|set|edit|annotate|label|exec|cp|run|"
+    r"expose|drain|cordon|uncordon|taint|autoscale)(?![\w-])",
+    r"(?<![\w.-])helm\b[^\n;&|]*\s(?:install|upgrade|rollback|push)(?![\w-])",
+    r"(?<![\w.-])(?:terraform|tofu|pulumi|cdk|serverless|sls|sam|fly|flyctl|wrangler|firebase|netlify|vercel|heroku|"
+    r"amplify|railway|supabase|gcloud|az)\b[^\n;&|]*\s(?:apply|up|deploy|publish|release|promote|push)(?![\w-])",
+    r"(?<![\w.-])(?:vercel|netlify)\b[^\n;&|]*\s--prod\b",
+    r"(?<![\w.-])(?:npm|yarn|pnpm|cargo|poetry|twine|gem|docker|podman|mvn|gradle|nuget)\b[^\n;&|]*"
+    r"\s(?:publish|push|upload|deploy)(?![\w-])",
+    r"(?<![\w.-])(?:npm|yarn|pnpm|make|just|rake)\s+(?:run\s+)?[\w:-]*(?:deploy|publish|release)",
+    r"(?<![\w.-])(?:\./|(?:ba|z)?sh\s+)[\w./-]*(?:deploy|publish|release)",
+    r"(?<![\w.-])aws\b[^\n;&|]*\s(?:s3\s+(?:cp|mv|sync)\b[^\n;&|]*\ss3://|"
+    r"[\w-]+\s+(?:create|update|put|send|publish|invoke|start|run|attach|register|modify|tag)-[\w-]+)",
+    r"(?<![\w.-])gsutil\b[^\n;&|]*\s(?:cp|mv|rsync)\b[^\n;&|]*\sgs://",
+    # Sending over the network.
+    r"(?<![\w.-])curl\b[^\n]*\s(?:(?-i:-[a-zA-Z]*[dFT])|--data(?:-\w+)?\b|--form(?:-string)?\b|--json\b|"
+    r"--upload-file\b|(?:-X|--request)[\s=]*(?:POST|PUT|PATCH|DELETE)\b)",
+    r"(?<![\w.-])wget\b[^\n]*\s--(?:post-data|post-file|body-data|body-file|method)\b",
+    r"(?<![\w./-])(?:scp|sftp|ssh|nc|ncat|telnet|ftp|sendmail|mail|mutt)(?=\s)",
+    r"\b(?:requests|httpx|axios)\.(?:post|put|patch|delete)\(|\bmethod[\"']?\s*[:=]\s*[\"'](?:POST|PUT|PATCH|DELETE)\b"
+    r"|\bsmtplib\b|\bosascript\b[^\n]*\bsend\b",
+))
+# A tool from a connected service is taken to change something there unless its name says it only reads.
+TOOL_READS = {"get", "list", "search", "read", "describe", "find", "fetch", "view", "show"}
+
+
+def leaves(title, details):
+    """Whether allowing an engine's request would send something off this Mac, or change something elsewhere."""
+    if title == "Network access":
+        return True
+    if title.startswith("Use mcp__"):
+        name = re.sub(r"([a-z])([A-Z])", r"\1 \2", title.split("__", 2)[-1]).lower()
+        return not title.startswith("Use mcp__jarvis__") and re.split(r"[^a-z]+", name)[0] not in TOOL_READS
+    # Only what runs: the content of a file being written is not a command.
+    if title != "Run a command" and (not title.startswith("Use ") or title in
+                                     {"Use Write", "Use Edit", "Use NotebookEdit"}):
+        return False
+    lines = str(details).replace("\\n", "\n").replace("\\t", " ").replace('\\"', '"').replace("\\\n", " ")
+    return any(pattern.search(lines) for pattern in LEAVING)
+
+
 def hint(approval):
     """How to answer, for the screen."""
     if approval.destructive:
         return "Needs writing: press F5 or type yes · say “no” to decline"
+    if approval.leaving:
+        return "Leaves your Mac: say “Jarvis, yes” or press F5 · say “no” to decline"
     return "Say “yes” or “no” · F5 approves"
 
 
 NEEDS_WRITING = "That can destroy work, so I need it in writing. Press F5 or type yes. You can still say no."
 NEEDS_NAME = "I wasn't sure that was for me. Start with Jarvis, or type your answer."
+# Said aloud, so it must never put the name and a yes side by side: Jarvis could hear itself.
+NEEDS_JARVIS = "That sends something off your Mac, so say my name when you agree, or press F5."
 
 
 # --- Longer replies -----------------------------------------------------------------------------------------

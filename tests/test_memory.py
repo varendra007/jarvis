@@ -1,9 +1,38 @@
 import json
 import unittest
 
-from jarvis.memory import Memory
+from jarvis.memory import Memory, Store
 
 from support import FakeSession, arguments, folder
+
+
+class Edited(unittest.TestCase):
+    """Files changed by hand while Jarvis is running."""
+
+    def setUp(self):
+        self.root = folder(self)
+        self.store = Store(self.root)
+        self.path = self.root / "config.json"
+
+    def test_a_setting_edited_by_hand_is_read_and_kept(self):
+        self.store.write("config.json", {"mode": "home"})
+        self.path.write_text('{"mode": "home", "watch_minutes": 9}')
+        self.assertEqual(self.store.read("config.json", {})["watch_minutes"], 9)
+        self.store.write("config.json", {**self.store.read("config.json", {}), "mode": "work"})
+        self.assertEqual(json.loads(self.path.read_text()), {"mode": "work", "watch_minutes": 9})
+
+    def test_a_half_saved_edit_keeps_the_last_good_settings(self):
+        self.store.write("config.json", {"mode": "work"})
+        for broken in ('{"mode": "ho', '["not", "settings"]'):
+            self.path.write_text(broken)
+            self.assertEqual(self.store.read("config.json", {}), {"mode": "work"})
+        self.path.write_text('{"mode": "home"}')
+        self.assertEqual(self.store.read("config.json", {}), {"mode": "home"})
+
+    def test_a_removed_file_goes_back_to_the_defaults(self):
+        self.store.write("config.json", {"mode": "work"})
+        self.path.rename(self.root / "elsewhere.json")
+        self.assertEqual(self.store.read("config.json", {}), {})
 
 
 class Notes(unittest.TestCase):

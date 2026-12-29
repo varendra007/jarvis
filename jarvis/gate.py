@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import time
+import uuid
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -75,6 +76,7 @@ class Action:
     text: str = ""  # What would be typed.
     keys: str = ""  # Such as "cmd+t".
     request: str = ""  # Your words that led to this.
+    expect: str = ""  # Text the window should show once it has worked.
 
     @property
     def site(self):
@@ -205,10 +207,17 @@ class Gate:
 
     def record(self, action, outcome):
         memory = self.session.memory
-        entry = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "kind": action.kind, "app": action.app,
+        entry = {"id": uuid.uuid4().hex, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "kind": action.kind, "app": action.app,
                  "site": action.site, "target": action.target(), "asked": " ".join(action.request.split())[:200],
                  "outcome": outcome}
         memory.write(LOG, [*memory.read(LOG, []), entry][-KEPT:])
+        return entry["id"]
+
+    def settle(self, entry_id, outcome):
+        """Say what became of something already recorded."""
+        memory = self.session.memory
+        memory.write(LOG, [{**item, "outcome": outcome} if item.get("id") == entry_id else item
+                           for item in memory.read(LOG, [])])
 
     def recent(self, limit=20):
         lines = []

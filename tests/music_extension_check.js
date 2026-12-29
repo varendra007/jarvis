@@ -18,10 +18,12 @@ function page({ paused = true, time = 0, song = "blob:one" } = {}) {
     pause() { this.paused = true; events.push("paused"); },
   };
   let clock = 1000000;
-  const controller = createController({ video: () => player, later: (run) => waiting.push(run), now: () => clock });
+  const skips = [];
+  const controller = createController({ video: () => player, later: (run) => waiting.push(run), now: () => clock,
+                                        skip: () => skips.push(player.paused) });
   const deliver = () => { while (events.length) controller[events.shift()](); };
   return {
-    player, controller,
+    player, controller, skips,
     now: () => clock,
     order(mode, extra = {}) {
       controller.apply({ mode, volume: null, stop: 0, ...extra });
@@ -77,6 +79,30 @@ const rules = {
     assert(it.player.paused);
     it.order("idle");
     assert(!it.player.paused && it.player.volume === 0.8);
+  },
+  "goes to the next song once, and only for a fresh request"() {
+    const it = page({ paused: false });
+    it.order("idle", { skip: it.now() });
+    it.order("idle", { skip: it.now() });
+    assert.deepStrictEqual(it.skips, [false]);
+    it.order("idle", { skip: it.now() - 40000 });
+    assert(it.skips.length === 1);
+  },
+  "keeps a skip until the talking is over"() {
+    const it = page({ paused: false });
+    it.order("idle");
+    it.order("quiet");
+    it.order("quiet", { skip: it.now() });
+    assert(it.skips.length === 0 && it.player.paused, "not over Jarvis");
+    it.order("idle", { skip: it.now() });
+    assert.deepStrictEqual(it.skips, [false], "given back, then skipped");
+  },
+  "drops a skip once you stop the music"() {
+    const it = page({ paused: false });
+    it.order("quiet");
+    it.order("quiet", { skip: it.now() });
+    it.order("idle", { skip: it.now(), stop: it.now() });
+    assert(it.skips.length === 0 && it.player.paused);
   },
   "plays at Jarvis's volume and gives yours back"() {
     const it = page();

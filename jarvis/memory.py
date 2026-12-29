@@ -9,10 +9,49 @@ from pathlib import Path
 SESSION_LIMIT = 60
 JOURNAL_LIMIT = 300
 NOTE_LIMIT = 4000  # Characters of each kind of note handed to an agent.
+APPROVAL_LIMIT, APPROVAL_DAYS = 200, 7  # The record of what you approved is short and short-lived.
+# Commands can carry keys and passwords, which have no place in that record.
+CREDENTIALS = re.compile(
+    r"(?i)((?:authorization|token|passw(?:or)?d|secret|api[-_]?key)[\w-]*[\"']?\s*[=:\s]\s*[\"']?(?:(?:bearer|basic)\s+)?"
+    r"|bearer\s+|(?:^|\s)(?:-u|--user)\s+[^\s:]+:|://[^\s/:@]*:)([^\s\"'@]+)")
+KEYS = re.compile(r"\b(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|xox[abpr]-[\w-]{10,}|AKIA[0-9A-Z]{16})\b")
+
+
+def redact(text):
+    return KEYS.sub("[hidden]", CREDENTIALS.sub(r"\1[hidden]", text))
 
 
 def slug(workspace):
     return "".join(re.findall(r"[a-z0-9]+", workspace.lower())) or "general"
+
+
+# The closing lines agents are asked for. They are what the next agent needs, so they are what the board keeps.
+LABEL = re.compile(r"\s*(?:(?:[-*+>]|#{1,6})\s+)?[*_]*(Changed|Checked|Open)[*_]*\s*:[*_]*\s*(.*)$", re.I)
+ITEM = re.compile(r"\s*(?:[-*+]|\d{1,2}[.)])\s+(.*)")
+
+
+def handoff(report):
+    """What a report says was changed, checked and left open, by label. The last of each label counts."""
+    found, current = {}, ""
+    for line in report.splitlines():
+        label, item = LABEL.match(line), ITEM.match(line)
+        if label:
+            current = label[1].lower()
+            found[current] = [label[2]] if label[2].strip() else []
+        elif current and item:
+            found[current].append(item[1])
+        elif line.strip():
+            current = ""
+    return {name: "; ".join(" ".join(part.split()) for part in parts) for name, parts in found.items() if parts}
+
+
+def board_entry(summary, report=""):
+    parts = handoff(report)
+    if not parts:
+        return " ".join(summary.split())[:400]
+    opening = " ".join(summary.split("\n\n")[0].split())[:120]
+    return " | ".join([opening, *(f"{name.title()}: {parts[name][:150]}"
+                                  for name in ("changed", "checked", "open") if name in parts)])
 
 
 def stamp():
@@ -25,18 +64,33 @@ class Store:
     def __init__(self, root=None):
         self.root = Path(root) if root else None
         self.cache = {}
+        self.stamps = {}  # What each file looked like when it was last read or written.
+
+    def stamp(self, name):
+        """Changes when someone else writes, replaces or removes the file."""
+        try:
+            found = (self.root / name).stat()
+        except OSError:
+            return None
+        return found.st_mtime_ns, found.st_size, found.st_ino
 
     def read(self, name, default):
-        if name in self.cache:
+        """The file as it is now, so that what is edited by hand is not overwritten or ignored."""
+        stamp = self.stamp(name) if self.root else None
+        if name in self.cache and self.stamps.get(name) == stamp:
             return self.cache[name]
         value = default
-        if self.root:
+        if stamp:
             try:
                 text = (self.root / name).read_text(encoding="utf-8")
                 value = json.loads(text) if name.endswith(".json") else text
+                if isinstance(default, (dict, list)) and not isinstance(value, type(default)):
+                    raise ValueError
             except (OSError, ValueError):
-                pass
+                # Perhaps saved half way through an edit: keep what was read before, and look again.
+                return self.cache.get(name, default)
         self.cache[name] = value
+        self.stamps[name] = stamp
         return value
 
     def write(self, name, value):
@@ -51,6 +105,7 @@ class Store:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(text)
         os.replace(str(staging), str(path))
+        self.stamps[name] = self.stamp(name)
 
 
 class Memory(Store):
@@ -122,12 +177,26 @@ class Memory(Store):
         self.write("tasks.json", everything)
         return matches[0]["text"]
 
+    # What you allowed and refused ------------------------------------------------
+
+    def decided(self, who, what, allowed):
+        entries = self.decisions()
+        entries.append({"at": time.time(), "who": who, "allowed": bool(allowed),
+                        "what": redact(" ".join(what.split()))[:200]})
+        self.write("approvals.json", entries[-APPROVAL_LIMIT:])
+
+    def decisions(self, since=0):
+        """Oldest first. Anything past its keeping time is left out, and dropped at the next write."""
+        since = max(since, time.time() - APPROVAL_DAYS * 86400)
+        return [entry for entry in self.read("approvals.json", [])
+                if isinstance(entry, dict) and entry.get("at", 0) >= since]
+
     # What agents reported, and what happened -------------------------------------
 
-    def post(self, workspace, agent, summary):
+    def post(self, workspace, agent, summary, report=""):
         name = f"projects/{slug(workspace)}/board.md"
         lines = self.read(name, "").splitlines()[-39:]
-        lines.append(f"- [{stamp()}] {agent}: {' '.join(summary.split())[:400]}")
+        lines.append(f"- [{stamp()}] {agent}: {board_entry(summary, report)}")
         self.write(name, "\n".join(lines) + "\n")
 
     def board(self, workspace, limit=8):

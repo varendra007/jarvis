@@ -2,7 +2,8 @@
 //  - Jarvis never starts music here. starter.js does, and only after you said yes.
 //  - It pauses while Jarvis or you are talking, and gives back only what it paused itself.
 //  - "Stop the music" pauses it and forgets it. A pause you make stays.
-function createController({ video, later = (run) => setTimeout(run, 700), changed = () => {}, now = Date.now }) {
+function createController({ video, later = (run) => setTimeout(run, 700), changed = () => {}, now = Date.now,
+                            skip = () => {} }) {
   let held = null;          // "user" or "jarvis": music Jarvis paused and may give back.
   let started = false;      // Playing now because of Jarvis.
   let userPaused = false;
@@ -11,6 +12,8 @@ function createController({ video, later = (run) => setTimeout(run, 700), change
   let stopped = 0;
   let mode = null;
   let level = null;         // The volume you had, while Jarvis's is in use.
+  let skipped = 0;
+  let skipDue = false;      // The next song was asked for and not yet given.
 
   const playing = (player) => !player.paused && !player.ended;
 
@@ -50,6 +53,21 @@ function createController({ video, later = (run) => setTimeout(run, 700), change
     changed();
   }
 
+  function follow(player, order) {
+    // Act when the mode changes, never again and again, so that what you do in between stands.
+    if (order.mode === mode) return;
+    mode = order.mode;
+    if (mode === "quiet") {
+      if (playing(player)) pause(player, started ? "jarvis" : "user");
+    } else if (mode === "play") {
+      if (held) play(player, held === "jarvis", order.volume);
+    } else {  // "idle", or "off": Jarvis has no music of its own going.
+      if (held === "user") play(player, false);
+      else if (playing(player) && started) pause(player, "jarvis");
+      if (mode === "off") held = null;
+    }
+  }
+
   return {
     apply(order) {
       const player = video();
@@ -60,23 +78,23 @@ function createController({ video, later = (run) => setTimeout(run, 700), change
         if (playing(player)) pause(player, null);
         held = null;
         started = false;
+        skipDue = false;
       }
-      // Act when the mode changes, never again and again, so that what you do in between stands.
-      if (order.mode === mode) return;
-      mode = order.mode;
-      if (mode === "quiet") {
-        if (playing(player)) pause(player, started ? "jarvis" : "user");
-      } else if (mode === "play") {
-        if (held) play(player, held === "jarvis", order.volume);
-      } else {  // "idle", or "off": Jarvis has no music of its own going.
-        if (held === "user") play(player, false);
-        else if (playing(player) && started) pause(player, "jarvis");
-        if (mode === "off") held = null;
+      if (order.skip > skipped && now() - order.skip < 30000) {
+        skipped = order.skip;
+        skipDue = true;
+      }
+      follow(player, order);
+      // A song held back for talking is skipped when it is given back, so the next one does not start over it.
+      if (skipDue && !held && mode !== "quiet") {
+        skipDue = false;
+        if (now() - skipped < 60000) skip();
       }
     },
 
     // You asked for music: whatever held it back before no longer counts.
     forget() {
+      skipDue = false;
       held = null;
       userPaused = false;
     },
@@ -139,7 +157,8 @@ function createController({ video, later = (run) => setTimeout(run, 700), change
 
     status() {
       const player = video();
-      return { playing: !!player && playing(player), userPaused, track: !!(player && player.currentSrc) };
+      return { playing: !!player && playing(player), userPaused, held: !!held,
+               track: !!(player && player.currentSrc) };
     },
   };
 }

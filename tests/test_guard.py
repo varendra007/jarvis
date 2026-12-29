@@ -1,9 +1,11 @@
 import json
+import os
 import shlex
 import subprocess
 import unittest
+from unittest import mock
 
-from jarvis import guard
+from jarvis import consent, guard
 from jarvis.engines import Claude, Options
 
 from support import FakeSession, arguments, folder
@@ -38,6 +40,7 @@ ASKS = (
     "kubectl delete pod x", "aws s3 rm s3://b/k", "aws ec2 terminate-instances --instance-ids i", "terraform apply",
     "helm uninstall x", "gh repo delete o/r --yes", "gh api -X DELETE repos/o/r", "docker rm -f c",
     "docker compose down -v", "npm publish", "make clean",
+    'echo > "$PWD/old.txt"', 'cd "$PWD/full" && echo > old.txt', 'HOME=$(pwd); echo > "$HOME/old.txt"',
     "psql -c 'DROP TABLE users'", "psql <<'EOF'\ndelete from users;\nEOF",
     "python3 -c \"import shutil; shutil.rmtree('a')\"", "python3 - <<'EOF'\nimport os\nos.remove('old.txt')\nEOF",
     "python3 - <<'EOF'\nopen('old.txt', 'w').write('')\nEOF",
@@ -55,6 +58,8 @@ QUIET = (
     "git checkout -b topic", "git switch -c topic", "git reset", "git reset -- old.txt", "git restore --staged old.txt",
     "git push -u origin topic", "git stash && git stash pop", "git add -A", "git rm --cached old.txt",
     "docker run --rm -it img sh", "kubectl get pods", "gh pr create --title 'remove x' --body b", "npm test",
+    "perl -Ilib t/a.pl", "perl -Mstrict -e 'print 1'", 'echo x > "$PWD/new.txt"',
+    'cd "$PWD/full" && echo x > new.txt',
     "cp other.txt new.txt", "cp -r full newdir", "tar -xf a.tar -C newdir", "tar -czf new.tgz full",
     "curl -o new.html https://example.com", "kill -0 123", "find . -name '*.txt' -exec grep x {} +", "./deploy.sh",
     "echo a | tee -a old.txt", "unzip -l a.zip", "python3 -m unittest discover -s tests",
@@ -108,6 +113,17 @@ class Narrow(unittest.TestCase):
         for command in (f"echo y > {scratch}/note", f"./gen.py > {scratch}/note"):
             self.assertFalse(self.destroys(command), command)
         self.assertTrue(self.destroys(f"rm {scratch}/../old.txt", scratch=str(scratch)))
+
+    def test_your_home_folder_is_followed(self):
+        with mock.patch.dict(os.environ, {"HOME": str(self.cwd)}):
+            self.assertFalse(self.destroys('echo x > "$HOME/new.txt"'))
+            self.assertTrue(self.destroys('echo x > "${HOME}/.env"'))
+            self.assertTrue(self.destroys('cd "$HOME/full" && echo x > ../.env'))
+
+    def test_perl_is_typed_approval_only_when_it_edits_in_place(self):
+        for command, expected in (("perl -pi -e s/x/y/ a", True), ("perl -i.bak -pe s/x/y/ a", True),
+                                  ("perl -Ilib t/a.pl", False), ("perl -Mstrict -e 'print 1'", False)):
+            self.assertIs(consent.destructive("Run a command", command), expected, command)
 
     def test_writing_a_whole_file_asks_only_when_something_would_be_lost(self):
         (self.cwd / "empty").write_text("")

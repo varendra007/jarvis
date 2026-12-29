@@ -279,6 +279,31 @@ class Remote(unittest.TestCase):
         self.phone.receive({"type": "answer", "request": number, "allow": True})
         self.assertEqual(answers, [True])
 
+    def test_a_bare_yes_on_the_phone_sends_nothing_off_the_mac(self):
+        self.session.in_background = lambda run: run()
+        self.session.judge = lambda question, details, said: ("approve", False)
+        answers = []
+        request = Approval(("test", "push"), "Use Bash", "git push origin main", answers.append)
+        self.session.enqueue(request, self.brain)
+        self.session.front_changed_at = float("-inf")
+        self.assertIn("off your Mac", self.phone.request_view(request)["warning"])
+        for said in ("yes", "okay go ahead", "yes go ahead and push it to the server"):
+            self.listen()
+            self.say(said)
+            self.session.update()
+            self.assertEqual(answers, [], said)
+        self.listen()
+        self.say("Jarvis, yes")
+        self.assertEqual(answers, [True])
+
+    def test_a_tap_still_sends_what_leaves_the_mac(self):
+        answers = []
+        request = Approval(("test", "push"), "Use Bash", "git push origin main", answers.append)
+        self.session.enqueue(request, self.brain)
+        self.session.front_changed_at = float("-inf")
+        self.phone.receive({"type": "answer", "request": self.phone.request_view(request)["id"], "allow": True})
+        self.assertEqual(answers, [True])
+
     def skipped(self):
         """The phone could not play what it was saying, or did not try."""
         self.phone.receive({"type": "spoken", "id": self.phone.saying[0]})

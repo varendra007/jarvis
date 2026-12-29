@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>local.jarvis.calendar</string>
+    <key>CFBundleName</key>
+    <string>Jarvis Calendar</string>
+    <key>CFBundleExecutable</key>
+    <string>JarvisCalendar</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSCalendarsUsageDescription</key>
+    <string>Jarvis reads when your next meetings start, to warn you before them.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>Jarvis reads when your next meetings start, to warn you before them.</string>
+</dict>
+</plist>

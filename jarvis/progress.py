@@ -1,15 +1,26 @@
 """What you hear while work is going on: what stage it is at, how long it has taken and, going by earlier
-work, how long it takes. In plain words and as one assistant: who does which part stays behind the scenes."""
+work, how long it takes. In plain words and as one assistant: who does which part stays behind the scenes.
 
+Each finished job is also measured: time and tokens per step, what a second look found and whether you
+came back to correct it. The last of these is a guess from your wording, or from an undo."""
+
+import re
 import statistics
 import time
+import uuid
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 FIRST_WORD = 60  # Quiet seconds before the first "still on it".
 LONGEST_WAIT = 240  # The pause doubles each time, up to this.
 MEASURED = 3  # Finished pieces of work needed before a time is mentioned.
 KEPT = 100
+MEASURES = "measures.json"
+TOKENS = ("fresh", "cached", "output")
+# How a next request usually starts, or what it says, when the last piece of work missed.
+CORRECTION = re.compile(
+    r"^\W*(?:no\b|nope\b|wrong\b|actually\b|that.?s not\b|not what\b)|\b(?:still (?:broken|failing|wrong|not)|"
+    r"does(?:n.t| not) work|is(?:n.t| not) working|you (?:missed|forgot|broke)|that.?s wrong|redo)\b", re.I)
 
 STAGES = {  # What is said on entering a stage. A stage without a line passes quietly.
     "think": "I'm working out the approach first.",
@@ -49,6 +60,17 @@ class Job:
     said_at: float
     stage: str = "work"
     wait: float = FIRST_WORD
+    steps: list = field(default_factory=list)  # Those already over.
+    since: float = 0.0  # When the current step began.
+    tokens: dict = field(default_factory=dict)  # Used in the current step.
+
+    def close(self, now):
+        """File the current step, unless nothing happened in it."""
+        seconds = round(now - (self.since or self.started))
+        if seconds or any(self.tokens.values()):
+            self.steps.append({"stage": self.stage, "seconds": seconds,
+                               **{name: self.tokens.get(name, 0) for name in TOKENS}})
+        self.since, self.tokens = now, {}
 
 
 class Progress:
@@ -56,6 +78,7 @@ class Progress:
         self.session = session
         self.jobs = {}  # By the id of the agent doing the work.
         self.line = ""  # The update waiting to be spoken; a newer one replaces it.
+        self.done = {}  # By agent id: (memory, measure) of the last job, until your next request to it.
 
     def start(self, agent, kind="solo"):
         if agent.id not in self.jobs:
@@ -66,7 +89,7 @@ class Progress:
         if self.jobs.pop(agent.id, None) and not self.jobs:
             self.unsay()
 
-    def finish(self, agent):
+    def finish(self, agent, review=""):
         """The work is done: remember how long it took."""
         job = self.jobs.get(agent.id)
         if not job:
@@ -74,7 +97,48 @@ class Progress:
         memory = self.session.memory_for(agent.mode)
         memory.write("durations.json", [*memory.read("durations.json", []), {
             "workspace": job.workspace, "kind": job.kind, "seconds": round(time.monotonic() - job.started)}][-KEPT:])
+        now = time.monotonic()
+        job.close(now)
+        measure = {"id": uuid.uuid4().hex, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "agent": agent.label,
+                   "workspace": job.workspace, "kind": job.kind, "seconds": round(now - job.started),
+                   "steps": job.steps, "review": review or "none", "corrected": False}
+        memory.write(MEASURES, [*memory.read(MEASURES, []), measure][-KEPT:])
+        self.done[agent.id] = (memory, measure["id"])
         self.drop(agent)
+
+    def spent(self, agent, used):
+        """Count tokens towards the step under way, including a second model's."""
+        pair = self.session.pairs.of(agent)
+        deep = self.session.research.deep
+        if pair:
+            agent = pair.lead
+        elif deep and agent.id in deep["drafts"]:
+            agent = deep["lead"]
+        job = self.jobs.get(agent.id)
+        if job:
+            for name in TOKENS:
+                job.tokens[name] = job.tokens.get(name, 0) + used.get(name, 0)
+
+    def followed(self, agent, text=None):
+        """Your next request to an agent, or an undo (no text): was its last work being put right?"""
+        if agent.id not in self.done:
+            return
+        memory, wanted = self.done.pop(agent.id)
+        if text is None or CORRECTION.search(text):
+            memory.write(MEASURES, [{**item, "corrected": True} if item["id"] == wanted else item
+                                    for item in memory.read(MEASURES, [])])
+
+    def measured(self, limit=5):
+        """The last few jobs, for the screen."""
+        lines = []
+        for item in self.session.memory.read(MEASURES, [])[-limit:]:
+            tokens = sum(step[name] for step in item["steps"] for name in ("fresh", "output"))
+            steps = ", ".join(f"{step['stage']} {step['seconds']}s/{step['fresh'] + step['output']}"
+                              for step in item["steps"])
+            corrected = ", you corrected it" if item["corrected"] else ""
+            lines.append(f"{item['at']} {item['agent']} {item['workspace']}: {item['seconds']}s, {tokens} new "
+                         f"tokens, review {item['review']}{corrected} ({steps})")
+        return "\n".join(lines) or "No finished jobs have been measured yet."
 
     def usual(self, workspace, kind):
         """How long this kind of work has taken, in seconds, or None with too little to go by."""
@@ -93,6 +157,7 @@ class Progress:
         job = self.jobs.get(agent.id)
         if not job or job.stage == stage:
             return
+        job.close(time.monotonic())
         job.stage, job.wait = stage, FIRST_WORD
         line = STAGES.get(stage)
         if line and stage == "think":

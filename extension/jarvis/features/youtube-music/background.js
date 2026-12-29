@@ -5,6 +5,7 @@
   let order = null;
   let asking = false;
   let noise = false;  // Another tab is making sound, so a spoken "yeah" may not be yours.
+  let skipSent = 0;
 
   const sleep = (milliseconds) => new Promise((done) => setTimeout(done, milliseconds));
 
@@ -13,6 +14,7 @@
     const asked = states.filter((state) => state.started).sort((a, b) => b.started - a.started)[0] || {};
     return {
       api: 2,  // What this extension understands. Jarvis asks you to reload an older one.
+      skips: true,  // It can go to the next song.
       started: asked.started,
       result: asked.result,
       playing: states.some((state) => state.playing),
@@ -23,11 +25,19 @@
   }
 
   // Only one page is asked to start music: the installed app if it is open, and one with a song in it first.
+  // Only one is asked for the next song, once: the one playing, else the one paused for talking.
   function deliver(next) {
     const ports = [...pages.keys()];
-    const rank = (port) => (pages.get(port).app ? 2 : 0) + (pages.get(port).track ? 1 : 0);
-    const starter = [...ports].sort((a, b) => rank(b) - rank(a))[0];
-    for (const port of ports) port.postMessage({ ...next, start: port === starter ? next.start : null });
+    const best = (rank) => [...ports].sort((a, b) => rank(pages.get(b)) - rank(pages.get(a)))[0];
+    const starter = best((state) => (state.app ? 2 : 0) + (state.track ? 1 : 0));
+    const skipper = next.skip > skipSent
+      ? best((state) => (state.playing ? 4 : 0) + (state.held ? 2 : 0) + (state.track ? 1 : 0))
+      : undefined;
+    if (skipper) skipSent = next.skip;
+    for (const port of ports) {
+      port.postMessage({ ...next, start: port === starter ? next.start : null,
+                         skip: port === skipper ? next.skip : 0 });
+    }
   }
 
   async function post(body) {

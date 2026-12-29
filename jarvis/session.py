@@ -12,10 +12,12 @@ from pathlib import Path
 from . import audio, commands, consent, handsfree, mac
 from .agents import Agent, Fleet
 from .brain import Brain, with_rules
+from .briefing import LONGEST, Briefings, from_report, headline, pieces
 from .conductor import Conductor, Refusal
 from .engines import ENGINES, Approval, Options, Questions, user_said
 from .gate import Gate
 from .hands import Hands
+from .meetings import Meetings
 from .memory import Memory, Store
 from .mind import Mind
 from .pair import Pairs, Step
@@ -25,6 +27,7 @@ from .research import Research
 from .schedule import Schedule
 from .screensaver import ASK as MUSIC_QUESTION, ScreenSaver
 from .speech import SpokenReply, gist, plain
+from .undo import Undo
 from .usage import Ledger
 from .workspaces import Workspaces
 
@@ -221,16 +224,20 @@ class Session:
         self.ledger = Ledger()
         self.progress = Progress(self)
         self.pairs = Pairs(self)
+        self.undo = Undo(self)
         self.research = Research(self)
         self.schedule = Schedule(self)
         self.gate = Gate(self)
         self.hands = Hands(self)
         self.mind = Mind(self)
         self.phone = Phone(self)  # Listens only once the launcher starts it.
+        self.meetings = Meetings(self)
         # Without a home folder (tests and previews) nothing is written for later runs.
         self.saved_to = getattr(args, "home", None)
         self.home = Path(self.saved_to or Path.home() / ".jarvis")
         self.config = Store(self.saved_to)
+        self.briefings = Briefings(self.config)
+        self.last_said = ""
         self.mode = getattr(args, "mode", "") or self.config.read("config.json", {}).get("mode", "home")
         self.next_mode = ""
         self.memories = {}
@@ -268,6 +275,7 @@ class Session:
         self.question_line = ""  # The words that ask the question at hand.
         self.unheard = set()  # Lines asking for a yes that you did not get to hear.
         self.failed = None  # The playback that stopped on an error.
+        self.urgent = ""  # A line that does not wait for a pending question to be answered.
         self.chrome_audio = False
         self.screensaver = ScreenSaver(self)
         self.talk_over = False  # Whether the sentence being spoken can be talked over.
@@ -421,6 +429,29 @@ class Session:
             self.audio_queue.append(job)
         self.pump_speech()
 
+    def busy_hearing(self):
+        """Whether this is a bad moment for something urgent: you are being asked, or are answering."""
+        return (self.awaiting() or self.transcribing or self.review or self.mic_test or self.screensaver.asking
+                or (self.playing and self.playing[2]) or any(job[1] for job in self.audio_queue)
+                or (self.requests and self.expecting_reply()))
+
+    def heads_up(self, text):
+        """Say something that cannot wait for a pending question to be answered. It asks nothing, so a reply
+        to it without the name is not taken as the answer to that question."""
+        self.asked_at = float("-inf")
+        if self.phone.speaks(text, False, False) or not (self.voice and self.audio):
+            return
+        self.urgent = text
+        asked = sum(1 for job in self.audio_queue if job[1])  # Questions keep their place in front.
+        self.audio_queue.insert(asked, (text, False, None))
+        self.pump_speech()
+
+    def tell(self, text):
+        """Say something that may be long, a few sentences at a time, so that it can be stopped and a
+        question can be asked part of the way through."""
+        for piece in pieces(text):
+            self.speak(piece)
+
     def speech_pause(self):
         value = self.config.read("config.json", {}).get("speech_pause_seconds", SPEECH_PAUSE)
         usable = isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0
@@ -449,11 +480,13 @@ class Session:
         if self.playing or not self.audio_queue or not self.voice or not self.audio:
             return
         text, prompt, path = self.audio_queue[0]
-        if self.requests and not prompt:
+        if self.requests and not prompt and text != self.urgent:
             return
         if not path and not self.my_turn():  # The sound that says it is listening does not wait.
             return
         self.audio_queue.popleft()
+        if text == self.urgent:
+            self.asked_at = float("-inf")
         self.audio_id += 1
         self.playing = (self.audio_id, text, prompt)
         self.speaking = True
@@ -571,9 +604,9 @@ class Session:
 
     def pump_announcements(self):
         if (self.announcements and not (self.playing or self.audio_queue or self.phone.talking
-                                        or self.awaiting() or self.transcribing
+                                        or self.awaiting() or self.transcribing or self.mic_in_use  # A call.
                                         or self.requests or self.screensaver.asking or self.review or self.mic_test)):
-            self.speak(self.announcements.popleft())
+            self.tell(self.announcements.popleft())
 
     def awaiting(self):
         """Whether Jarvis is holding its tongue for what you are about to say. In a conversation it may
@@ -622,6 +655,8 @@ class Session:
 
     def phone_said(self, line, question, ended=True):
         """The phone has finished with something. As after the Mac's own voice, your answer is timed from here."""
+        if ended:
+            self.briefings.played(line)
         if ended and self.screensaver.asking and line == MUSIC_QUESTION:
             self.screensaver.heard_out()
         if ended and question:
@@ -679,9 +714,10 @@ class Session:
 
     def vocabulary(self):
         """Names the recognizer should expect to hear."""
-        names = [self.args.cwd.name.replace("-", " ").replace("_", " ")]
-        names += [agent.name for agent in self.fleet if agent.name]
-        return " ".join(names)
+        names = [agent.name for agent in self.fleet if agent.name]
+        names += [self.args.cwd.name, *self.workspaces.all()]
+        names = (name.replace("-", " ").replace("_", " ").replace(",", " ").strip() for name in names)
+        return ", ".join(dict.fromkeys(filter(None, names)))
 
     def toggle_mic_test(self):
         if self.mic_test:
@@ -908,6 +944,7 @@ class Session:
             self.mind.proposal = None  # A new turn moves the conversation on.
         internal = isinstance(text, Step)  # Part of working on something, not a request of yours.
         shown = text.shown if internal else text
+        voiced = text.voiced if internal else True
         if shown:
             agent.log("You", shown)
             if not focused:
@@ -917,6 +954,9 @@ class Session:
         if focused and not internal:
             self.listening = self.followup = False
             self.stop_speech(clear=True)
+        if not internal and agent.role != "brain" and not self.args.demo:
+            self.undo.start(agent)  # A request of yours: keep the folder as it is now.
+            self.progress.followed(agent, str(text))
         # Only the conversation on screen is narrated as it streams.
         agent.reset_reply(self.voice_replies if focused else "summary")
         agent.silence_output = False
@@ -930,20 +970,27 @@ class Session:
             self.brain.asked = text
             text = self.brain.message(text)
         if (agent.turn_voice_replies == "summary" and agent.role != "partner"
-                and (self.voice or self.phone.connected or agent.role == "worker")):
+                and (self.voice or self.phone.connected or agent.role == "worker") and voiced):
             agent.spoken_reply = SpokenReply()
             text = agent.spoken_reply.prompt(text)
         self.try_engine(lambda: agent.engine.prompt(text), agent)
 
+    def brief_later(self, line):
+        """News of finished work. While you have asked for quiet it waits until you ask for it."""
+        if self.mind.quiet:
+            self.log("System", "Quiet: say “brief me” when you want to hear how it went.")
+        else:
+            self.announce(line)
+
     def reply_to_speak(self, agent):
         if agent.spoken_reply and agent.spoken_reply.summary:
-            return spoken(agent.spoken_reply.summary, 320)
+            return spoken(plain(agent.spoken_reply.summary), LONGEST)
         reply = agent.last_reply
         if not reply:
             return ""
         if len(reply) <= 240 and not any(marker in reply for marker in ("\n", "`", "~~~", "<", "://")):
             return plain(reply)
-        return "I've put the full answer in the terminal."
+        return from_report(reply) or "I've put the full answer in the terminal."
 
     def try_engine(self, action, agent=None):
         agent = agent or self.fleet.focused
@@ -987,6 +1034,8 @@ class Session:
         if isinstance(request, Approval) and not request.destructive:
             request.destructive = consent.destructive(request.title, request.details,
                                                       cwd=asker.cwd if asker else self.args.cwd)
+        if isinstance(request, Approval):
+            request.leaving = request.leaving or consent.leaves(request.title, request.details)
         self.screensaver.interrupted()
         first = not self.requests
         self.requests.append(request)
@@ -1069,6 +1118,8 @@ class Session:
             name = self.asker_name(request)
             self.notice(f"{name} has a question for you." if isinstance(request, Questions)
                         else f"{name} is waiting for your approval.")
+            if self.config.read("config.json", {}).get("notifications", True) is not False:
+                self.phone.nudge()
         lead = f"{after} {self.introduction(request, previous)}".lstrip()
         front = (request.owner, request.key)
         if self.front not in (None, front):
@@ -1129,11 +1180,13 @@ class Session:
         return (time.monotonic() - self.asked_at <= consent.REPLY_WINDOW and not self.background_audio()
                 and not self.screensaver.name_needed())
 
-    def hear_approval(self, text):
-        """A spoken reply to an approval."""
+    def hear_approval(self, text, *, by_name=None):
+        """A spoken reply to an approval. ``by_name`` says whether Jarvis was really named, where the caller
+        put the name there itself."""
         request = self.requests[0]
         named = consent.addressed(text)
         said = named or text
+        by_name = bool(named) if by_name is None else by_name
         # Without the name it must come right after the question, in quiet, and begin like an answer.
         if not named and not (consent.opens_like_reply(said) and self.expecting_reply()):
             self.approval_feedback = f'Heard “{text}”. {consent.hint(request)}'
@@ -1150,11 +1203,11 @@ class Session:
         decision = consent.plain_reply(said)
         self.judging += 1  # A newer reply replaces one still being read.
         if decision is None:
-            self.judge_reply(request, said)
+            self.judge_reply(request, said, named=by_name)
         elif decision and not request.can_allow:
             self.approval_feedback = "Please decline this request."
         else:
-            self.decide(decision)
+            self.decide(decision, named=by_name)
 
     def refuse_for_a_question(self, request, text):
         """Words meant for a question decide nothing at an approval, though real words are kept."""
@@ -1165,7 +1218,7 @@ class Session:
         kept = " I’ll pass that on." if self.set_aside_rest(request, for_a_question(text)) else ""
         self.approval_feedback = f'Heard “{text}”.{kept} This is an approval: answer yes or no, without “=” or “answer”.'
 
-    def judge_reply(self, request, said, *, written=False):
+    def judge_reply(self, request, said, *, written=False, named=False):
         """Have a longer reply read. Nothing is allowed while in doubt."""
         if self.unread and self.unread[0] is request:  # This one replaces it, so keep what it said.
             self.set_aside(*self.unread)
@@ -1178,7 +1231,7 @@ class Session:
         self.approval_feedback = "Checking what you meant…"
         self.unread = request, said
         self.read_reply(request.question, request.details, said,
-                        lambda verdict: self.judged(request, said, written, verdict))
+                        lambda verdict: self.judged(request, said, written, verdict, named=named))
 
     def read_reply(self, question, details, said, apply):
         """Ask the reader without holding up the screen. Only the newest reading counts."""
@@ -1196,13 +1249,13 @@ class Session:
 
         self.in_background(run)
 
-    def judged(self, request, said, written, verdict):
+    def judged(self, request, said, written, verdict, *, named=False):
         if not self.requests or self.requests[0] is not request:
             return
         self.unread = None
         meaning, remark = verdict
         if meaning == "approve" and request.can_allow:
-            self.decide(True, written=written, note=said if remark else "")
+            self.decide(True, written=written, named=named, note=said if remark else "")
         elif meaning == "change":
             passed_on = "I haven't allowed that as it is. I passed on what you said."
             queued = self.several
@@ -1236,8 +1289,9 @@ class Session:
         note = user_said(allowed, request.note)
         self.dispatch(agent, f"About “{request.title}”: {note}", voice=True)
 
-    def decide(self, allow, *, written=False, note="", ack=""):
-        """``written`` means it came from the keyboard: the only way to allow what destroys work."""
+    def decide(self, allow, *, written=False, named=False, note="", ack=""):
+        """``written`` means it came from the keyboard: the only way to allow what destroys work.
+        ``named`` means a spoken answer began with Jarvis, which allowing what leaves the Mac also takes."""
         if not self.requests:
             return
         request = self.requests[0]
@@ -1261,6 +1315,10 @@ class Session:
             self.approval_feedback = consent.hint(request)
             self.remind(consent.NEEDS_WRITING)
             return
+        if allow and getattr(request, "leaving", False) and not (written or named):
+            self.approval_feedback = consent.hint(request)
+            self.remind(consent.NEEDS_JARVIS)
+            return
         if allow and time.monotonic() - self.front_changed_at < 0.5:
             # The request on screen only just replaced another one.
             self.approval_feedback = "A new request just appeared. Check it, then approve."
@@ -1277,6 +1335,10 @@ class Session:
         if agent is not self.fleet.focused:
             self.log("System", f"{verdict} · {agent.label} · {request.title}")
         request.note = "; ".join(request.remarks)
+        # Jarvis's own actions say what they are in the title. An agent's title is only the tool's name.
+        own = request.owner == 0
+        what = request.title if own else f"{request.title}: {request.details}"
+        self.memory.decided("Jarvis" if own else agent.label, what, allow)
         self.try_engine(lambda: request.respond(allow), agent)
         if request.note and not request.delivered:
             self.pass_on(agent, request, allow)
@@ -1394,6 +1456,11 @@ class Session:
             return
         if self.screensaver.pause_phrase(text):
             self.screensaver.hush()
+            return
+        if self.screensaver.skip_phrase(text):
+            problem = self.screensaver.skip()
+            if problem:
+                self.speak(problem)
             return
         if normalized in STOP or normalized in CANCEL or normalized in commands.STOP_ALL:
             self.hands.release()
@@ -1513,6 +1580,7 @@ class Session:
                         self.unheard.add(text)
                 else:
                     self.unheard.discard(text)
+                    self.briefings.played(text)
                     if self.screensaver.asking and text == MUSIC_QUESTION:
                         self.screensaver.heard_out()
                     if self.playing[2]:
@@ -1610,6 +1678,9 @@ class Session:
                 self.brain.saved(self.memory_for(agent.mode), context=data)
         elif event == "usage":
             self.ledger.add(agent, data)
+            self.progress.spent(agent, data)
+        elif event == "limits":
+            self.ledger.limit(agent.engine_key, data)
         elif event == "compacted":
             self.ledger.compacted(agent)
             if agent.role == "brain":
@@ -1684,6 +1755,7 @@ class Session:
                     agent.spoken_reply, agent.last_reply = None, ""
             self.capture()
             return
+        self.undo.settle(agent)
         if agent.reply_failed or agent.silence_output:
             self.progress.drop(agent)
         else:
@@ -1703,21 +1775,36 @@ class Session:
                 self.brain.finished(self.memory_for(agent.mode), summary or agent.report)
             if agent.role == "research":
                 self.research.finished(agent, agent.report)
-            self.conductor.finished(agent, summary or agent.report)
+            self.conductor.finished(agent, headline(summary) or agent.report)
+        record = None
+        if reply:
+            self.last_said = reply
+            if agent.role != "brain":
+                record = self.briefings.add(agent.label, agent.task or "", reply)
+        if record and agent.role == "research":
+            self.briefings.expect([record], reply)
         if reply and agent.role == "research":
-            self.announce(reply)  # When you are not in the middle of saying something.
+            self.brief_later(reply)  # When you are not in the middle of saying something.
         elif reply:
             if agent.role in {"worker", "secretary"} and len(self.fleet) > 1:
                 # A name is only needed when there is more than one piece of work to tell apart.
                 named = agent.role == "secretary" or len(self.fleet.workers()) > 1
-                if agent is self.fleet.focused and agent.voice_turn:
-                    self.speak(f"{agent.label}: {reply}" if named else reply)
+                asked = agent is self.fleet.focused and agent.voice_turn
+                if asked:
+                    line = f"{agent.label}: {reply}" if named else reply
                 else:
-                    self.announce(f"{agent.label} is done. {reply}" if named else f"That's done. {reply}")
+                    line = f"{agent.label} is done. {reply}" if named else f"That's done. {reply}"
+                if record:
+                    self.briefings.expect([record], line)
+                (self.tell if asked else self.brief_later)(line)
             else:
-                self.speak(reply)
+                if record:
+                    self.briefings.expect([record], reply)
+                self.tell(reply)
         agent.spoken_reply = None
         agent.last_reply = ""
+        if agent.failed and agent.role != "brain":
+            agent.pending_prompts.clear()  # It never started, so there is nothing to send them to.
         if agent.role == "brain" and self.hands.waiting:  # Its turn is over, so nobody is waiting for them.
             self.hands.release(by_you=False)
         if agent.role == "worker" and not agent.pending_prompts:
@@ -1778,6 +1865,7 @@ class Session:
                 self.announce("I couldn't finish looking that up.")
                 self.capture(force=True)
                 return
+            self.conductor.unsent(agent, "stopped unexpectedly")
             self.pairs.gone(agent)
             self.progress.drop(agent)
             if agent.role == "worker":
@@ -1832,6 +1920,7 @@ class Session:
         self.pump_speech()
         self.screensaver.update()
         self.keep_full_screen()
+        self.meetings.update()
         if self.listen_at_start and self.speech_state == "ready" and not self.playing and not self.audio_queue:
             self.listen_at_start = False
             self.wake(silent=True)

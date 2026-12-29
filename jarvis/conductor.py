@@ -5,8 +5,14 @@ from uuid import uuid4
 
 from . import secretary
 from .agents import Agent
-from .engines import ENGINES, Approval, Options
+from .engines import EFFORTS, ENGINES, Approval, Options
+from .pair import Step
 from .workspaces import GitError, Worktree, create_worktree, has_commit, overlaps, repository, uncommitted
+
+
+HANDOFF = ("After work that changes or tests something, end your final reply with three short lines so that "
+           "whoever picks it up next can: “Changed:” the files you changed, or none; “Checked:” each check you ran "
+           "and its result, or none; and “Open:” what is unfinished, unsure or for the user to do, or nothing.")
 
 
 class Refusal(Exception):
@@ -105,24 +111,30 @@ class Conductor:
                                     if record.get("worktree")])
 
     def pairing(self, wanted):
-        """Whether a second model joins: ``wanted`` is True, False or None for "as configured"."""
+        """How a second model joins: "" not at all, "full" from the plan on, or "review" for the finished
+        change only. ``wanted`` is True, False, "review" or None for "as configured"."""
         setting = self.session.config.read("config.json", {}).get("collaboration", "auto")
         if self.demo or setting == "off" or wanted is False:
-            return False
-        return setting == "always" or bool(wanted)
+            return ""
+        if wanted == "review":
+            return "review"
+        return "full" if setting == "always" or wanted else ""
 
     def give(self, agent, task, pair):
         """Hand an idle agent its next task, with a second model on it when that is wanted."""
-        if self.session.pairs.of(agent) or not self.pairing(pair):
+        kind = self.pairing(pair)
+        if self.session.pairs.of(agent) or not kind:
             self.session.dispatch(agent, task)
         elif agent.busy:
             raise Refusal(f"Wait for {agent.label} to finish, or stop it, before pairing on new work.")
-        elif not self.session.pairs.begin(agent, task):
+        elif not self.session.pairs.begin(agent, task, kind):
             self.session.dispatch(agent, task)
 
-    def spawn(self, directory, task="", *, engine="claude", workspace="", name="", pair=None):
+    def spawn(self, directory, task="", *, engine="claude", workspace="", name="", pair=None, effort=""):
         if engine not in ENGINES:
             raise Refusal(f"Unknown engine {engine!r}. Use claude or codex.")
+        if effort and effort not in EFFORTS:
+            raise Refusal(f"Effort is {', '.join(EFFORTS)}, or left out.")
         self.check_capacity()
         if not directory.is_dir():
             raise Refusal(f"Not a directory: {directory}")
@@ -134,12 +146,13 @@ class Conductor:
         agent = Agent(engine, cwd, role="worker", name=name,
                       workspace=workspace or self.workspaces.name_for(directory))
         agent.worktree = worktree
-        agent.options = Options(session_id=str(uuid4()) if engine == "claude" else "")
-        if not (task and self.pairing(pair)):
+        agent.options = Options(session_id=str(uuid4()) if engine == "claude" else "", effort=effort)
+        kind = self.pairing(pair)
+        if not (task and kind):
             return self.start(agent, task)
         agent.task = task
         self.start(agent, "")  # The pair words the first request itself.
-        if not self.session.pairs.begin(agent, task):
+        if not self.session.pairs.begin(agent, task, kind):
             self.session.dispatch(agent, task)
         return agent
 
@@ -198,7 +211,7 @@ class Conductor:
         agent.options = Options(resume=record["session"])
         return self.start(agent, task)
 
-    def renew(self, agent, task, pair=None):
+    def renew(self, agent, task, pair=None, effort=""):
         """The same agent in the same folder with a new conversation, for unrelated work: what it carried
         along would be read again at every step. The project's notes and earlier reports go with it."""
         if agent.busy or self.session.pairs.of(agent):
@@ -207,7 +220,8 @@ class Conductor:
         fresh.worktree = agent.worktree
         if agent.worktree:
             fresh.record = agent.record  # The copy stays with one record.
-        fresh.options = Options(session_id=str(uuid4()) if agent.engine_key == "claude" else "")
+        fresh.options = Options(session_id=str(uuid4()) if agent.engine_key == "claude" else "",
+                                effort=effort if effort in EFFORTS else "")
         focused = agent is self.fleet.focused
         self.session.remove_requests(agent)
         self.session.progress.drop(agent)
@@ -217,20 +231,24 @@ class Conductor:
         self.start(fresh, "" if paired else task)
         if focused:
             self.focus(fresh)
-        if paired and not self.session.pairs.begin(fresh, task):
+        if paired and not self.session.pairs.begin(fresh, task, paired):
             self.session.dispatch(fresh, task)
         return fresh
 
     def start(self, agent, task):
         agent.mode = self.session.mode
-        agent.options.instructions = self.memory.briefing_for(agent.workspace)
+        agent.options.instructions = "\n\n".join(filter(None, (HANDOFF, self.memory.briefing_for(agent.workspace))))
         agent.options.env = self.session.engine_environment(agent.engine_key)
         agent.options.compact_at = self.session.compact_at(agent.role)
         agent.task = task or agent.task
         if task:
             agent.pending_prompts.append(task)  # Sent as soon as the engine is ready.
         self.fleet.add(agent)
-        self.session.log("System", f"{agent.label} started in {agent.cwd}.")
+        effort = f" at {agent.options.effort} effort" if agent.options.effort else ""
+        self.session.log("System", f"{agent.label} started in {agent.cwd}{effort}.")
+        warning = task and self.session.ledger.warning(agent.engine_key)
+        if warning:
+            self.session.log("System", warning)
         if not self.session.launch(agent):
             self.fleet.remove(agent)
             self.tidy(agent)
@@ -277,6 +295,7 @@ class Conductor:
             raise Refusal("That is Jarvis itself. Use /quit to leave.")
         self.session.remove_requests(agent)
         self.session.progress.drop(agent)
+        self.unsent(agent)
         self.session.pairs.gone(agent)
         self.fleet.remove(agent)
         self.session.log("System", f"{agent.label} stopped.")
@@ -299,20 +318,42 @@ class Conductor:
         self.session.memory_for(agent.mode).update_session(agent.record, worktree=None)
         return True
 
+    def unsent(self, agent, why="was stopped"):
+        """Take back what was waiting for this agent and will now not be sent, and say so: a follow-up
+        must not vanish while whoever sent it believes it arrived. Returns those messages."""
+        pair = self.session.pairs.of(agent)
+        lead = pair.lead if pair else agent
+        waiting = [text for owner in {agent.id: agent, lead.id: lead}.values()
+                   if owner.role not in {"research", "partner"}  # Theirs are prompts Jarvis wrote itself.
+                   for text in owner.pending_prompts if not isinstance(text, Step)]
+        if pair:
+            waiting += pair.held
+            pair.held = []
+        agent.pending_prompts.clear()
+        lead.pending_prompts.clear()
+        for text in waiting:
+            words = " ".join(text.split())[:160]
+            lead.log("System", f"Not sent, because {lead.label} {why}: {words}")
+            if lead.role == "worker" and not self.demo:  # Jarvis reads this before its next reply.
+                self.memory.journal(f"{lead.label} {why} before it got this message: {words}")
+        return waiting
+
     def interrupt(self, agent):
+        """Stop what an agent is doing. Returns what was queued for it and so was never sent."""
         if agent.role == "research":  # A question being looked into twice stops too.
             self.session.research.cancel()
+        dropped = self.unsent(agent)
         pair = self.session.pairs.of(agent)
         if pair:  # Stopping the work stops both.
             self.session.pairs.cancel(pair)
             self.session.progress.drop(pair.lead)
-        agent.pending_prompts.clear()
         if agent.demo_at:
             agent.demo_at = 0.0
             self.session.on_engine("done", None, agent)
         elif agent.busy and agent.engine:
             agent.silence_output = True
             self.session.try_engine(agent.engine.interrupt, agent)
+        return dropped
 
     def interrupt_all(self):
         self.session.research.cancel()
@@ -434,7 +475,7 @@ class Conductor:
         if agent.role == "worker" and not self.demo:
             memory = self.session.memory_for(agent.mode)
             memory.update_session(agent.record, summary=summary[:600])
-            memory.post(agent.workspace, agent.label, summary)
+            memory.post(agent.workspace, agent.label, summary, agent.report)
             memory.journal(f"{agent.label} in {agent.workspace} reported: {summary}")
             own_copy = (" It works in its own copy, which Jarvis merges when the user asks, so unmerged files are expected."
                         if agent.worktree else "")

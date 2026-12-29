@@ -27,8 +27,8 @@ class FakePlayer:
         self.order, self.closed, self.there = {}, False, True
         self.report = {"api": 2, "playing": False, "userPaused": False, "noise": False}
 
-    def publish(self, mode, *, volume=None, start=None, stop=0):
-        self.order = {"mode": mode, "volume": volume, "start": start, "stop": stop}
+    def publish(self, mode, *, volume=None, start=None, stop=0, skip=0):
+        self.order = {"mode": mode, "volume": volume, "start": start, "stop": stop, "skip": skip}
 
     def playing(self):
         return self.there and self.report["playing"]
@@ -557,6 +557,32 @@ class Server(unittest.TestCase):
         self.assertEqual((replies[0]["start"], replies[0]["stop"]), ({"id": 5, "query": "jazz"}, 0))
 
 
+class NextSong(Quiet):
+    def test_a_spoken_skip_reaches_the_page(self):
+        self.play()
+        self.player.report.update(skips=True, track=True)
+        self.say("Jarvis, skip this song.")
+        self.tick()
+        self.assertGreater(self.player.order["skip"], 0)
+
+    def test_skip_this_is_the_song_only_while_music_is_on(self):
+        self.assertFalse(self.saver.skip_phrase("next song"))
+        self.play()
+        for said in ("next song", "skip this", "play the next track"):
+            self.assertTrue(self.saver.skip_phrase(said), said)
+        self.session.requests.append(object())
+        self.assertFalse(self.saver.skip_phrase("skip this"))
+        self.assertTrue(self.saver.skip_phrase("skip this song"))
+        self.session.requests.clear()
+        self.assertFalse(self.saver.skip_phrase("skip the tests"))
+
+    def test_an_older_extension_is_named_and_nothing_is_sent(self):
+        self.play()
+        self.assertIn("Reload", self.saver.skip())
+        self.tick()
+        self.assertEqual(self.player.order["skip"], 0)
+
+
 class Manifest(unittest.TestCase):
     def setUp(self):
         self.manifest = json.loads((EXTENSION / "manifest.json").read_text())
@@ -603,6 +629,11 @@ class Extension(unittest.TestCase):
             player.publish("play", start={"id": 5, "query": ""})
             order = read()
             self.assertEqual((order["mode"], order["start"]["id"]), ("play", 5))
+            player.publish("play", start={"id": 5, "query": ""}, skip=7)
+            self.assertEqual(read()["skip"], 7)
+            player.publish("quiet", skip=7)
+            order = read()
+            self.assertEqual((order["mode"], order["skip"]), ("quiet", 0), "asked of a page once")
             player.close()
             self.assertEqual(read()["mode"], "idle")
         finally:

@@ -215,7 +215,7 @@ h1 { font-size: 22px; letter-spacing: 3px; text-shadow: 0 0 10px rgba(var(--mint
 .gauge .fill { stroke: rgb(var(--c)); stroke-width: 5; stroke-linecap: round; filter: drop-shadow(0 0 4px rgb(var(--c))); }
 .gauge text { fill: rgb(var(--core)); font-size: 16px; font-weight: 600; }
 
-.foot { display: flex; justify-content: center; }
+.foot { display: flex; flex-direction: column; align-items: center; }
 .forget { color: rgba(var(--ash), 0.8); font-size: 11px; padding: 10px; }
 
 .talk {

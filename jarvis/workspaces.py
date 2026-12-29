@@ -13,10 +13,14 @@ class GitError(Exception):
     pass
 
 
-def git(folder, *arguments):
+def git(folder, *arguments, index=None):
     environment = {key: value for key, value in os.environ.items()
                    if key not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}}
     environment["GIT_TERMINAL_PROMPT"] = "0"
+    # Looking must not take index.lock, or an agent's own commit fails now and then.
+    environment["GIT_OPTIONAL_LOCKS"] = "0"
+    if index:
+        environment["GIT_INDEX_FILE"] = str(index)
     try:
         result = subprocess.run(["git", "-C", str(folder), *arguments], capture_output=True, text=True,
                                 errors="replace", env=environment, timeout=60, check=False)

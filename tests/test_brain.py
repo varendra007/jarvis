@@ -78,6 +78,16 @@ class BrainSession(unittest.TestCase):
         text, error = self.call("no_such_tool")
         self.assertTrue(error)
 
+    def test_the_brain_learns_what_an_interrupt_dropped(self):
+        self.call("spawn_agent", workspace=str(self.project), task="write docs")
+        text, error = self.call("send_agent", agent="Atlas", message="then push them")
+        self.assertFalse(error, text)
+        self.assertIn("not delivered yet", text)
+        text, error = self.call("interrupt_agent", agent="Atlas")
+        self.assertFalse(error, text)
+        self.assertIn("then push them", text)
+        self.assertIn("not delivered", text)
+
     def test_requests_to_the_brain_carry_the_current_state(self):
         self.call("spawn_agent", workspace=str(self.project), task="write docs")
         self.session.input("how is it going with the work")

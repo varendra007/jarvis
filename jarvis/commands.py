@@ -2,6 +2,7 @@
 
 import re
 import shlex
+import time
 from pathlib import Path
 
 from . import projects
@@ -9,11 +10,13 @@ from .agents import NAMES
 from .conductor import Refusal
 from .engines import Questions
 
-HELP = ("/spawn <workspace> <task> [--codex] [--pair|--solo] · /focus <name> · /stop <name|all> · /agents · Tab switches agent\n"
+HELP = ("/spawn <workspace> <task> [--codex] [--pair|--review|--solo] · /focus <name> · /stop <name|all> · /agents · Tab switches agent\n"
         "/fork <name> [task] · /resume [name] · /merge <name> · /discard <name>\n"
         "/workspaces · /workspace add <name> [path] · /workspace remove <name> · /projects [folder]\n"
         "/mode <name> · /remember <fact> · /tasks [add <task> | done <number>]\n"
         "/brief · /quiet · /thoughts · /usage · /workspace test <name> <command>\n"
+        "“What did I approve today?” lists what you allowed and refused, kept for a week\n"
+        "/undo [name] takes back an agent's last change · /check [name] has the other model read it\n"
         "/actions shows what Jarvis did with the keyboard and mouse · /hands off takes them back\n"
         "/schedule [cancel <number>] · /talk · /phone [pair|forget]\n"
         "Start with an agent's name to talk to it: “Atlas, run the tests” or “Secretary, what's today?”")
@@ -35,10 +38,29 @@ PROGRESS = {"how s it going", "how is it going", "how long", "how long will it t
             "what are you up to", "what are you doing", "what s happening", "what s going on", "where are we"}
 HANDS_OFF = {"hands off", "take your hands off", "give it back", "give me back control", "release control",
              "stop controlling", "let go"}
-USAGE = {"usage", "token usage", "how many tokens", "how many tokens have we used"}
+USAGE = {"usage", "token usage", "how many tokens", "how many tokens have we used", "plan usage",
+         "how much of my plan have i used", "how much of my plan is left"}
 BRIEF = {"brief me", "give me a briefing", "what did i miss", "briefing"}
+REPORT = {"what was done", "what got done", "what has been done", "give me the report", "read me the report",
+          "tell me the report", "read the report to me", "what did you find"}
+APPROVALS = re.compile(r"^(?:what (?:did i|have i) (?:approve|approved|allow|allowed|decline|declined)"
+                       r"|approval history|show (?:me )?my approvals)(?: (?P<when>today|yesterday|this week))?$")
+AGAIN = {"say that again", "repeat that", "say it again", "come again", "can you repeat that"}
+ABOUT = re.compile(r"^(?:brief me on|report from|what did|what has) (?P<name>(?:%s)(?: \d+)?|the research)"
+                   r"(?: (?:do|find|done|say|found))?$" % "|".join(NAMES).lower())
+AGENT = r"(?:%s)(?: \d+)?" % "|".join(NAMES).lower()
+UNDO = re.compile(
+    rf"^(?:undo|revert|roll back) (?:what (?P<did>{AGENT}|you|it) (?:just )?(?:did|changed)|"
+    rf"(?P<whose>{AGENT}) s (?:last )?(?:change|changes|turn|work)|that|that change|the last (?:change|turn))$")
+CHECK = re.compile(
+    rf"^(?:have|let|get|ask) (?P<engine>codex|claude)(?: code)? (?:to )?(?:check|review|double check) "
+    rf"(?:it|that|this|the (?:change|changes|work)|(?P<name>{AGENT})(?: s (?:work|change|changes|code))?)$")
 HUSH = {"be quiet", "quiet mode", "stop interrupting", "do not disturb"}
 SPEAK_UP = {"you can speak", "you can talk", "speak up", "end quiet mode"}
+WARN_ME = {"warn me before meetings", "warn me before my meetings", "turn on meeting warnings",
+           "meeting warnings on"}
+NO_WARNINGS = {"stop warning me before meetings", "stop warning me before my meetings",
+               "turn off meeting warnings", "meeting warnings off"}
 SECRETARY = re.compile(r"^(?:(?:ask|tell)\s+)?(?:(?:the|my)\s+)?secretary\b[\s,:]*(?:to\s+)?(?P<rest>\S.*)$", re.I | re.S)
 MODE = re.compile(r"^(?:(?:switch|change|go) (?:to|into) )?(?P<mode>[a-z]+) mode$")
 
@@ -50,7 +72,36 @@ def normalize(text):
 def report(session, text, *, voice):
     session.log("Jarvis", text)
     if voice:
-        session.speak(text)
+        session.tell(text)
+
+
+def approval_history(memory, when):
+    """(for the screen, for speaking) what you approved and declined."""
+    midnight = time.mktime((*time.localtime()[:3], 0, 0, 0, 0, 0, -1))
+    since, until = {"today": (midnight, None), "yesterday": (midnight - 86400, midnight),
+                    "this week": (midnight - 6 * 86400, None)}[when]
+    entries = [entry for entry in memory.decisions(since) if until is None or entry["at"] < until]
+    if not entries:
+        nothing = f"I have no record of you approving or declining anything {when}."
+        return nothing, nothing
+    allowed = [entry for entry in entries if entry["allowed"]]
+    count = f"{when.capitalize()} you approved {len(allowed)} and declined {len(entries) - len(allowed)}."
+    lines = [f"{time.strftime('%a %H:%M', time.localtime(entry['at']))} · "
+             f"{'approved' if entry['allowed'] else 'declined'} · {entry['who']} · {entry['what']}"
+             for entry in entries]
+    latest = [f"You {'approved' if entry['allowed'] else 'declined'} {entry['who']}: {entry['what'][:80]}."
+              for entry in entries[-3:]]
+    earlier = f"The {len(entries) - 3} before that are on screen." if len(entries) > 3 else ""
+    return "\n".join([count, *lines]), " ".join(filter(None, [count, *latest, earlier]))
+
+
+def retell(session, records, *, voice, then=""):
+    """Say what finished work came to, naming who did it."""
+    parts = [f"From {record['who']}: {record['said']}" for record in records]
+    text = " ".join([*parts, then]).strip()
+    session.briefings.expect(records, text)
+    session.last_said = text
+    report(session, text, voice=voice)
 
 
 def route(session, text, *, voice=False):
@@ -76,9 +127,52 @@ def route(session, text, *, voice=False):
         if phrase in USAGE:
             report(session, session.ledger.report(), voice=voice)
             return True
-        if phrase in BRIEF:
-            report(session, session.mind.briefing(), voice=voice)
+        warnings = phrase.removeprefix("jarvis ")
+        if warnings in WARN_ME | NO_WARNINGS:
+            session.meetings.turn(warnings in WARN_ME, say=lambda line: report(session, line, voice=voice))
             session.listening = False
+            session.capture()
+            return True
+        approved = APPROVALS.match(phrase.removeprefix("jarvis "))
+        if approved:
+            shown, said = approval_history(session.memory, approved["when"] or "today")
+            session.log("Jarvis", shown)
+            if voice:
+                session.tell(said)
+            return True
+        # While something waits on you, these may be about the question, so they are left to it.
+        plea = phrase.removeprefix("jarvis ")
+        if plea in AGAIN and not session.requests and session.last_said:
+            report(session, session.last_said, voice=voice)
+            session.listening = False
+            session.capture()
+            return True
+        about = ABOUT.match(plea)
+        if (plea in REPORT or about) and not session.requests:
+            who = about["name"].removeprefix("the ") if about else ""
+            latest = session.briefings.latest(who)
+            unheard = [] if who else session.briefings.unheard()[-3:]
+            if unheard or latest:  # With nothing finished to tell, it is a question for Jarvis.
+                retell(session, unheard or [latest], voice=voice)
+                session.listening = False
+                session.capture()
+                return True
+        if phrase in BRIEF:
+            unheard = session.briefings.unheard()[-3:]
+            retell(session, unheard, voice=voice, then=session.mind.briefing())
+            session.listening = False
+            session.capture()
+            return True
+        asked = None if session.requests else UNDO.match(plea) or CHECK.match(plea)
+        if asked:
+            name = asked.groupdict().get("did") or asked.groupdict().get("whose") or asked.groupdict().get("name")
+            name = "" if name in {None, "it", "you"} else name
+            session.listening = False
+            if asked.re is UNDO:
+                session.undo.ask(name)
+            else:
+                session.undo.check(name, asked["engine"])
+                report(session, f"{asked['engine'].title()} is checking it.", voice=voice)
             session.capture()
             return True
         if phrase in HUSH | SPEAK_UP:
@@ -169,14 +263,22 @@ def slash(session, text):
     return True
 
 
+def undo(session, arguments):
+    session.undo.ask(" ".join(arguments))
+
+
+def check(session, arguments):
+    session.undo.check(" ".join(arguments))
+
+
 def spawn(session, arguments):
     engine, pair = "claude", None
     words = []
     for argument in arguments:
         if argument in {"--codex", "--claude"}:
             engine = argument[2:]
-        elif argument in {"--pair", "--solo"}:
-            pair = argument == "--pair"
+        elif argument in {"--pair", "--solo", "--review"}:
+            pair = {"--pair": True, "--solo": False, "--review": "review"}[argument]
         else:
             words.append(argument)
     if not words:
@@ -280,11 +382,15 @@ def tasks(session, arguments):
 
 
 def brief(session, arguments):
-    report(session, session.mind.briefing(), voice=True)
+    retell(session, session.briefings.unheard()[-3:], voice=True, then=session.mind.briefing())
 
 
 def usage(session, arguments):
     session.log("Jarvis", session.ledger.report())
+
+
+def measures(session, arguments):
+    session.log("Jarvis", session.progress.measured())
 
 
 def phone(session, arguments):
@@ -303,7 +409,7 @@ def thoughts(session, arguments):
 
 
 COMMANDS = {
-    "/usage": usage, "/actions": actions, "/schedule": schedule, "/hands": hands, "/brief": brief, "/quiet": quiet, "/thoughts": thoughts,
+    "/undo": undo, "/check": check, "/usage": usage, "/measures": measures, "/actions": actions, "/schedule": schedule, "/hands": hands, "/brief": brief, "/quiet": quiet, "/thoughts": thoughts,
     "/mode": mode, "/remember": remember, "/tasks": tasks,
     "/spawn": spawn, "/focus": focus, "/stop": stop, "/agents": agents, "/status": agents,
     "/fork": fork, "/resume": resume, "/merge": merge, "/discard": discard,

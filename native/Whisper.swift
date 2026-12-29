@@ -15,11 +15,13 @@ struct WhisperResult {
 final class WhisperJob {
     private let lock = NSLock()
     private let config: WhisperConfig
+    private let names: String  // Who and what may be mentioned, so that it is spelled right.
     private var process: Process?
     private var cancelled = false
 
-    init(_ config: WhisperConfig) {
+    init(_ config: WhisperConfig, names: String = "") {
         self.config = config
+        self.names = names
     }
 
     func start(_ buffers: [AVAudioPCMBuffer], completion: @escaping (Result<WhisperResult, Error>) -> Void) {
@@ -67,6 +69,7 @@ final class WhisperJob {
         job.executableURL = config.binary
         job.arguments = ["-m", config.model.path, "-f", audio.path, "-l", "en",
                          "-ojf", "-of", result.path, "-np", "-t", "4"]
+        if !names.isEmpty { job.arguments! += ["--prompt", names] }
         job.standardOutput = FileHandle.nullDevice
         job.standardError = FileHandle.nullDevice
         lock.lock()

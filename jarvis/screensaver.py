@@ -30,6 +30,10 @@ SAID_AFTER = r"(?: please)?(?: now)?(?: for (?:a )?(?:moment|minute|second|sec))
 STOP = re.compile(
     SAID_TO + r"(?:(?:stop|turn off|switch off|shut off|kill) (?:the |this |my |that )?(?:music|song)|"
     r"(?:turn|switch|shut) (?:the |this |my |that )?(?:music|song) off|(?:the )?music stop)" + SAID_AFTER)
+# The next song. Words that name a song are clear; "skip this" is taken only while there is music.
+NEXT = re.compile(SAID_TO + r"(?:(?:skip|change) (?:the |this |that )?(?:song|track)|(?:play )?(?:the )?next "
+                  r"(?:song|track)|skip to the next (?:one|song|track))" + SAID_AFTER)
+NEXT_BARE = re.compile(SAID_TO + r"(?:skip this(?: one)?|next one)" + SAID_AFTER)
 # Only a hush: it comes back.
 PAUSE = re.compile(SAID_TO + r"pause (?:the |this |my |that )?(?:music|song)" + SAID_AFTER)
 NAMES_MUSIC = re.compile(r"\b(?:music|songs?|play)\b")
@@ -79,6 +83,7 @@ class ScreenSaver:
         self.tried = False  # Already asked the page to carry on since the last talk or the last music heard.
         self.starting = None  # {"id", "query", "since", "unasked"} until the page says how it went.
         self.stopped = 0
+        self.skipped = 0
         until = self.settings().get("music_quiet_until")
         left = until - time.time() if isinstance(until, (int, float)) else 0
         self.snooze_until = time.monotonic() + min(left, AFTER_NO) if left > 0 else float("-inf")
@@ -317,6 +322,26 @@ class ScreenSaver:
     def pause_phrase(self, text):
         return bool(PAUSE.fullmatch(self.said(text))) and (self.wanted or self.playing)
 
+    def skip_phrase(self, text):
+        """Whether this asks for the next song and there is music on. "Skip this" is not taken while an
+        agent is waiting for an answer: it may be about that."""
+        said = self.said(text)
+        named = NEXT.fullmatch(said) or (not self.session.requests and NEXT_BARE.fullmatch(said))
+        return bool(named) and (self.wanted or self.playing)
+
+    def skip(self):
+        """Ask the page for its next song. Returns why it can't, or ""."""
+        report = self.report()
+        if report is None:
+            return "YouTube Music isn't open, or its extension hasn't connected."
+        if not report.get("skips"):
+            return "Reload the Jarvis extension in Chrome, and then I can skip songs."
+        if not report.get("track"):
+            return "There's no song to skip."
+        self.skipped = int(time.time() * 1000)
+        self.session.log("System", "Next song.")
+        return ""
+
     def stop(self):
         """The only thing, with /music off, that ends a yes."""
         if self.asking:
@@ -444,7 +469,8 @@ class ScreenSaver:
             self.mode = mode
         if s.player:
             start = self.starting and {"id": self.starting["id"], "query": self.starting["query"]}
-            s.player.publish(self.mode, volume=self.volume(), start=start, stop=self.stopped)
+            s.player.publish(self.mode, volume=self.volume(), start=start, stop=self.stopped,
+                             skip=self.skipped)
 
     # --- /music -----------------------------------------------------------------------------------------
 

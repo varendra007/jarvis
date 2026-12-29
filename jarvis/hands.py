@@ -37,6 +37,19 @@ def chord(keys):
     return "+".join([item for item in MODIFIERS if item in mods] + [key])
 
 
+def plain(text):
+    return " ".join(str(text).split()).casefold()
+
+
+def contents(seen):
+    """Every word the window shows, to look for what an action should have brought about."""
+    words = [seen.get("window", ""), seen.get("url", "")]
+    for item in seen.get("elements", []):
+        if not item.get("secure"):
+            words += [item.get("label", ""), item.get("value")]
+    return plain("\n".join(str(word) for word in words if word not in (None, "")))
+
+
 def describe(seen, read_only):
     lines = ["Front: " + " — ".join(part for part in (seen.get("app"), seen.get("window"), seen.get("url")) if part)]
     if read_only:
@@ -70,6 +83,8 @@ class Hands:
         self.used = 0.0
         self.elements = {}
         self.looked = ""  # The application the elements belong to.
+        self.shown = ""  # What that window said when it was last read.
+        self.unproved = None  # The last action whose result has not been seen yet.
         self.waiting = None  # (request key, tool call) while you are being asked.
         self.confirming = {}  # Tool calls waiting on your written answer, by request key.
         self.stopped_turn = None  # The turn during which you took them back.
@@ -162,6 +177,7 @@ class Hands:
             return asked
         self.granted = False
         self.generation += 1
+        self.unproved, self.shown = None, ""
         process = self.process
         if process:  # Stops typing part way through.
             process.kill()
@@ -193,13 +209,31 @@ class Hands:
                     call.reply(refused, error=True)
                     return
                 self.elements = {item["id"]: item for item in seen.get("elements", [])}
-                self.looked = action.bundle
+                self.looked, self.shown = action.bundle, contents(seen)
                 self.session.log("System", f"Read the {action.app} window.")
-                call.reply(describe(seen, gate.read_only_place(action)))
+                proof = self.prove(self.shown)
+                listing = describe(seen, gate.read_only_place(action))
+                call.reply(f"{proof}\n\n{listing}" if proof else listing)
 
             self.later(show)
 
         self.session.in_background(work)
+
+    def prove(self, shown):
+        """Whether what the last action should have brought about is now on screen."""
+        if not self.unproved:
+            return ""
+        entry, expect, before = self.unproved
+        found = plain(expect) in shown
+        if found and before is False:
+            self.unproved = None
+            self.session.gate.settle(entry, "confirmed on screen")
+            return f"Confirmed: the window now shows “{expect}”."
+        self.session.gate.settle(entry, "sent, not confirmed")
+        why = (f"“{expect}” is not in the window" if not found
+               else f"“{expect}” is in the window, but may have been there before")
+        return (f"Not confirmed: {why}. Look once more if it may still be loading; otherwise tell the user "
+                "“I couldn't confirm that”.")
 
     # Acting -------------------------------------------------------------------
 
@@ -209,7 +243,8 @@ class Hands:
             call.reply("There is no such element. Look with screen_elements first.", error=True)
             return
         count = 2 if arguments.get("double") else 1
-        self.act(call, "click", {"label": item["label"] or str(item.get("value", ""))},
+        self.act(call, "click", {"label": item["label"] or str(item.get("value", "")),
+                                 "expect": str(arguments.get("expect", ""))[:200]},
                  {"do": "click", "id": item["id"], "role": item["role"], "label": item["label"], "count": count},
                  f"press “{item['label']}”", same_app=self.looked)
 
@@ -218,7 +253,8 @@ class Hands:
         if not text or len(text) > 8000:
             call.reply("Give between 1 and 8000 characters.", error=True)
             return
-        self.act(call, "type", {"text": text}, {"do": "type", "text": text}, f"type “{text[:60]}”")
+        self.act(call, "type", {"text": text, "expect": str(arguments.get("expect", ""))[:200]},
+                 {"do": "type", "text": text}, f"type “{text[:60]}”")
 
     def press(self, arguments, call):
         keys = chord(str(arguments.get("keys", "")))
@@ -226,7 +262,8 @@ class Hands:
             call.reply("Give one key, with modifiers joined by +, such as cmd+t or return.", error=True)
             return
         *mods, key = keys.split("+")
-        self.act(call, "key", {"keys": keys}, {"do": "key", "key": key, "mods": mods}, f"press {keys}")
+        self.act(call, "key", {"keys": keys, "expect": str(arguments.get("expect", ""))[:200]},
+                 {"do": "key", "key": key, "mods": mods}, f"press {keys}")
 
     def scroll(self, arguments, call):
         amount = max(1, min(int(arguments.get("lines") or 10), 60))
@@ -284,8 +321,12 @@ class Hands:
         def done():
             if generation == self.generation:
                 self.cursor, self.used = reply.get("cursor"), time.monotonic()
-            self.session.gate.record(action, "done")
-            call.reply("Done. Look again to see the result.")
+            # Delivering a click or a key press is not proof that it did anything.
+            entry = self.session.gate.record(action, "sent")
+            before = plain(action.expect) in self.shown if self.looked == action.bundle and self.shown else None
+            self.unproved = (entry, action.expect, before) if action.expect else None
+            call.reply("Sent. That is not proof it worked: look again, and say it was done only if the window "
+                       "shows it. Otherwise say “I couldn't confirm that”.")
 
         self.later(done)
 

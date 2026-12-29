@@ -202,6 +202,92 @@ class Pairing(Base):
         self.assertFalse(self.session.conductor.pairing(True))
 
 
+class Trust(Base):
+    def screen(self):
+        return "\n".join(text for _, text in self.session.fleet.primary.notes)
+
+    def built(self, change, **options):
+        lead, partner = self.start(**options)
+        self.plan(lead, partner)
+        change()
+        self.reply(lead, "Done it.")
+        return lead, partner
+
+    def test_edits_and_deletions_of_untracked_files_are_reviewed(self):
+        (self.project / "notes.txt").write_text("before\n")
+        (self.project / "old.txt").write_text("old\n")
+
+        def change():
+            (self.project / "notes.txt").write_text("after\n")
+            (self.project / "old.txt").unlink()
+
+        lead, partner = self.built(change)
+        review = self.asked(partner)[-1]
+        self.assertIn("+after", review)
+        self.assertIn("-old", review)
+
+    def test_a_diff_too_long_to_show_still_names_every_file(self):
+        def change():
+            (self.project / "big.txt").write_text("line\n" * 20_000)
+            (self.project / "zz_last.py").write_text("x = 1\n")
+
+        lead, partner = self.built(change)
+        self.assertIn("A zz_last.py", self.asked(partner)[-1])
+        self.reply(partner, "Fine.\nVERDICT: AGREE")
+        self.assertIn("from a diff too long to show whole", self.screen())
+
+    def test_the_screen_says_what_was_reviewed(self):
+        lead, partner = self.built(lambda: (self.project / "app.py").write_text("value = 2\n"))
+        self.reply(partner, "Fine.\nVERDICT: AGREE")
+        self.assertIn("Reviewed by Codex: 1 file.", self.screen())
+
+    def test_a_reviewer_that_does_not_answer_is_said_on_screen_and_aloud(self):
+        lead, partner = self.built(lambda: (self.project / "app.py").write_text("value = 2\n"))
+        self.session.finish_speaking()
+        self.session.pairs.of(lead).partner_since -= PATIENCE + 1
+        self.session.pairs.update()
+        self.assertIn("Not reviewed: Codex did not answer.", self.screen())
+        self.assertIn("second check", " ".join(self.session.spoken()))
+
+    def test_review_only_work_brings_the_second_model_in_at_the_end(self):
+        lead = self.session.conductor.spawn(self.project, "raise the value", pair="review")
+        self.assertEqual([item.role for item in self.session.fleet if item.role == "partner"], [])
+        self.assertIn("Do the task.", self.asked(lead)[0])
+        (self.project / "app.py").write_text("value = 2\n")
+        self.reply(lead, "Raised it.")
+        partner = self.session.pairs.of(lead).partner
+        review = self.asked(partner)[0]
+        self.assertIn("raise the value", review)
+        self.assertIn("+value = 2", review)
+        self.reply(partner, "Good.\nVERDICT: AGREE")
+        self.assertIn("Reviewed by Codex: 1 file.", self.screen())
+        self.assertFalse(self.session.pairs.active)
+
+    def test_review_only_work_that_changes_nothing_starts_no_second_model(self):
+        lead = self.session.conductor.spawn(self.project, "look", pair="review")
+        self.reply(lead, "Nothing to change.")
+        self.assertNotIn("partner", [item.role for item in self.session.launched])
+        self.assertIn("Not reviewed: nothing changed.", self.screen())
+
+    def test_a_serious_point_gets_the_fix_read_again(self):
+        lead, partner = self.built(lambda: (self.project / "app.py").write_text("value = 2\n"))
+        self.reply(partner, "It deletes data.\nSERIOUS: YES\nVERDICT: CHANGE")
+        (self.project / "app.py").write_text("value = 3\n")
+        self.reply(lead, "Fixed.")
+        recheck = self.asked(partner)[-1]
+        self.assertIn("+value = 3", recheck)
+        self.assertNotIn("-value = 1", recheck)  # Only the fix, not the whole change again.
+        self.reply(partner, "Still wrong.\nVERDICT: CHANGE")
+        self.assertIn("still has concerns", self.screen())
+        self.assertFalse(self.session.pairs.active)
+
+    def test_an_ordinary_point_is_fixed_without_another_round(self):
+        lead, partner = self.built(lambda: (self.project / "app.py").write_text("value = 2\n"))
+        self.reply(partner, "A name is unclear.\nVERDICT: CHANGE")
+        self.reply(lead, "Renamed.")
+        self.assertFalse(self.session.pairs.active)
+
+
 class ReadOnly(Base):
     def test_a_codex_partner_cannot_write_or_ask_to(self):
         _, partner = self.start()

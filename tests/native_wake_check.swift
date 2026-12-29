@@ -2,7 +2,7 @@
 // spoken into temporary files by the macOS voices, then fed through the listener's own recognizer.
 //
 //   swiftc -parse-as-library tests/native_wake_check.swift native/Transcription.swift \
-//       native/wake/Detect.swift native/wake/Listener.swift -o .build/native-wake-check
+//       native/Clap.swift native/wake/Detect.swift native/wake/Listener.swift -o .build/native-wake-check
 //   .build/native-wake-check
 import AppKit
 import AVFoundation

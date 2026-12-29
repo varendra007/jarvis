@@ -40,7 +40,11 @@
     set: (job) => sessionStorage.setItem("jarvis-start", JSON.stringify(job)),
   };
 
-  const controller = createController({ video, changed: () => report() });
+  const skip = () => {
+    const button = document.querySelector("ytmusic-player-bar .next-button");
+    if (button) button.click();
+  };
+  const controller = createController({ video, skip, changed: () => report() });
   const starter = createStarter({
     page,
     store,

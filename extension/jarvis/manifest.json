@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Jarvis",
-  "version": "1.2",
-  "description": "Connects Jarvis on this Mac to the browser. So far it only starts and pauses YouTube Music, and runs on no other site.",
+  "version": "1.3",
+  "description": "Connects Jarvis on this Mac to the browser. So far it only starts, pauses and skips on YouTube Music, and runs on no other site.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvXhEOC5Px5ygS+ab2L2iLZw+BXJ6GL8FBJQkyjc8eH3tN7iOjzCz9NULIAqxmMHZ4LaIfVEpqGuJVmnPpJoVr3PGmTKNxc1Z11Jgwkz6gEXuf4WZA4dIpUo+NQmIuimThaJcztsY4Yq2uqUgJRHNPc7N2oJNDe43isiNDXxrv8l0W6sDRr56LuEjl2DDxyIe6bTTNutECY95/rvz4063Lem64zRLqt6Eiw0Q8K8VZu870Q7iMPokpG9SvZFxrma/5x9ktX8/reyCxyXgKw2vntMp8UttIbxm4C2efr0leCzodHup0OLI3evJmpLySLIKGaPySbksW1UPswxjGBzpHQIDAQAB",
   "host_permissions": [
     "http://127.0.0.1/*"

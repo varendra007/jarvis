@@ -19,6 +19,20 @@ struct NativeSpeechCheck {
         precondition(detected && !activity.hasEnded(at: start + 1.35), "Keep recording during a brief pause between words")
         precondition(!activity.hasEnded(at: start + 2.3), "Keep recording through a pause to think")
         precondition(activity.hasEnded(at: start + 2.6), "Finish voiced input after a pause even before a transcript exists")
+        for said in ["Stop.", "Hey, Jarvis, stop!", "Jarvis stop all"] {
+            precondition(SpeechActivity.pause(after: said, answering: false) == SpeechActivity.quickPause,
+                         "A short stop command acts after a brief silence")
+        }
+        precondition(SpeechActivity.pause(after: "No.", answering: true) == SpeechActivity.quickPause,
+                     "A refusal of a pending action acts after a brief silence")
+        precondition(SpeechActivity.pause(after: "No.", answering: false) == SpeechActivity.endPause,
+                     "Outside an approval, \"no\" is usually the start of a sentence")
+        for said in ["Yes.", "Okay", "Go ahead", "Yes, but", "Approve", "Stop the second agent", ""] {
+            precondition(SpeechActivity.pause(after: said, answering: true) == SpeechActivity.endPause,
+                         "Agreement and unfinished requests keep the full pause: \(said)")
+        }
+        precondition(activity.hasEnded(at: start + 1.4, pause: SpeechActivity.quickPause) &&
+                     !activity.hasEnded(at: start + 1.4), "The brief silence applies only where it is asked for")
         activity.reset()
         for frame in 0..<1250 {
             let now = start + Double(frame) * 0.02

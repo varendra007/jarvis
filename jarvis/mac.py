@@ -6,6 +6,7 @@ Every command is an argument list; nothing goes through a shell.
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -88,7 +89,52 @@ def status():
     disk = shutil.disk_usage(str(Path.home()))
     parts.append(f"Disk: {disk.free / 1e9:.0f} GB free of {disk.total / 1e9:.0f} GB")
     parts.append(f"Load average: {os.getloadavg()[0]:.1f} on {os.cpu_count()} cores")
-    return "\n".join(parts)
+    try:
+        parts.append(memory_line(run(["vm_stat"]), os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")))
+    except (MacError, ValueError, OSError):
+        pass
+    try:
+        parts.extend(busiest(run(["ps", "-axwwo", "pcpu=,rss=,comm="])))
+    except MacError:
+        pass
+    return "\n".join(part for part in parts if part)
+
+
+def memory_line(statistics, total):
+    """Memory in use, as macOS counts it: active, wired and compressed. "" if vm_stat says something else."""
+    size = re.search(r"page size of (\d+) bytes", statistics)
+    pages = [re.search(rf"^{name}:\s+(\d+)", statistics, re.MULTILINE)
+             for name in ("Pages active", "Pages wired down", "Pages occupied by compressor")]
+    if not size or not all(pages) or total <= 0:
+        return ""
+    used = sum(int(found[1]) for found in pages) * int(size[1])
+    return f"Memory: {used / 2 ** 30:.0f} GB of {total / 2 ** 30:.0f} GB in use"
+
+
+def busiest(processes, count=3):
+    """The applications using most of the processor and of memory, from ``ps -o pcpu=,rss=,comm=``. An
+    application's helper processes are counted as that application."""
+    used = {}
+    for line in processes.splitlines():
+        fields = line.split(None, 2)
+        try:
+            cpu, kilobytes, path = float(fields[0].replace(",", ".")), int(fields[1]), fields[2].strip()
+        except (IndexError, ValueError):
+            continue
+        bundle = None if "/Contents/Developer/" in path else re.search(r"/([^/]+)\.app/", path)
+        name = bundle[1] if bundle else path.rsplit("/", 1)[-1]
+        if name.startswith("com.apple."):  # A system service: its last word says enough.
+            name = name.rsplit(".", 1)[-1]
+        total = used.setdefault(name, [0.0, 0])
+        total[0] += cpu
+        total[1] += kilobytes
+    if not used:
+        return []
+    by_cpu = sorted(used, key=lambda name: -used[name][0])[:count]
+    by_memory = sorted(used, key=lambda name: -used[name][1])[:count]
+    return ["Using most processor (percent of one core): "
+            + ", ".join(f"{name} {used[name][0]:.0f}%" for name in by_cpu),
+            "Using most memory: " + ", ".join(f"{name} {used[name][1] / 2 ** 20:.1f} GB" for name in by_memory)]
 
 
 def screen_helper():

@@ -8,7 +8,7 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
-from . import guard, reading, writing
+from . import codex_guard, guard, reading, writing
 from .transport import JsonProcess
 
 
@@ -30,6 +30,7 @@ class Approval:
     can_allow: bool = True
     owner: object = None  # Agent id, set when the request joins the shared queue.
     destructive: bool = False  # Approved in writing only, never by voice.
+    leaving: bool = False  # Sends something off this Mac: a spoken yes counts only after the name.
     note: str = ""  # What you said along with your answer, set before ``respond``.
     delivered: bool = False  # Set by ``respond`` when it passed the note on itself.
     remarks: list = field(default_factory=list)  # Said about this one so far. It goes with your decision.
@@ -184,6 +185,47 @@ class Options:
     compact_at: int = 0  # Compact the conversation at about this many tokens; 0 leaves the CLI's own limit.
     read_only: bool = False  # Codex: a sandbox that writes nothing, no way out of it and no connected tools.
     web_search: bool = False  # Codex: live web search.
+    effort: str = ""  # How hard to think: one of EFFORTS, or the CLI's own default.
+
+
+EFFORTS = ("low", "medium", "high")
+CLAUDE_WINDOWS = {"five_hour": "five-hour window", "seven_day": "week"}
+
+
+def claude_limits(info):
+    """The plan windows in Claude Code's rate_limit_event, with use as a percentage."""
+    windows = info.get("unifiedWindows") or {}
+    if not windows and info.get("rateLimitType"):
+        windows = {info["rateLimitType"]: info}
+    found = []
+    for name, window in windows.items():
+        used = window.get("utilization")
+        found.append({"window": CLAUDE_WINDOWS.get(name, name.replace("_", " ") + " window"),
+                      "used": None if used is None else round(used * 100), "resets": window.get("resetsAt"),
+                      "reached": window.get("status") == "rejected"})
+    return found
+
+
+def codex_limits(snapshot):
+    """The plan windows in a Codex rate limit snapshot, which may be a partial update."""
+    if snapshot.get("limitId") not in (None, "codex"):
+        return []  # A separate quota, not the one the agents draw on.
+    found = []
+    for key in ("primary", "secondary"):
+        window = snapshot.get(key)
+        if not window:
+            continue
+        minutes = window.get("windowDurationMins")
+        if minutes == 7 * 24 * 60:
+            name = "week"
+        elif minutes == 5 * 60:
+            name = "five-hour window"
+        else:
+            name = f"{key} window"
+        used = window.get("usedPercent")
+        found.append({"window": name, "used": used, "resets": window.get("resetsAt"),
+                      "reached": None if used is None else used >= 100})
+    return found
 
 
 class Engine:
@@ -214,13 +256,24 @@ class Codex(Engine):
         self.items = {}
         self.streamed = {}
         self.counted = None  # The thread's token total already passed on.
+        self.desk = None  # Where the hook that guards deletes waits for your answer.
+        self.unguarded = False
 
     def start(self, incoming):
         flags = without_tools(self.cwd, self.environment()) if self.options.read_only else []
         if self.options.web_search:
             flags += ["-c", 'web_search="live"']
-        self.transport = JsonProcess(["codex", *flags, "app-server", "--stdio"], self.cwd, incoming,
-                                     env=self.environment())
+        env = self.environment()
+        if not self.options.read_only:  # A session that writes nothing has nothing to guard.
+            try:
+                flags += codex_guard.flags(self.cwd, env)
+                self.desk = codex_guard.Desk(
+                    lambda request: incoming("message", {"method": "jarvis/destructive", "params": request}),
+                    lambda key: incoming("message", {"method": "jarvis/gone", "params": {"key": key}}))
+                env = {**(env or os.environ), codex_guard.SOCKET: self.desk.path}
+            except OSError as error:
+                self.unguarded = str(error)
+        self.transport = JsonProcess(["codex", *flags, "app-server", "--stdio"], self.cwd, incoming, env=env)
         self.request("initialize", {
             "clientInfo": {"name": "jarvis_terminal", "title": "Jarvis Terminal", "version": "0.1.0"},
             "capabilities": {"experimentalApi": True},
@@ -233,8 +286,62 @@ class Codex(Engine):
 
     def initialized(self, _):
         self.send({"method": "initialized"})
+        if not self.options.read_only:
+            self.request("account/rateLimits/read", {"excludeResetCreditDetails": True}, self.limited)
+        if self.options.read_only:
+            self.open_thread()
+        elif self.desk:  # Codex skips a hook it does not trust, and says nothing: make sure it did not.
+            self.request("hooks/list", {"cwds": [self.cwd]}, self.check_guard)
+        else:
+            self.refuse(self.unguarded or "Its delete check was not set up.")
+
+    def open_thread(self):
         method, params = self.thread_request()
         self.request(method, params, self.thread_started)
+
+    def check_guard(self, result):
+        hook = codex_guard.ours(result)
+        if not hook or hook.get("trustStatus") != "trusted" or not hook.get("enabled"):
+            self.refuse("Codex is not running Jarvis's hook.")
+        else:
+            self.open_thread()
+
+    def refuse(self, why):
+        """No thread, so nothing runs: a Codex that writes never works without the check before it deletes."""
+        self.emit("error", f"I didn't start Codex, because I couldn't make it ask before it deletes. {why}")
+        self.emit("done", None)
+
+    def close(self):
+        if self.desk:
+            self.desk.close()
+        super().close()
+
+    def guarded(self, request):
+        """The hook is holding something destructive until you answer."""
+        key = request["key"]
+
+        def respond(allow):
+            message = user_said(allow, approval.note) if approval.note else ""
+            self.desk.answer(key, allow, "" if allow else message)
+            if message and not allow:
+                approval.delivered = True  # The refusal carries your words to it.
+            elif message and self.turn:
+                self.steer(message)
+                approval.delivered = True
+
+        fallback = ("Codex wants to delete or overwrite something. Can it?" if request["title"] != "Run a command"
+                    else "Codex wants to run a command that deletes or overwrites. Can it?")
+        approval = Approval(key, request["title"], request["details"], respond, fallback, destructive=True)
+        self.emit("approval", approval)
+
+    def steer(self, message):
+        self.request("turn/steer", {
+            "threadId": self.thread, "expectedTurnId": self.turn,
+            "input": [{"type": "text", "text": message, "text_elements": []}],
+        }, lambda _: message)
+
+    def limited(self, result):
+        self.emit("limits", codex_limits(result.get("rateLimits") or {}))
 
     def thread_request(self):
         params = {
@@ -257,14 +364,18 @@ class Codex(Engine):
     def thread_started(self, result):
         self.thread = result["thread"]["id"]
         self.emit("session", self.thread)
+        if self.options.effort and result.get("reasoningEffort"):
+            self.emit("activity", f"Codex started at {result['reasoningEffort']} effort; "
+                                  f"{self.options.effort} is asked for with each request")
         self.emit("ready", None)
 
     def prompt(self, text):
         self.items.clear()
         self.streamed.clear()
-        self.request("turn/start", {
-            "threadId": self.thread, "input": [{"type": "text", "text": text, "text_elements": []}],
-        }, lambda result: self.set_turn(result["turn"]))
+        params = {"threadId": self.thread, "input": [{"type": "text", "text": text, "text_elements": []}]}
+        if self.options.effort:
+            params["effort"] = self.options.effort
+        self.request("turn/start", params, lambda result: self.set_turn(result["turn"]))
 
     def set_turn(self, turn):
         self.turn = turn["id"]
@@ -285,6 +396,11 @@ class Codex(Engine):
             if "error" in message and request == "turn/steer":
                 self.emit("unheard", callback(None))  # The turn had ended. The session passes it on instead.
                 return
+            if "error" in message and request == "account/rateLimits/read":
+                return  # An older CLI, or an account without a plan: usage stays unknown.
+            if "error" in message and request == "hooks/list":
+                self.refuse("Codex would not say which hooks it runs.")
+                return
             if "error" in message:
                 self.emit("error", message["error"].get("message", "Codex request failed"))
                 if request in {"initialize", "thread/start", "thread/resume", "thread/fork", "turn/start"}:
@@ -293,7 +409,13 @@ class Codex(Engine):
                 callback(message.get("result") or {})
             return
 
-        if method == "thread/tokenUsage/updated":
+        if method == "jarvis/destructive":
+            self.guarded(params)
+        elif method == "jarvis/gone":
+            self.emit("resolved", params.get("key"))
+        elif method == "account/rateLimits/updated":
+            self.emit("limits", codex_limits(params.get("rateLimits") or {}))
+        elif method == "thread/tokenUsage/updated":
             self.tokens(params.get("tokenUsage") or {})
         elif method == "thread/compacted":
             self.emit("compacted", None)
@@ -443,11 +565,7 @@ class Codex(Engine):
                 decision = "cancel"
             self.send({"id": key, "result": {"decision": decision}})
             if approval.note and self.turn and decision != "cancel":
-                message = user_said(allow, approval.note)
-                self.request("turn/steer", {
-                    "threadId": self.thread, "expectedTurnId": self.turn,
-                    "input": [{"type": "text", "text": message, "text_elements": []}],
-                }, lambda _: message)
+                self.steer(user_said(allow, approval.note))
                 approval.delivered = True
 
         approval = Approval(key, title, details, respond, approval_question(reason, fallback), can_allow,
@@ -489,6 +607,8 @@ class Claude(Engine):
             argv += ["--session-id", options.session_id]
         if options.model:
             argv += ["--model", options.model]
+        if options.effort:
+            argv += ["--effort", options.effort]
         if options.compact_at:
             argv += ["--autocompact", str(max(options.compact_at, 100_000))]  # Claude takes nothing lower.
         if options.instructions:
@@ -543,6 +663,8 @@ class Claude(Engine):
             if message.get("subtype") == "init" and session and session != self.session:
                 self.session = session
                 self.emit("session", session)
+        elif kind == "rate_limit_event":
+            self.emit("limits", claude_limits(message.get("rate_limit_info") or {}))
         elif kind == "control_request":
             self.permission(message["request_id"], message["request"])
         elif kind == "control_cancel_request":

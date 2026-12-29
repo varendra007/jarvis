@@ -161,6 +161,21 @@ enum SpeechInputError: LocalizedError {
 
 struct SpeechActivity {
     static let endPause = 2.0
+    /// Enough silence after a short command that only stops or refuses. A "yes" is never hurried,
+    /// because "yes, but…" is not a yes.
+    static let quickPause = 0.8
+    private static let stops: Set<String> = [
+        "stop", "cancel", "be quiet", "quiet mode", "jarvis stop", "jarvis cancel", "jarvis pause",
+        "hey jarvis stop", "hey jarvis cancel", "hey jarvis pause", "jarvis stop all",
+        "jarvis stop everything", "jarvis stop everyone",
+    ]
+    private static let refusals: Set<String> = ["no", "nope", "no thanks", "deny", "decline"]
+
+    /// How long to stay quiet before what has been heard so far counts as complete.
+    static func pause(after text: String, answering: Bool) -> Double {
+        let words = text.lowercased().split(whereSeparator: { !$0.isLetter }).joined(separator: " ")
+        return stops.contains(words) || (answering && refusals.contains(words)) ? quickPause : endPause
+    }
     private(set) var start: Double?
     private(set) var last: Double?
     private(set) var voiced = 0.0
@@ -198,9 +213,9 @@ struct SpeechActivity {
         return false
     }
 
-    func hasEnded(at now: Double, minimumVoiced: Double = 0.22) -> Bool {
+    func hasEnded(at now: Double, minimumVoiced: Double = 0.22, pause: Double = endPause) -> Bool {
         guard let last = last, voiced >= minimumVoiced else { return false }
-        return now - last >= Self.endPause
+        return now - last >= pause
     }
 }
 

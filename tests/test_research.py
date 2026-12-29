@@ -71,6 +71,21 @@ class Looking(unittest.TestCase):
         self.session.update()
         self.assertFalse(any("finding" in text for text in self.session.spoken()))
 
+    def test_claims_are_marked_and_the_links_are_opened_before_answering(self):
+        self.use("look_up", question="Which database should I use?", deep=True)
+        lead, = self.agents("research")
+        self.assertIn("[read]", lead.options.instructions)
+        first, second = self.agents("partner")
+        self.reply(first, "First finding.")
+        self.reply(second, "Second finding.")
+        self.assertIn("open the links behind your main conclusion", str(self.session.sent[lead.id][-1]))
+
+    def test_one_side_can_be_asked_to_argue_against(self):
+        self.use("look_up", question="Which database should I use?", challenge=True)
+        first, second = self.agents("partner")
+        self.assertNotIn("other side", str(self.session.sent[first.id][-1]))
+        self.assertIn("other side", str(self.session.sent[second.id][-1]))
+
     def test_one_that_fails_or_takes_too_long_is_done_without(self):
         self.use("look_up", question="Which database?", deep=True)
         lead, = self.agents("research")

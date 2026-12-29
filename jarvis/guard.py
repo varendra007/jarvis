@@ -38,8 +38,7 @@ INTERPRETERS = re.compile(r"^(?:python[\d.]*|node|ruby|perl|deno|bun)$")
 CLOUD = {"kubectl", "helm", "terraform", "aws", "gcloud", "az", "gh", "docker", "podman", "gsutil"}
 DATABASES = {"psql", "mysql", "mariadb", "sqlite3", "mongo", "mongosh", "clickhouse-client"}
 REMOVES = re.compile(r"^(?:delete|destroy|terminate|remove|purge|prune|deregister|uninstall)(?:-[\w-]+)?$|^(?:rm|rmi|rb)$")
-# Perl's switch for changing files where they are; -I and -M carry folder and module names, which may hold an i.
-PERL_IN_PLACE = re.compile(r"-[acfglnpsStTuUvwWX0-9]*i")
+PERL_IN_PLACE = re.compile(consent.PERL_IN_PLACE)
 # What a substitution must not hold to be plain text: anything Perl would run while working it out.
 PERL_RUNS = re.compile(r"\(\?\??\{|[$@]\{|\$\w*(?:\[|\{|->)|@\w+[\[{]|@\[")
 SUBSTITUTION = r"s(?P<mark>[^\w\s\\])(?P<from>(?:\\.|(?!(?P=mark))[^\\\n])*)(?P=mark)" \
@@ -193,7 +192,7 @@ class Shell:
         elif "$" not in value:
             self.variables[name] = value
         else:
-            self.variables[name] = UNKNOWN
+            self.variables[name] = UNKNOWN  # Not the HOME or PWD it was before, either.
 
     def run(self, words, bodies, piped, depth, authored=False):
         """One simple command."""

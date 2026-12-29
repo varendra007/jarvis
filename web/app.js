@@ -54,6 +54,8 @@ const model = {
   open: null, // The agent whose screen is up.
   problem: "", // On the pairing screen.
   forgetting: false,
+  pushKey: "", // The Mac's key for notifications.
+  notifying: false, // This phone has told the Mac where to send them.
 };
 
 const running = () => model.link === "online" && Boolean(model.mac.running) && model.mac.linked === true;
@@ -98,6 +100,39 @@ const base64 = (buffer) => {
   return btoa(text);
 };
 const bytesOf = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+
+// Notifications ---------------------------------------------------------------------
+// Offered only where the browser can take them: on an iPhone, in the page added to the Home Screen.
+// The Mac sends them empty, and sw.js holds the only words they ever show.
+
+const canNotify = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+
+async function subscribe() {
+  if (!model.pushKey || model.notifying || !canNotify() || Notification.permission !== "granted") return;
+  const wanted = bytesOf(model.pushKey.replace(/-/g, "+").replace(/_/g, "/"));
+  const registration = await navigator.serviceWorker.ready;
+  let subscription = await registration.pushManager.getSubscription();
+  if (subscription && base64(subscription.options.applicationServerKey) !== base64(wanted)) {
+    await subscription.unsubscribe(); // It was made for another Mac.
+    subscription = null;
+  }
+  if (!subscription) {
+    subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: wanted });
+  }
+  send({ type: "push", endpoint: subscription.endpoint });
+  model.notifying = true;
+  render();
+}
+
+// Called straight from a tap: a phone only asks you then.
+async function askToNotify() {
+  try {
+    if (await Notification.requestPermission() === "granted") await subscribe();
+  } catch (error) {
+    tell("Notifications could not be turned on.");
+  }
+  render();
+}
 
 // The line to the Mac ------------------------------------------------------------
 
@@ -178,6 +213,7 @@ async function received(message) {
         if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
       }
       attempt = 0;
+      model.notifying = false; // The Mac is told again on every new line.
       speaker.told = false;
       model.link = "online";
       if (model.open !== null) send({ type: "watch", agent: model.open });
@@ -199,7 +235,9 @@ async function received(message) {
     case "state":
       Object.assign(model, {
         mode: message.mode, agents: message.agents, requests: message.requests, later: message.later || [],
+        pushKey: message.push_key || "",
       });
+      subscribe().catch(() => undefined); // Already allowed: nothing is asked.
       break;
     case "speech":
       if (!message.audio) report("a reply came without sound");
@@ -835,7 +873,10 @@ function homeScreen() {
               gauge("CPU", mac.cpu, "azure"), gauge("Memory", mac.memory, "azure"),
               gauge(mac.charging ? "Charging" : "Battery", mac.battery, "mint"), gauge("Disk", mac.disk, "azure")))
           : []);
-      slot(foot, [model.forgetting], () => h("button", {
+      const offer = live && model.pushKey && !model.notifying && canNotify() && Notification.permission !== "denied";
+      slot(foot, [model.forgetting, Boolean(offer)], () => [offer && h("button", {
+        class: "forget", onclick: askToNotify,
+      }, "Notify me when an agent waits"), h("button", {
         class: "forget",
         onclick: () => {
           if (model.forgetting) { model.forgetting = false; unpair(""); return; }
@@ -843,7 +884,7 @@ function homeScreen() {
           setTimeout(() => { model.forgetting = false; render(); }, 4000);
           render();
         },
-      }, model.forgetting ? "Tap again to forget this Mac" : "Forget this Mac"));
+      }, model.forgetting ? "Tap again to forget this Mac" : "Forget this Mac")]);
       bottom.hidden = !live;
       bottom.update();
     },
