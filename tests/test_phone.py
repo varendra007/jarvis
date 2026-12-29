@@ -629,6 +629,17 @@ class Remote(unittest.TestCase):
         self.reply(view, choices=["Allow"], text="yes")
         self.assertEqual(answers, [])
 
+    def test_a_question_number_from_before_a_restart_answers_nothing(self):
+        request, answers = self.questions({"question": "First?"})
+        old = self.phone.request_view(request)["id"]
+        restarted = FakeSession(arguments(engine=None, brain=True, cwd=folder(self), home=folder(self)))
+        self.addCleanup(restarted.close)
+        after = Questions("q", [{"question": "Second?"}], answers.append)
+        restarted.enqueue(after, restarted.fleet.primary)
+        self.assertNotEqual(restarted.phone.request_view(after)["id"], old)
+        restarted.phone.answer(old, None, "late", [])
+        self.assertEqual(answers, [])
+
     def test_no_said_on_the_phone_still_declines_what_destroys_work(self):
         _request, answers = self.ask(destructive=True)
         self.say("no")

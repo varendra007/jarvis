@@ -381,7 +381,8 @@ class Phone:
         self.unsure = None  # (words, what had been played) while the phone asks whether it heard right.
         self.repeated = deque(maxlen=20)  # What has been read once more because a yes came too early.
         self.answering = False  # A reply to what you just asked is never held back.
-        self.numbers = itertools.count(1)
+        # Never the same after a restart, so a draft or a late tap on the phone cannot land on a new question.
+        self.numbers = itertools.count(1 + secrets.randbits(48))
         self.voice = Voice(lambda: session.args.voice, self.deliver_speech)
         self.trusted = is_wake
         self.code = None  # The window showing the pairing code.
