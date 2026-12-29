@@ -32,6 +32,7 @@ class Approval:
     destructive: bool = False  # Approved in writing only, never by voice.
     leaving: bool = False  # Sends something off this Mac: a spoken yes counts only after the name.
     always: bool = False  # Put to you whatever else goes ahead unasked, such as taking the mouse.
+    judged: bool = False  # Whether it loses anything is already decided, so its text is not searched again.
     note: str = ""  # What you said along with your answer, set before ``respond``.
     delivered: bool = False  # Set by ``respond`` when it passed the note on itself.
     remarks: list = field(default_factory=list)  # Said about this one so far. It goes with your decision.
@@ -661,6 +662,8 @@ class Claude(Engine):
             session = message.get("session_id")
             if message.get("subtype") == "compact_boundary":
                 self.emit("compacted", None)
+            if message.get("subtype") == "init" and message.get("mcp_servers"):
+                self.emit("servers", message["mcp_servers"])
             if message.get("subtype") == "init" and session and session != self.session:
                 self.session = session
                 self.emit("session", session)

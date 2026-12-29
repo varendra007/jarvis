@@ -20,6 +20,7 @@ HELP = ("/spawn <workspace> <task> [--codex] [--pair|--review|--solo] · /focus 
         "/undo [name] takes back an agent's last change · /check [name] has the other model read it\n"
         "/actions shows what Jarvis did with the keyboard and mouse · /hands off takes them back\n"
         "/schedule [cancel <number>] · /talk · /phone [pair|forget]\n"
+        "/mcp lists connected services · /mcp add <name> <url or command> · /mcp full|read|off <name>\n"
         "Start with an agent's name to talk to it: “Atlas, run the tests” or “Secretary, what's today?”")
 STOP_ALL = {"jarvis stop all", "hey jarvis stop all", "jarvis stop everyone", "jarvis stop everything"}
 
@@ -65,6 +66,8 @@ WARN_ME = {"warn me before meetings", "warn me before my meetings", "turn on mee
 NO_WARNINGS = {"stop warning me before meetings", "stop warning me before my meetings",
                "turn off meeting warnings", "meeting warnings off"}
 SECRETARY = re.compile(r"^(?:(?:ask|tell)\s+)?(?:(?:the|my)\s+)?secretary\b[\s,:]*(?:to\s+)?(?P<rest>\S.*)$", re.I | re.S)
+# “Services” is an ordinary word too, so it is only taken as a name when you plainly address it.
+TO_SERVICES = re.compile(r"^(?:(?:ask|tell)\s+services\b|services\s*[,:])", re.I)
 MODE = re.compile(r"^(?:(?:switch|change|go) (?:to|into) )?(?P<mode>[a-z]+) mode$")
 
 
@@ -241,6 +244,8 @@ def carry_out(session, text, *, voice=False):
         request = session.requests[0] if session.requests else None
         # Named to the one who is asking, it is your answer, not a task to queue behind the question.
         asking = agent and isinstance(request, Questions) and agent.id == request.owner
+        if agent and agent.role == "services" and not TO_SERVICES.match(text):
+            agent = None
         if agent and not asking and not (request and agent is fleet.primary):
             session.dispatch(agent, match["rest"], voice=voice)
             return True
@@ -421,6 +426,10 @@ def measures(session, arguments):
     session.log("Jarvis", session.progress.measured())
 
 
+def mcp(session, arguments):
+    session.log("Jarvis", session.services.command(arguments))
+
+
 def phone(session, arguments):
     session.phone.command(" ".join(arguments).lower())
 
@@ -446,4 +455,5 @@ COMMANDS = {
     "/spawn": spawn, "/focus": focus, "/stop": stop, "/agents": agents, "/status": agents,
     "/fork": fork, "/resume": resume, "/merge": merge, "/discard": discard,
     "/workspace": workspace, "/workspaces": workspace, "/projects": projects_folder, "/phone": phone,
+    "/mcp": mcp,
 }

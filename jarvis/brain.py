@@ -79,8 +79,11 @@ undo what an agent did, call undo_agent; Jarvis then asks them to approve it in 
 - Something said while an approval or a question waits is not its answer. Say in a sentence that you have it, then \
 note it, schedule it or hand it out, without asking anything back.
 - Think for yourself: point out risks, say when you disagree and suggest the next step. The user decides.
-- For anything about calendar or email, call ask_secretary. The secretary answers the user directly and you \
-will not see the answer.
+- For a question about calendar or email, call ask_secretary. For anything else in a connected service, such as \
+chat, issues or documents, and for any change in one, sending mail and adding events included, call use_service. \
+Both answer the user directly and you will not see the answer. To have an agent work with what use_service \
+found, set with_service_result, only when the user wants that.
+- Only the user can connect a new service, by typing /mcp add; say so if they ask you to.
 - Only deleting and taking the keyboard and mouse ask the user for approval, and the tools do that themselves. \
 Never ask for permission in your own words. Everything else goes ahead at once, so do only what was asked for: \
 merge, publish or send when the user wants it, not on your own idea.
@@ -165,6 +168,9 @@ def paired(value):
 WITH_RESEARCH = {"type": "boolean", "description": "True to give the agent the last thing look_up found. Only when "
                  "the user wants it used."}
 
+WITH_SERVICE = {"type": "boolean", "description": "True to give the agent the last answer from use_service. Only "
+                "when the user wants it used."}
+
 TOOLS = [
     tool("list_workspaces", "List the project folders Jarvis knows by name."),
     tool("add_workspace", "Register a project folder under a spoken name.", ("name", "path"),
@@ -180,12 +186,12 @@ TOOLS = [
     tool("spawn_agent", "Start a new background agent on a task. Returns at once.", ("workspace", "task"),
          workspace=text("Workspace name or folder path."), task=text("The complete task."),
          engine=text("Which CLI leads it.", enum=["claude", "codex"]), effort=EFFORT, pair=PAIR,
-         with_research=WITH_RESEARCH),
+         with_research=WITH_RESEARCH, with_service_result=WITH_SERVICE),
     tool("send_agent", "Send a follow-up to a running agent. It is queued if the agent is busy.",
          ("agent", "message"), agent=AGENT, message=text("What to tell it."),
          new_topic={"type": "boolean", "description": "True when this is unrelated to what the agent has been doing: "
                     "it starts a new conversation, which uses far fewer tokens. The message must then stand alone."},
-         effort=EFFORT, pair=PAIR, with_research=WITH_RESEARCH),
+         effort=EFFORT, pair=PAIR, with_research=WITH_RESEARCH, with_service_result=WITH_SERVICE),
     tool("check_agent", "Read an agent's state, last report, recent activity and changed files.",
          ("agent",), agent=AGENT),
     tool("fork_agent", "Start a second agent with the first one's conversation, on its own copy.", ("agent",),
@@ -220,6 +226,10 @@ TOOLS = [
          ("mode",), mode=text("Mode name.")),
     tool("ask_secretary", "Pass a calendar or email question to the read-only secretary, who answers the user.",
          ("question",), question=text("The complete question.")),
+    tool("use_service", "Do something with the user's connected services: look things up, or make a change they "
+         "asked for. The answer goes straight to the user.", ("request",),
+         request=text("The complete request, with any context from the conversation it needs.")),
+    tool("list_services", "Which services are connected, and what may be done with each."),
     tool("schedule", "Say or do something later: at a time, repeatedly, or when an agent finishes.", ("what",),
          what=text("The reminder's words, or the complete task to carry out, understandable on its own."),
          action=text("remind says it, do has you carry it out, brief gives your briefing.",
@@ -355,11 +365,17 @@ def create_project(session, arguments):
     return f"Created {name} at {folder}. {agent.label} started there. It will report to the user."
 
 
+def handed(session, arguments):
+    """What goes with a task from elsewhere, when asked for."""
+    extra = session.research.handed() if arguments.get("with_research") else ""
+    return extra + (session.services.handed() if arguments.get("with_service_result") else "")
+
+
 def spawn_agent(session, arguments):
     directory, workspace = session.conductor.folder(arguments["workspace"])
     if not session.workspaces.find(arguments["workspace"]):
         projects.allow(session, directory)
-    task = arguments["task"] + (session.research.handed() if arguments.get("with_research") else "")
+    task = arguments["task"] + handed(session, arguments)
     agent = session.conductor.spawn(directory, task, workspace=workspace,
                                     engine=arguments.get("engine") or "claude", pair=paired(arguments.get("pair")),
                                     effort=arguments.get("effort", ""))
@@ -376,7 +392,7 @@ def warned(session, agent, said):
 
 def send_agent(session, arguments):
     agent = worker(session, arguments["agent"])
-    message = arguments["message"] + (session.research.handed() if arguments.get("with_research") else "")
+    message = arguments["message"] + handed(session, arguments)
     if arguments.get("new_topic"):
         fresh = session.conductor.renew(agent, message, paired(arguments.get("pair")), arguments.get("effort", ""))
         started = f"{fresh.label} started a new conversation on it. {session.progress.forecast(fresh)}".strip()
@@ -501,6 +517,15 @@ def switch_mode(session, arguments):
 def ask_secretary(session, arguments):
     session.conductor.ask_secretary(arguments["question"])
     return "Passed on. The secretary will answer the user directly; you will not see the answer."
+
+
+def use_service(session, arguments):
+    session.services.ask(arguments["request"])
+    return "Passed on. The answer goes straight to the user; you will not see it."
+
+
+def list_services(session, _):
+    return session.services.listing()
 
 
 def on_mac(action, *values):
@@ -640,14 +665,14 @@ def briefing(session, _):
     return "The user has been given the briefing. Do not repeat it."
 
 
-PRIVATE = ("Secretary",)  # What they say is for you, never for the brain.
+PRIVATE = ("Secretary", "Services")  # What they say is for you, never for the brain.
 
 
 def past_work(session, _):
     return "\n\n".join([
         f"{record['when']} {record['who']}, {'heard' if record['heard'] else 'not heard yet'}. "
         f"Task: {record['task']}\n{record['said']}" for record in session.briefings.all()
-        if record["who"] not in PRIVATE  # Mail is other people's words.
+        if record["who"] not in PRIVATE  # Mail and messages are other people's words.
     ][-6:]) or "Nothing has finished yet."
 
 
@@ -694,7 +719,7 @@ HANDLERS = {item.__name__: item for item in (
     remember, approval_history, recall, add_task, list_tasks, finish_task, switch_mode, system_status, open_app, open_url,
     open_path, notify, ask_secretary, release_control, converse, stop_conversation, recent_actions, look_up,
     schedule, list_schedule, cancel_schedule,
-    jarvis_setting, music, briefing, past_work, status_report)}
+    jarvis_setting, music, briefing, past_work, status_report, use_service, list_services)}
 
 
 class Brain:
@@ -730,6 +755,10 @@ class Brain:
         tasks = session.memory.tasks()
         parts["tasks"] = "Open tasks: " + ("; ".join(f"{task['number']}. {clip(task['text'], 80)}" for task in tasks[-8:])
                                            or "none")
+        own = [name if session.services.level(name) == "full" else f"{name} ({session.services.level(name)})"
+               for name in session.services.registry()["mcpServers"]]
+        if own:
+            parts["services"] = "Services the user connected, beside their account's connectors: " + ", ".join(own)
         parts["events"] = [clip(entry, 200) for entry in session.memory.recent()]
         # Your own earlier messages may describe agents and approvals that no longer exist.
         waiting = ["Question from " + session.asker_name(request) if isinstance(request, Questions) else request.title

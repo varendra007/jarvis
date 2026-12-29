@@ -26,6 +26,7 @@ from .pair import Pairs, Step
 from .phone import Phone, as_said
 from .progress import Progress
 from .research import Research
+from .services import Services
 from .schedule import Schedule
 from .screensaver import ASK as MUSIC_QUESTION, ScreenSaver
 from .speech import SpokenReply, gist, plain
@@ -252,6 +253,7 @@ class Session:
         self.undo = Undo(self)
         self.worklog = Worklog(self)
         self.research = Research(self)
+        self.services = Services(self)
         self.schedule = Schedule(self)
         self.gate = Gate(self)
         self.hands = Hands(self)
@@ -398,7 +400,7 @@ class Session:
         self.open_memory()
         self.args.voice = self.mode_settings().get("voice", self.default_voice)
         for agent in self.fleet:
-            if agent.role in {"secretary", "research"}:  # They belong to the account of the mode you left.
+            if agent.role in {"secretary", "services", "research"}:  # They belong to the account of the mode you left.
                 self.progress.drop(agent)
                 self.remove_requests(agent)
                 self.fleet.remove(agent)
@@ -853,11 +855,15 @@ class Session:
         if self.args.demo:
             self.on_engine("ready", None, agent)
             return True
-        if agent.role not in {"secretary", "research", "partner"}:  # Those stay locked down.
+        if agent.role not in {"secretary", "services", "research", "partner"}:  # Those stay as they were set up.
             agent.options = agent.options or Options(compact_at=self.compact_at(agent.role))
             agent.options.permission_mode = getattr(self.args, "permission_mode", "auto")
             if agent.role != "brain":  # Jarvis itself has its persona.
                 agent.options.instructions = with_rules(agent.options.instructions)
+                try:
+                    self.services.equip(agent)
+                except OSError as error:
+                    agent.log("System", f"Your servers were not given to {agent.label}: {error}")
         engine = ENGINES[agent.engine_key][1](
             agent.cwd, lambda event, data: self.on_engine(event, data, agent), agent.options)
         agent.engine = engine
@@ -1027,6 +1033,8 @@ class Session:
         agent.busy = True
         agent.voice_turn = voice
         agent.aside = isinstance(text, Aside)
+        if agent.role == "services":  # Typed or said to it directly, the request is your own words.
+            agent.words = getattr(text, "words", [str(text)])
         if focused and not internal:
             self.followup_pending = False
             if not self.conversing:
@@ -1099,6 +1107,8 @@ class Session:
         if agent.role in {"research", "partner"}:  # They only read, so there is nothing for you to allow.
             request.respond(None if isinstance(request, Questions) else False)
             return
+        if agent.role == "services" and isinstance(request, Approval) and not self.services.judge(agent, request):
+            return
         request.owner = agent.id
         self.add_request(request)
 
@@ -1125,6 +1135,8 @@ class Session:
 
     def loses(self, request, cwd):
         """Whether what is asked deletes, or writes over, something hard to get back."""
+        if request.judged:
+            return False
         if request.title == "Run a command":
             return guard.destroys("Bash", {"command": request.details}, cwd)
         if request.title in {"Use Bash", "Grant permissions", "Network access"}:
@@ -1484,7 +1496,8 @@ class Session:
         request.note = "; ".join(request.remarks)
         # Jarvis's own actions say what they are in the title. An agent's title is only the tool's name.
         own = request.owner == 0
-        what = request.title if own else f"{request.title}: {request.details}"
+        # What a service is sent can hold other people's words, and the brain can ask what you approved.
+        what = request.title if own or agent.role == "services" else f"{request.title}: {request.details}"
         self.memory.decided("Jarvis" if own else agent.label, what, allow)
         self.try_engine(lambda: request.respond(allow), agent)
         if request.note and not request.delivered:
@@ -1892,6 +1905,9 @@ class Session:
         elif event == "usage":
             self.ledger.add(agent, data)
             self.progress.spent(agent, data)
+        elif event == "servers":
+            if agent.role == "services":
+                self.services.seen(data)
         elif event == "limits":
             self.ledger.limit(agent.engine_key, data)
         elif event == "compacted":
@@ -1954,9 +1970,9 @@ class Session:
             body = agent.partial.rstrip() if summarized else agent.partial
             agent.turn_text.append(body.strip())
             agent.log(agent.name or "Jarvis", body)
-            if agent.role in {"secretary", "research"} and agent is not self.fleet.focused:
+            if agent.role in {"secretary", "services", "research"} and agent is not self.fleet.focused:
                 # Shown here; never part of the brain's own conversation.
-                self.log(agent.name if agent.role == "secretary" else "Jarvis", body)
+                self.log("Jarvis" if agent.role == "research" else agent.name, body)
         agent.partial = ""
 
     def finish_turn(self, agent):
@@ -2018,9 +2034,9 @@ class Session:
         elif reply and agent.role == "research":
             self.brief_later(reply)  # When you are not in the middle of saying something.
         elif reply:
-            if agent.role in {"worker", "secretary"} and len(self.fleet) > 1:
+            if agent.role in {"worker", "secretary", "services"} and len(self.fleet) > 1:
                 # A name is only needed when there is more than one piece of work to tell apart.
-                named = agent.role == "secretary" or len(self.fleet.workers()) > 1
+                named = agent.role in {"secretary", "services"} or len(self.fleet.workers()) > 1
                 asked = agent is self.fleet.focused and agent.voice_turn
                 line = f"{agent.label}: {reply}" if named else reply
                 if record:
@@ -2235,6 +2251,7 @@ class Session:
             self.player.close()
         self.mind.close()
         self.brain.close()
+        self.services.close()
         for agent in self.fleet:
             agent.close()
         if self.audio:

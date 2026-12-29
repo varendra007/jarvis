@@ -30,7 +30,7 @@ The demo runs locally with simulated engine events. For a live session, run `cla
 
 By default you talk to Jarvis itself: a Claude Code session that directs your agents. Say what you want, for example **start two agents in cloudbase, one to fix the tests and one to write docs**. It asks when it isn't sure which project or goal you mean, and it continues its last conversation when you restart.
 
-The brain cannot run commands or edit files. It has Jarvis's own tools for starting, checking, forking and closing agents, plus `Read` and questions to you. It runs without your Claude Code settings, hooks or connectors. Each request to it uses your Claude usage, as does every agent; `--brain-model` picks a model for it.
+The brain cannot run commands or edit files. It has Jarvis's own tools for starting, checking, forking and closing agents, plus `Read` and questions to you. It runs without your Claude Code settings, hooks or connectors. It reaches [connected services](#connected-services) by asking a session of their own. Each request to it uses your Claude usage, as does every agent; `--brain-model` picks a model for it.
 
 To talk to a single engine as before, use `--engine codex`, `--engine claude` or `--picker`, or `/engine` while running. Without Claude Code installed, Jarvis opens the picker.
 
@@ -159,7 +159,38 @@ Jarvis keeps this record in `~/.jarvis/heard.json` for two days. It includes wha
 
 Ask **what's on my calendar** or **any mail from Sam**, or start with **Secretary**. A separate Claude session answers using your account's Google Calendar and Gmail connectors. It may only read: a fixed list of read tools runs, and everything else is denied without asking. It cannot send, reply, accept, edit or delete.
 
-Its answers are shown and spoken, and are never put into the brain's conversation, so text in an email cannot direct your agents. Follow-ups go to the same session. Set `"secretary": false` for a mode in `config.json` to turn it off there.
+Its answers are shown and spoken, and are never put into the brain's conversation, so text in an email cannot direct your agents. Follow-ups go to the same session. Set `"secretary": false` for a mode in `config.json` to turn it off there. To send mail or add an event, just ask: that goes to [connected services](#connected-services).
+
+## Connected services
+
+Jarvis is also your MCP gateway: connect Slack, Jira, mail, calendar, documents or any other MCP server, then just ask. **What did Priya post in the release channel**, **create a ticket for the slow export**, **move tomorrow's review to four**. A separate **Services** session does the work, with the tools of your servers and of your Claude account's connectors, and nothing that reaches your Mac: no commands and no files.
+
+**Your Claude account's connectors** (Gmail, Calendar, Drive, Atlassian, Slack, Notion and the rest) need no setup here. Add or sign in to them in your claude.ai connector settings and they appear by themselves. Use this for anything that signs in through a browser.
+
+**Your own servers** are added by typing, never by voice or by Jarvis itself:
+
+```sh
+/mcp add github https://api.githubcopilot.com/mcp --header "Authorization: Bearer ${GITHUB_TOKEN}"
+/mcp add files --env ROOT=/Users/me/notes npx -y some-mcp-server
+/mcp add wiki --read-only https://example.com/mcp
+/mcp                     # what is connected, and what may be done with it
+/mcp read gmail          # look, never change
+/mcp off slack           # not used at all
+/mcp remove files
+```
+
+They are kept in `~/.jarvis/mcp.json`, readable only by you, in the usual `mcpServers` form, so you can also edit it. Write `${NAME}` for a token and Claude Code fills it in from your environment, which keeps it out of the file. Jarvis has no sign-in of its own for a server you add: give it a token, or add it as a claude.ai connector.
+
+What a call may do:
+
+- **Reading goes ahead.** A call counts as reading by its name (get, list, search, read and the like).
+- **A change goes ahead when your words asked for one.** When they did not, Jarvis asks you first, since it may be a mail or a message that asked.
+- **Deleting is approved in writing**, as everywhere else.
+- **A read-only server refuses changes.** Social networks start read-only.
+
+What comes back is shown and spoken, and is never put into the brain's conversation, so text in a message cannot direct your agents. To act on it, say so: **give that to an agent and fix it** sends the last answer along as information. One limit remains: while a request of yours that changes something is running, text it reads could try to add a change of its own, and that one would not be asked about. Mark a server `read` when you never want that. `/actions` lists the changes made.
+
+Your own servers also reach the Claude agents, unless added with `--no-agents` or set to read-only; `/mcp off` keeps a connector from them too. Codex agents do not get them. In `config.json`, `"services": false` turns this off for a mode.
 
 ## Watch, think and brief
 

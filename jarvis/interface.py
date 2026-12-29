@@ -218,7 +218,7 @@ class Terminal:
         """The project in front of you, with its branch and what is uncommitted there. Jarvis itself is on no
         project, so beside it are the work folder and who is working where."""
         state = self.session
-        if agent.role in {"brain", "secretary"}:
+        if agent.role in {"brain", "secretary", "services"}:
             workers = [worker for worker in state.fleet.visible() if worker.role == "worker"]
             folder = str(projects.default_folder(state)).replace(str(Path.home()), "~", 1)
             text = f"⌂  Work folder {folder}"
