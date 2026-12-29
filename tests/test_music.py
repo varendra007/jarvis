@@ -587,13 +587,17 @@ class Manifest(unittest.TestCase):
     def setUp(self):
         self.manifest = json.loads((EXTENSION / "manifest.json").read_text())
 
-    def test_it_reaches_only_what_music_control_needs(self):
-        """Widen this only for a feature that needs it, and say so in its notes."""
+    def test_it_reaches_only_what_its_features_need(self):
+        """Widen this only for a feature that needs it, and say so in its notes. Browser control needs every
+        site; nothing runs in a page until Jarvis asks, and no web page can talk to the extension."""
         self.assertEqual(self.manifest["name"], "Jarvis")
-        self.assertEqual(self.manifest["host_permissions"], ["http://127.0.0.1/*"])
+        self.assertEqual(self.manifest["host_permissions"], ["<all_urls>"])
+        self.assertEqual(sorted(self.manifest["permissions"]), [
+            "alarms", "bookmarks", "debugger", "downloads", "history", "nativeMessaging", "scripting", "sessions",
+            "tabGroups", "tabs", "webNavigation"])
         self.assertEqual([entry["matches"] for entry in self.manifest["content_scripts"]],
                          [["https://music.youtube.com/*"]])
-        for key in ("permissions", "optional_permissions", "optional_host_permissions", "externally_connectable",
+        for key in ("optional_permissions", "optional_host_permissions", "externally_connectable",
                     "web_accessible_resources"):
             self.assertNotIn(key, self.manifest)
 

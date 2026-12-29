@@ -281,7 +281,8 @@ async function worker(port) {
   };
   const load = (file) => vm.runInContext(fs.readFileSync(path.join(folder, file), "utf8"), context);
   vm.createContext(context);
-  context.importScripts = (...files) => files.forEach(load);
+  // Only the music worker is checked here; browser control is checked in a real browser (browser_control_check.py).
+  context.importScripts = (...files) => files.filter((file) => file.includes("youtube-music")).forEach(load);
   load("background.js");
   // A page of some other feature. It must never be taken for a music page and sent orders.
   listeners.forEach((listen) => listen({
