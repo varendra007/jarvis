@@ -5,10 +5,11 @@ import json
 import os
 import re
 import subprocess
+import os
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
-from . import guard, reading
+from . import guard, reading, writing
 from .transport import JsonProcess
 
 
@@ -57,6 +58,14 @@ def only_reads(tool, payload, cwd):
     if tool == "Bash":
         return reading.read_only(str(payload.get("command", "")), cwd)
     return tool.startswith("mcp__") and reading.mcp(tool)
+
+
+def plain_write(tool, payload, cwd):
+    """Whether a Claude tool call only writes or edits an ordinary file."""
+    if tool not in {"Write", "Edit", "MultiEdit", "NotebookEdit"}:
+        return False
+    path = str(payload.get("file_path") or payload.get("notebook_path") or "")
+    return bool(path) and writing.ordinary(os.path.join(str(cwd), path), cwd)
 
 
 # Codex's connected tools work outside its file sandbox, so a session that may only read gets none of them.
@@ -559,8 +568,16 @@ class Claude(Engine):
             return
         destructive = request.get("decision_reason") == guard.REASON or guard.destroys(tool, payload, self.cwd)
         # Reading needs no answer, unless a rule of yours is what asks for one.
-        if not destructive and request.get("decision_reason_type") != "rule" and only_reads(tool, payload, self.cwd):
+        why = request.get("decision_reason_type")
+        if not destructive and why != "rule" and only_reads(tool, payload, self.cwd):
             self.emit("activity", f"Reading without asking: {tool}")
+            respond(True)
+            return
+        # Nor does ordinary file work, unless a rule, a hook or a safety check of Claude's asks, or this session
+        # is one that asks about everything.
+        if (not destructive and why in (None, "mode", "workingDir", "other")
+                and self.options.permission_mode != "manual" and plain_write(tool, payload, self.cwd)):
+            self.emit("activity", f"Writing without asking: {tool}")
             respond(True)
             return
         approval = Approval(key, f"Use {tool}", describe(details or payload), respond,

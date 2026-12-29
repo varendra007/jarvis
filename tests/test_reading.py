@@ -112,12 +112,38 @@ class Unasked(unittest.TestCase):
 
     def test_claude_is_still_asked_about_the_rest(self):
         for tool, payload, more in (
-                ("Bash", {"command": "make"}, {}), ("Bash", {"command": "rm x"}, {}), ("Edit", {"file_path": "a"}, {}),
+                ("Bash", {"command": "make"}, {}), ("Bash", {"command": "rm x"}, {}), ("Edit", {"file_path": ".env"}, {}),
                 ("WebFetch", {"url": "https://example.com/?q=a"}, {}), ("mcp__x__get_or_create_issue", {}, {}),
                 ("mcp__x__send_message", {}, {}), ("Bash", {"command": "ls"}, {"decision_reason": guard.REASON}),
                 ("Bash", {"command": "ls"}, {"decision_reason_type": "rule"})):
             self.assertEqual(self.claude(tool, payload, **more), ["approval"], (tool, payload, more))
             self.assertEqual(self.sent, [])
+
+    def test_claude_is_told_yes_to_writing_an_ordinary_file(self):
+        for tool, payload, more in (
+                ("Write", {"file_path": "new.py", "content": "x"}, {}),
+                ("Edit", {"file_path": "a", "old_string": "a", "new_string": "b"}, {"decision_reason_type": "mode"}),
+                ("MultiEdit", {"file_path": "a"}, {"decision_reason_type": "workingDir"}),
+                ("NotebookEdit", {"notebook_path": "n.ipynb"}, {"decision_reason_type": "other"})):
+            self.assertEqual(self.claude(tool, payload, **more), ["activity"], (tool, payload, more))
+            self.assertEqual(self.sent[0]["response"]["response"], {"behavior": "allow", "updatedInput": payload})
+
+    def test_claude_is_still_asked_about_other_writing(self):
+        for payload, more in (
+                ({"file_path": ".git/config"}, {}), ({"file_path": "/etc/hosts"}, {}), ({"file_path": ""}, {}), ({}, {}),
+                ({"file_path": "a"}, {"decision_reason_type": "rule"}), ({"file_path": "a"}, {"decision_reason_type": "hook"}),
+                ({"file_path": "a"}, {"decision_reason_type": "safetyCheck"}),
+                ({"file_path": "a"}, {"decision_reason_type": "classifier"}),
+                ({"file_path": "a"}, {"decision_reason": guard.REASON})):
+            self.assertEqual(self.claude("Edit", payload, **more), ["approval"], (payload, more))
+            self.assertEqual(self.sent, [])
+
+    def test_a_session_that_asks_about_everything_still_asks_about_writing(self):
+        engine = self.engine(Claude)
+        engine.options.permission_mode = "manual"
+        engine.receive({"type": "control_request", "request_id": "r", "request": {
+            "subtype": "can_use_tool", "tool_name": "Edit", "input": {"file_path": "a"}}})
+        self.assertEqual([event for event, _ in self.events], ["approval"])
 
     def codex(self, command, **more):
         engine = self.engine(Codex)
