@@ -1,6 +1,6 @@
 # The Jarvis browser extension
 
-It connects Jarvis on this Mac to Chrome. Setup and what it can do are in the [main README](../../README.md#your-browser).
+It connects Jarvis on this Mac to Chrome. Setup and what it can do are in the [guide](../../docs/GUIDE.md#your-browser).
 
 ```
 manifest.json          what the extension may touch
