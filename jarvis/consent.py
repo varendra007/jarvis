@@ -16,7 +16,7 @@ from pathlib import Path
 
 from jarvis import writing
 
-NAME = re.compile(r"^\s*(?:(?:hey|hello|ok|okay)[\s,.!]+)?jarvis\b[\s,.:;!?-]*", re.I)
+NAME = re.compile(r"^\s*(?:(?:(?:hey|hello|ok|okay)[\s,.!]+)?jarvis\b[\s,.:;!?\-–—…]*)+", re.I)
 REPLY_WINDOW = 30  # Seconds after a question in which a reply needs no name.
 
 

@@ -36,6 +36,40 @@ class Base(unittest.TestCase):
         self.session.front_changed_at = float("-inf")
 
 
+class RepeatedName(Base):
+    """Calling Jarvis more than once changes nothing about what the words after it may do."""
+
+    TYPED = ("Jarvis, Jarvis, =yes", "Jarvis Jarvis answer yes", "hey Jarvis, Jarvis, =yes", "Jarvis — =yes",
+             "Jarvis, Jarvis, Jarvis, answer yes")
+
+    def undecided(self):
+        self.assertEqual(self.decisions, [])
+        self.assertEqual(len(self.session.requests), 1)
+        self.assertIn("without “=” or “answer”", self.session.approval_feedback)
+
+    def test_typed_words_for_a_question_still_decide_nothing(self):
+        for destructive in (False, True):
+            self.approval(destructive)
+            for text in self.TYPED:
+                self.session.approval_feedback = ""
+                self.session.answer_approval(text)
+                self.undecided()
+            self.session.decide(False)
+            self.decisions.clear()
+
+    def test_spoken_words_for_a_question_still_decide_nothing(self):
+        self.approval()
+        for text in self.TYPED:
+            self.session.approval_feedback = ""
+            self.session.hear_approval(text)
+            self.undecided()
+
+    def test_a_plain_yes_after_a_repeated_name_still_counts(self):
+        self.approval()
+        self.session.hear_approval("Jarvis, Jarvis, yes")
+        self.assertEqual(self.decisions, [True])
+
+
 class StaleDrafts(Base):
     """Words typed for one thing on the Mac never answer what replaced it."""
 
