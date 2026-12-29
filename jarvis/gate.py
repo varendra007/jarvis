@@ -76,13 +76,18 @@ NOT_TO_SEND = re.compile(r"\b(?:don.?t|do not|without|never)\s+(?:\w+ )?(?:send|
 RECENT = 3  # Of your requests, so that "carry on" still counts for what you asked just before.
 # What still works where Jarvis only reads: moving through a page, and leaving it.
 READING_KEYS = {"up", "down", "pageup", "pagedown", "home", "end", "cmd+t", "cmd+w", "cmd+[", "cmd+]"}
+# In the browser: going to a page, arranging tabs and playing what is there change nothing.
+MOVING = {"open", "tab", "media"}
+# Your own words asking for a file to be given to a page.
+ASKED_TO_UPLOAD = re.compile(r"\b(upload|attach|send|share|submit|add|post|apply)\b", re.I)
 
 
 @dataclass
 class Action:
     """One thing Jarvis is about to do, and what was in front at the time."""
 
-    kind: str  # "look", "click", "type", "key", "scroll" or "window".
+    kind: str  # "look", "click", "type", "key", "scroll" or "window"; in the browser also MOVING, "dialog",
+    # "upload", "delete" and "tick": putting the keyboard or a mark somewhere, which presses nothing.
     app: str = ""
     bundle: str = ""
     url: str = ""
@@ -93,6 +98,11 @@ class Action:
     keys: str = ""  # Such as "cmd+t".
     request: str = ""  # Your words that led to this.
     expect: str = ""  # Text the window should show once it has worked.
+    through: str = ""  # "extension" for a step in the browser, done without the keyboard or mouse.
+    words: tuple = ()  # Your words that asked for it, when not the latest you said to Jarvis.
+    secure: bool = False  # What is acted on is a password field.
+    terminal: bool = False  # What is typed there may be run as a command.
+    field: bool = False  # What has the keyboard is a field, so its name is not a button's.
 
     def __post_init__(self):
         # Some names carry invisible marks (WhatsApp's does), which would slip past every list.
@@ -155,7 +165,8 @@ class Gate:
     def __init__(self, session):
         self.session = session
         self.own = None  # Found the first time it is needed.
-        self.rules = [self.secrets, self.no_touch, self.read_only, self.weighty, self.uncalled, self.unasked]
+        self.rules = [self.secrets, self.no_touch, self.browsers, self.read_only, self.weighty, self.uncalled,
+                      self.unasked]
 
     def listed(self, key, defaults):
         config = self.session.config.read("config.json", {})
@@ -180,6 +191,8 @@ class Gate:
     def secrets(self, action):
         if bundled(action.bundle, HIDDEN_BUNDLES):
             return refuse(f"{action.app} holds passwords, so Jarvis does not read or touch it.")
+        if action.secure and action.kind in {"type", "key"} and action.keys not in {"tab", "escape"}:
+            return refuse("That is a password field. Jarvis does not type passwords.")
 
     def no_touch(self, action):
         if action.kind == "look":
@@ -191,8 +204,19 @@ class Gate:
         if bundled(action.bundle, NO_TOUCH_BUNDLES):
             return refuse(f"Jarvis does not click or type in {action.app}. An agent can run commands there instead.")
 
+    def browsers(self, action):
+        """With the extension set up, web pages are worked through it, never with your keyboard and mouse."""
+        browser = getattr(self.session, "browser", None)
+        if action.kind == "look" or action.through or not (browser and browser.installed()):
+            return None
+        if bundled(action.bundle, BROWSERS) or action.bundle.startswith("com.google.Chrome.app."):
+            return refuse(f"Jarvis does not use the mouse or keyboard in {action.app}. Web pages are worked through "
+                          "its browser extension: call use_browser.")
+
     def read_only(self, action):
-        if action.kind in {"look", "scroll"} or (action.kind == "key" and action.keys in READING_KEYS):
+        # Deleting here is from your own history, bookmarks or downloads, not on a site; it is asked about.
+        if action.kind in MOVING | {"look", "scroll", "delete"} or (action.kind == "key"
+                                                                    and action.keys in READING_KEYS):
             return None
         place = self.read_only_place(action)
         if place:
@@ -203,6 +227,10 @@ class Gate:
                               "Open the address with open_url and look again.")
 
     def weighty(self, action):
+        if action.kind == "delete":
+            return ask(f"It deletes {action.label[:80]}.")
+        if action.kind == "dialog" and (WEIGHTY.search(action.label) or "could not be read" in action.label):
+            return ask(f"It accepts a pop-up saying “{action.label[:80]}”.")
         if action.kind == "click" and WEIGHTY.search(action.label):
             return ask(f"It presses “{action.label[:60]}”.")
         if action.kind == "key":
@@ -212,19 +240,25 @@ class Gate:
                 for label in (action.label, action.default_button):
                     if label and len(label) <= 40 and WEIGHTY.search(label):
                         return ask(f"{action.keys} would press “{label}”.")
-        if action.kind == "type" and bundled(action.bundle, EDITORS) and consent.destructive("Type", action.text):
+        if (action.kind == "type" and (action.terminal or bundled(action.bundle, EDITORS))
+                and consent.destructive("Type", action.text)):
             return ask("It types what looks like a destructive command into an editor, which may have a terminal.")
 
     def uncalled(self, action):
         """Spending or committing you is asked about unless your own words asked for it."""
-        labels = [action.label] if action.kind == "click" else []
+        labels = [action.label] if action.kind in {"click", "dialog", "tick"} else []
         if action.kind == "key" and action.keys.split("+")[-1] in {"return", "enter", "space"}:
-            labels = [label for label in (action.label, action.default_button) if len(label) <= 40]
-        said = " ".join(list(self.session.brain.recent)[-RECENT:]) if self.session.brain else ""
+            labels = [label for label in self.pressed(action) if len(label) <= 40]
+        said = " ".join(self.recently(action))
         for pressed, asked in COMMITS:
             for label in labels:
                 if pressed.search(label) and not asked.search(said):
                     return ask(f"It presses “{label[:60]}”, which you had not asked for.")
+
+    @staticmethod
+    def pressed(action):
+        """The buttons return or space would press."""
+        return (action.default_button,) if action.field else (action.label, action.default_button)
 
     def sending(self, action):
         """What would send something, in words, or ""."""
@@ -239,21 +273,29 @@ class Gate:
             if action.keys in SEND_KEYS or (chat and action.keys in {"return", "enter"}):
                 return f"{action.keys} sends."
             if last in {"return", "enter", "space"}:
-                for label in (action.label, action.default_button):
+                for label in self.pressed(action):
                     if label and len(label) <= 40 and SENDS.search(label):
                         return f"{action.keys} would press “{label}”."
         return ""
 
-    def asked_to_send(self):
-        recent = list(self.session.brain.recent)[-RECENT:] if self.session.brain else []
+    def recently(self, action):
+        """Your latest words, those that led to this."""
+        if action.words:
+            return list(action.words)[-RECENT:]
+        return list(self.session.brain.recent)[-RECENT:] if self.session.brain else []
+
+    def asked_to_send(self, action):
+        recent = self.recently(action)
         if not recent or NOT_TO_SEND.search(recent[-1]):
             return False
         return any(ASKED_TO_SEND.search(words) for words in recent)
 
     def unasked(self, action):
         """Sending needs no second yes when you asked for it. When you did not, it may be what a window said."""
+        if action.kind == "upload" and not any(ASKED_TO_UPLOAD.search(said) for said in self.recently(action)):
+            return ask(f"It gives {action.text[:80]} to a page, and you had not asked me to send a file.")
         reason = self.sending(action)
-        if reason and not self.asked_to_send():
+        if reason and not self.asked_to_send(action):
             return ask(f"{reason} You had not asked me to send anything.")
 
     # Deciding and recording -------------------------------------------------------
@@ -272,7 +314,7 @@ class Gate:
         memory = self.session.memory
         entry = {"id": uuid.uuid4().hex, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "kind": action.kind, "app": action.app,
                  "site": action.site, "target": action.target(), "asked": " ".join(action.request.split())[:200],
-                 "outcome": outcome}
+                 "outcome": outcome, **({"web": True} if action.through else {})}
         memory.write(LOG, [*memory.read(LOG, []), entry][-KEPT:])
         return entry["id"]
 
@@ -282,10 +324,14 @@ class Gate:
         memory.write(LOG, [{**item, "outcome": outcome} if item.get("id") == entry_id else item
                            for item in memory.read(LOG, [])])
 
-    def recent(self, limit=20):
+    def recent(self, limit=20, *, for_brain=False):
+        """``for_brain`` leaves out what web pages wrote: names of their buttons and pop-ups are strangers' words."""
         lines = []
         for item in self.session.memory.read(LOG, [])[-limit:]:
             where = item["site"] or item["app"]
-            lines.append(f"{item['at']} {item['kind']} {item['target']} in {where}: {item['outcome']}"
+            hidden = for_brain and item.get("web")
+            target = "(on a web page)" if hidden else item["target"]
+            outcome = item["outcome"].split(":")[0] if hidden else item["outcome"]
+            lines.append(f"{item['at']} {item['kind']} {target} in {where}: {outcome}"
                          f" (asked: {item['asked'] or 'nothing'})")
         return "\n".join(lines) or "Jarvis has not used the keyboard or mouse."

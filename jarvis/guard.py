@@ -31,7 +31,8 @@ REASON = "Jarvis: this can destroy work."
 MATCHER = "Bash|PowerShell|Write|Edit|mcp__.*"
 # The phone's pairing and Jarvis's settings decide who may answer for you, and the server list which programs run
 # and what may be done with them, so changing those is asked about like anything destructive.
-PAIRING = re.compile(r"\.jarvis/+(?:(?:phone(?:-device)?|config|mcp)\.json|mcp/)")
+PAIRING = re.compile(r"\.jarvis/+(?:(?:phone(?:-device)?|config|mcp)\.json|mcp/|browser-host|browser\.sock)"
+                     r"|NativeMessagingHosts/+local\.jarvis")
 
 FRESH = "\0fresh"  # Stands for a folder or file made by mktemp in this command: nothing of yours is in it.
 UNKNOWN = "\0unknown"  # A path that cannot be worked out from the command.
