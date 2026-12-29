@@ -1614,6 +1614,10 @@ class Session:
                 and MUSIC_QUESTION not in self.unheard and final and confidence is not None and confidence >= 0.72 and time.monotonic() >= self.approval_voice_at:
             if self.screensaver.reply(text):
                 return
+        if not wake and (not self.listening or self.review) and not self.background_audio():
+            rest = consent.addressed(text)  # “Jarvis, …” calls as surely as “Hey Jarvis” does.
+            if rest and not rest.startswith(("'", "’")):  # “Jarvis's voice…” is talk about it.
+                wake = consent.NAME.match(text)
         if wake or self.listening:
             self.screensaver.engaged()
             self.phone.away = False
@@ -1644,6 +1648,9 @@ class Session:
             self.review = text
             self.listening = False
             self.capture(force=True)
+            if wake and not self.review_enabled:  # You called, so silence would read as deafness.
+                self.heardlog.did(f"held on screen, not heard clearly ({confidence or 0:.2f})")
+                self.speak("I didn't catch that clearly. Say it again, or press Enter to send it.")
             return
         self.review = ""
         self.input(text, voice=True)

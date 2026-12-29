@@ -166,7 +166,7 @@ Jarvis keeps preferences, project notes, tasks, agent reports and a journal as p
 
 ## Voice and approvals
 
-When macOS prompts, allow microphone and speech recognition access for your terminal. Say **Hey Jarvis**, **Hello Jarvis**, or **Wake up buddy**. You can say the request immediately after the wake phrase or wait for **Listening** to appear. The default wake acknowledgment is silent. Two sharp claps about half a second apart also open the listening window. After a spoken turn you have about 15 seconds to ask a follow-up.
+When macOS prompts, allow microphone and speech recognition access for your terminal. Say **Hey Jarvis**, **Hello Jarvis**, or **Wake up buddy**. While Jarvis is running, a sentence that starts with its name (**Jarvis, can you hear me?**) reaches it too, unless other sound is playing. You can say the request immediately after the wake phrase or wait for **Listening** to appear. The default wake acknowledgment is silent. Two sharp claps about half a second apart also open the listening window. After a spoken turn you have about 15 seconds to ask a follow-up.
 
 Say **stay with me** (or type **/talk**) to keep talking without the wake words. Jarvis still speaks its updates, ignores murmurs and words it did not catch, and wants its name while other sound is playing. **That's all** ends it, as do five quiet minutes (`"conversation_minutes"`). While it is on, anything said in the room can be taken as a request.
 
