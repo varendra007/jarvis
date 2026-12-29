@@ -149,7 +149,14 @@ def destructive(title, details, cwd=None):
             return writing.loses(str(path if path.is_absolute() else Path(cwd or ".") / path), call.get("content"))
         except (ValueError, KeyError, TypeError, OSError):
             return True
-    if title in {"Use Edit", "Use NotebookEdit", "Change files"}:
+    if title in {"Use Edit", "Use MultiEdit"}:  # Editing is ordinary work too, unless nothing is left of the file.
+        try:
+            call = json.loads(details)
+            path = Path(call["file_path"]).expanduser()
+            return writing.emptied(str(path if path.is_absolute() else Path(cwd or ".") / path), call)
+        except (ValueError, KeyError, TypeError, AttributeError, OSError):
+            return False  # A shortened or unreadable description; the engine judges the call itself.
+    if title in {"Use NotebookEdit", "Change files"}:
         return False  # Their content is not a command. Codex deletions are marked by the engine.
     lines = str(details).replace("\\n", "\n").replace("\\t", " ").replace('\\"', '"')
     return any(pattern.search(lines) for pattern in DESTRUCTIVE)

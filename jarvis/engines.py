@@ -77,9 +77,27 @@ def plain_changes(changes, cwd):
         diff = change.get("diff") or ""
         if kind["type"] == "update" and (not diff or re.search(r"^@@ -\d+(?:,\d+)? \+0,0 @@", diff, re.M)):
             return False  # Everything in it goes, or there is no telling.
-        if not writing.ordinary(os.path.join(str(cwd), change["path"]), cwd):
+        path = os.path.join(str(cwd), change["path"])
+        if not writing.ordinary(path, cwd) or (kind["type"] == "update" and blanks(path, diff)):
             return False
     return bool(changes)
+
+
+def blanks(path, diff):
+    """Whether a Codex diff leaves a file that held something with nothing but blank lines."""
+    lines = diff.splitlines()
+    start = next((index for index, line in enumerate(lines) if line.startswith("@@")), None)
+    if start is None:
+        return True  # No hunks to read, so there is no telling.
+    lines = [line for line in lines[start:] if not line.startswith("@@")]
+    if any(line[1:].strip() for line in lines if line[:1] in ("+", " ")):
+        return False
+    try:
+        with open(path, encoding="utf-8", errors="replace") as file:
+            held = sum(bool(line.strip()) for line in file)
+    except OSError:
+        return True
+    return 0 < held <= sum(bool(line[1:].strip()) for line in lines if line[:1] == "-")
 
 
 def open_to_read(path, cwd):

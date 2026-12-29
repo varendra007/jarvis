@@ -592,6 +592,13 @@ def destroys(tool, arguments, cwd=None, scratch=None):
             return consent.destructive("Run a command", command)
     if tool in {"Write", "Edit"} and PAIRING.search(str(arguments.get("file_path", ""))):
         return True
+    if tool in {"Edit", "MultiEdit"}:
+        path = str(arguments.get("file_path") or "")
+        try:
+            return bool(path) and writing.emptied(
+                os.path.join(Shell(cwd, scratch).cwd, os.path.expanduser(path)), arguments)
+        except (TypeError, AttributeError):  # Edits in a shape that cannot be followed.
+            return True
     if tool == "Write":
         path, shell = str(arguments.get("file_path") or ""), Shell(cwd, scratch)
         if not path:

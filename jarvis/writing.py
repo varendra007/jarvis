@@ -87,3 +87,19 @@ def loses(path, content):
     except OSError:
         return True
     return not str(content or "").strip() or sensitive(path) or binary(path)
+
+
+def emptied(path, call):
+    """Whether this edit, or list of edits, leaves nothing of a file that had something in it."""
+    try:
+        if not os.path.isfile(path):
+            return False
+        with open(path, encoding="utf-8", errors="replace") as file:
+            before = text = file.read()
+    except OSError:
+        return True
+    for edit in call.get("edits") or [call]:
+        old, new = str(edit.get("old_string") or ""), str(edit.get("new_string") or "")
+        if old:
+            text = text.replace(old, new) if edit.get("replace_all") else text.replace(old, new, 1)
+    return bool(before.strip()) and not text.strip()
