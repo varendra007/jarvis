@@ -640,11 +640,15 @@ def briefing(session, _):
     return "The user has been given the briefing. Do not repeat it."
 
 
+PRIVATE = ("Secretary",)  # What they say is for you, never for the brain.
+
+
 def past_work(session, _):
-    return "\n\n".join(
+    return "\n\n".join([
         f"{record['when']} {record['who']}, {'heard' if record['heard'] else 'not heard yet'}. "
-        f"Task: {record['task']}\n{record['said']}" for record in session.briefings.all()[-6:]
-    ) or "Nothing has finished yet."
+        f"Task: {record['task']}\n{record['said']}" for record in session.briefings.all()
+        if record["who"] not in PRIVATE  # Mail is other people's words.
+    ][-6:]) or "Nothing has finished yet."
 
 
 def status_report(session, _):

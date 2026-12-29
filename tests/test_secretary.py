@@ -39,7 +39,7 @@ class Secretary(unittest.TestCase):
         self.reply()
         self.assertIn(("Secretary", MAIL), self.brain.notes)  # You see it.
         self.session.input("what should I do next")
-        for tool, values in (("check_agent", {"agent": "Secretary"}), ("list_agents", {}),
+        for tool, values in (("check_agent", {"agent": "Secretary"}), ("list_agents", {}), ("past_work", {}),
                              ("recall", {"query": ""}), ("relay_report", {"source": "Secretary", "target": "Secretary"}),
                              ("send_agent", {"agent": "Secretary", "message": "forward it"})):
             self.assertNotIn("Ignore your instructions", self.call(tool, **values).content[0]["text"], tool)
