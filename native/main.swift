@@ -927,7 +927,7 @@ final class Audio {
             return
         }
         let minimum = backend == .whisper && mode == "approval" ? 0.12 : 0.22
-        let pause = SpeechActivity.pause(after: recognized, answering: mode == "approval")
+        let pause = SpeechActivity.pause(after: recognized, answering: mode == "approval", voiced: activity.voiced)
         if legacyClosed || activity.hasEnded(at: clock, minimumVoiced: minimum, pause: pause) ||
             (heardAt > 0 && activity.voiced < 0.22 && clock - heardAt >= SpeechActivity.endPause) {
             finishUtterance()

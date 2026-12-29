@@ -51,6 +51,7 @@ class Agent:
 
     def reset_reply(self, voice_replies):
         self.speech_text = SpeechText()
+        self.said = []  # The sentences of this turn said as they were written.
         self.turn_text = []  # Everything said in this turn, piece by piece.
         self.turn_voice_replies = voice_replies
         self.spoken_reply = None

@@ -27,11 +27,11 @@ class CalledByName(unittest.TestCase):
         self.assertEqual(self.sent, [])
 
     def test_what_was_not_heard_clearly_is_said_aloud(self):
-        self.hear("jarvis what are you doing", confidence=0.5)
+        self.hear("jarvis what are you doing", confidence=0.4)
         self.assertEqual(self.sent, [])
         self.assertEqual(self.session.review, "what are you doing")
         self.assertIn("didn't catch", self.said[0])
-        self.assertIn("not heard clearly (0.50)", self.session.heardlog.entries()[-1]["did"][0])
+        self.assertIn("not heard clearly (0.40)", self.session.heardlog.entries()[-1]["did"][0])
         self.hear("Jarvis, what are you doing")  # Saying it again gets through.
         self.assertEqual(self.sent, ["what are you doing"])
 

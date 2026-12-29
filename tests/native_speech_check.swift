@@ -31,6 +31,13 @@ struct NativeSpeechCheck {
             precondition(SpeechActivity.pause(after: said, answering: true) == SpeechActivity.endPause,
                          "Agreement and unfinished requests keep the full pause: \(said)")
         }
+        precondition(SpeechActivity.pause(after: "", answering: false, voiced: 1.5) == SpeechActivity.shortPause &&
+                     SpeechActivity.pause(after: "What's the time?", answering: false, voiced: 1.5) == SpeechActivity.shortPause,
+                     "A short sentence is taken soon after it ends")
+        precondition(SpeechActivity.pause(after: "", answering: false, voiced: 6) == SpeechActivity.endPause &&
+                     SpeechActivity.pause(after: "Can you", answering: false, voiced: 0.6) == SpeechActivity.endPause &&
+                     SpeechActivity.pause(after: "Yes", answering: true, voiced: 0.4) == SpeechActivity.endPause,
+                     "Long talk, an unfinished sentence and an answer to an approval keep the full pause")
         precondition(activity.hasEnded(at: start + 1.4, pause: SpeechActivity.quickPause) &&
                      !activity.hasEnded(at: start + 1.4), "The brief silence applies only where it is asked for")
         activity.reset()

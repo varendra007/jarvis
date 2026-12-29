@@ -164,6 +164,13 @@ struct SpeechActivity {
     /// Enough silence after a short command that only stops or refuses. A "yes" is never hurried,
     /// because "yes, but…" is not a yes.
     static let quickPause = 0.8
+    /// Enough after a short sentence. Pauses to think come in longer talk, which keeps the full wait.
+    static let shortPause = 1.2
+    static let shortTalk = 3.0  // Seconds of voice.
+    private static let unfinished: Set<String> = [
+        "and", "but", "or", "so", "because", "then", "to", "the", "a", "an", "of", "for", "with", "in", "on", "at",
+        "my", "your", "that", "if", "when", "um", "uh", "like", "is", "can", "you", "please",
+    ]
     private static let stops: Set<String> = [
         "stop", "cancel", "be quiet", "quiet mode", "jarvis stop", "jarvis cancel", "jarvis pause",
         "hey jarvis stop", "hey jarvis cancel", "hey jarvis pause", "jarvis stop all",
@@ -172,9 +179,11 @@ struct SpeechActivity {
     private static let refusals: Set<String> = ["no", "nope", "no thanks", "deny", "decline"]
 
     /// How long to stay quiet before what has been heard so far counts as complete.
-    static func pause(after text: String, answering: Bool) -> Double {
+    static func pause(after text: String, answering: Bool, voiced: Double = .infinity) -> Double {
         let words = text.lowercased().split(whereSeparator: { !$0.isLetter }).joined(separator: " ")
-        return stops.contains(words) || (answering && refusals.contains(words)) ? quickPause : endPause
+        if stops.contains(words) || (answering && refusals.contains(words)) { return quickPause }
+        let last = words.split(separator: " ").last.map(String.init) ?? ""
+        return !answering && voiced < shortTalk && !unfinished.contains(last) ? shortPause : endPause
     }
     private(set) var start: Double?
     private(set) var last: Double?

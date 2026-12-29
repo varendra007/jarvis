@@ -55,6 +55,9 @@ CONVERSED = {"that s all", "that is all", "that s it for now", "stop listening",
 CONVERSATION_MINUTES = 5  # Quiet minutes after which it ends; "conversation_minutes" in config.json.
 SPEECH_PAUSE = 1.0  # Seconds of quiet before the next thing is said; "speech_pause_seconds" in config.json.
 HEARD_FOR = 4.0  # How long one report from the microphone counts as you still talking.
+CLEAR = 0.72  # Confidence from which words are taken as heard.
+PLAUSIBLE = 0.5  # From here Jarvis is given them marked as unclear, and works out what you meant.
+UNSURE = " (heard unclearly)"
 MURMURS = {"um", "uh", "hmm", "mm", "mhm", "ah", "er"}
 CANCEL = {"jarvis cancel", "hey jarvis cancel"}
 ENGINE_NAMES = {
@@ -295,6 +298,7 @@ class Session:
         self.asked_at = float("-inf")
         self.asked_words = ""
         self.question_line = ""  # The words that ask the question at hand.
+        self.flowing = deque(maxlen=60)  # Lines that carry on from the one before, with no pause between.
         self.unheard = set()  # Lines asking for a yes that you did not get to hear.
         self.failed = None  # The playback that stopped on an error.
         self.urgent = ""  # A line that does not wait for a pending question to be answered.
@@ -474,8 +478,32 @@ class Session:
     def tell(self, text):
         """Say something that may be long, a few sentences at a time, so that it can be stopped and a
         question can be asked part of the way through."""
-        for piece in pieces(text):
+        for number, piece in enumerate(pieces(text)):
+            if number:
+                self.flowing.append(piece)
             self.speak(piece)
+
+    def say_live(self, agent, chunks):
+        """Say a reply sentence by sentence as it is written."""
+        for chunk in chunks:
+            if agent.said:
+                self.flowing.append(chunk)
+            agent.said.append(chunk)
+            self.speak(chunk)
+
+    def mid_reply(self):
+        """Whether what was just said carries on, so that a pause would break up one answer."""
+        if self.audio_queue:
+            return not self.audio_queue[0][1] and self.audio_queue[0][0] in self.flowing
+        primary = self.fleet.primary
+        return primary.busy and primary.turn_voice_replies == "live" and not self.requests
+
+    def lead_in(self):
+        """What Jarvis had still to say when it asked you something: it belongs in front of the question."""
+        waiting = [job[0] for job in self.audio_queue if not job[1] and job[0] in self.fleet.primary.said]
+        self.audio_queue = deque(job for job in self.audio_queue if job[1] or job[0] not in waiting)
+        text = " ".join(waiting)
+        return text if len(text) <= 300 else ""  # The question matters more; the rest is on screen.
 
     def speech_pause(self):
         value = self.config.read("config.json", {}).get("speech_pause_seconds", SPEECH_PAUSE)
@@ -675,6 +703,8 @@ class Session:
         if news:
             self.phone.held.clear()
         self.silence_output = True
+        if self.fleet.primary.busy:  # It may be the one talking while another conversation is on screen.
+            self.fleet.primary.silence_output = True
         self.stop_speech(clear=True)
         self.phone.barge_in()
 
@@ -713,7 +743,7 @@ class Session:
                     mode = "listen"
                 else:
                     mode = "approval" if request.can_allow else "meter"
-            elif self.review:
+            elif self.review and not self.listening:
                 mode = "wake"
             elif self.selected is None:
                 mode = "engine"
@@ -990,6 +1020,8 @@ class Session:
             self.progress.followed(agent, str(text))
         # Only the conversation on screen is narrated as it streams.
         agent.reset_reply(self.voice_replies if focused else "summary")
+        if agent.role == "brain":  # Talk is said as it is written, unless it has to get past a waiting question.
+            agent.turn_voice_replies = "summary" if agent.aside else "live"
         agent.silence_output = False
         self.capture()
         if agent.role in {"worker", "research"}:
@@ -1001,7 +1033,7 @@ class Session:
             self.brain.asked = text
             self.brain.recent.append(str(text))
             text = self.brain.message(text)
-        if (agent.turn_voice_replies == "summary" and agent.role != "partner"
+        if (agent.turn_voice_replies == "summary" and agent.role not in {"partner", "brain"}
                 and (self.voice or self.phone.connected or agent.role == "worker") and voiced):
             agent.spoken_reply = SpokenReply()
             text = agent.spoken_reply.prompt(text)
@@ -1020,6 +1052,8 @@ class Session:
         reply = agent.last_reply
         if not reply:
             return ""
+        if agent.role == "brain":
+            return spoken(plain(reply), LONGEST)
         if len(reply) <= 240 and not any(marker in reply for marker in ("\n", "`", "~~~", "<", "://")):
             return plain(reply)
         return from_report(reply) or "I've put the full answer in the terminal."
@@ -1077,7 +1111,7 @@ class Session:
         first = not self.requests
         self.requests.append(request)
         if first:
-            self.ask()
+            self.ask(self.lead_in() if asker is self.fleet.primary else "")
         else:  # One at a time: it is mentioned when its turn comes.
             self.several = True
 
@@ -1603,6 +1637,9 @@ class Session:
                     self.remind("To answer, start with Jarvis.")
             elif confidence is not None and confidence < 0.72:
                 self.approval_feedback = f'Heard “{text}” unclearly. Please say it again.'
+                if question or consent.opens_like_reply(consent.addressed(text) or text):
+                    self.speak("Sorry, say that once more?" if question else "Sorry, was that a yes or a no?",
+                               prompt=True)
             elif question:
                 self.answer(answer if own is None else own, literal=own is not None)
             else:
@@ -1635,7 +1672,7 @@ class Session:
                 self.wake()
                 self.mind.on_wake()
                 return
-        elif not self.listening or self.review:
+        elif not self.listening or (self.review and self.review_enabled):
             return
         elif self.conversing:
             heard = words(text).split()
@@ -1644,20 +1681,28 @@ class Session:
                 return
             if not heard or set(heard) <= MURMURS:
                 return
-            if not self.review_enabled and (confidence is None or confidence < 0.72):
+            if not self.review_enabled and (confidence is None or confidence < PLAUSIBLE):
                 self.speech_feedback = f'Didn’t catch that: “{text}”.'
                 return
         if not text:
             return
         self.last_heard = text
         self.conversed = time.monotonic()
-        if self.review_enabled or not final or confidence is None or confidence < 0.72:
+        focused = self.fleet.focused
+        if (not self.review_enabled and final and confidence is not None and PLAUSIBLE <= confidence < CLEAR
+                and focused.role == "brain" and not focused.failed):
+            self.review = ""
+            self.dispatch(focused, text + UNSURE, voice=True)
+            return
+        if self.review_enabled or not final or confidence is None or confidence < CLEAR:
             self.review = text
             self.listening = False
-            self.capture(force=True)
-            if wake and not self.review_enabled:  # You called, so silence would read as deafness.
+            if not self.review_enabled:  # Silence would read as deafness, and you may just say it again.
                 self.heardlog.did(f"held on screen, not heard clearly ({confidence or 0:.2f})")
-                self.speak("I didn't catch that clearly. Say it again, or press Enter to send it.")
+                self.speak("Sorry, I didn't catch that. Say it again?")
+                self.listening = self.followup = True
+                self.deadline = time.monotonic() + 15
+            self.capture(force=True)
             return
         self.review = ""
         self.input(text, voice=True)
@@ -1689,7 +1734,8 @@ class Session:
                         self.asked_at = time.monotonic()  # The time to reply starts when the question ends.
                 self.playing = None
                 self.speaking = False
-                self.breathe()
+                if not self.mid_reply():
+                    self.breathe()
                 if self.listening:
                     self.deadline = time.monotonic() + 15
                 self.pump_speech()
@@ -1791,7 +1837,10 @@ class Session:
             self.narrate(agent)
         elif event == "delta":
             agent.partial += agent.spoken_reply.push(data) if agent.spoken_reply else data
-            if focused and agent.turn_voice_replies == "verbose" and not agent.silence_output:
+            if agent.turn_voice_replies == "live":
+                if not agent.silence_output:
+                    self.say_live(agent, agent.speech_text.push(data))
+            elif focused and agent.turn_voice_replies == "verbose" and not agent.silence_output:
                 for chunk in agent.speech_text.push(data):
                     self.speak(chunk)
         elif event in {"done", "segment"}:
@@ -1825,7 +1874,10 @@ class Session:
     def finish_segment(self, agent):
         if agent.spoken_reply:
             agent.partial += agent.spoken_reply.push(final=True)
-        if agent is self.fleet.focused and agent.turn_voice_replies == "verbose" and not agent.silence_output:
+        if agent.turn_voice_replies == "live":
+            if not agent.silence_output:
+                self.say_live(agent, agent.speech_text.push(final=True))
+        elif agent is self.fleet.focused and agent.turn_voice_replies == "verbose" and not agent.silence_output:
             for chunk in agent.speech_text.push(final=True):
                 self.speak(chunk)
         if agent.partial.strip():
@@ -1878,6 +1930,8 @@ class Session:
                 self.research.finished(agent, agent.report)
             self.conductor.finished(agent, headline(summary) or agent.report)
         record = None
+        if agent.said and not agent.silence_output:
+            self.last_said = " ".join(agent.said)
         if reply:
             self.last_said = reply
             if agent.role != "brain":
