@@ -368,7 +368,9 @@ def defaults(args):
 
 
 def brew(args):
-    return bool(args) and args[0] in BREW and set(flags(args[1:])) <= BREW_FLAGS
+    # A formula named by a path or a file is Ruby or data that brew loads from there, or fetches from a tap.
+    return (bool(args) and args[0] in BREW and set(flags(args[1:])) <= BREW_FLAGS
+            and not any("/" in arg or arg.endswith((".rb", ".json")) for arg in args[1:]))
 
 
 def pip(args):
