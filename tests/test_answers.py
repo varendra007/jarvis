@@ -120,6 +120,27 @@ class SaidWhileSomethingWaits(unittest.TestCase):
         self.assertIn("fix the readme", self.taken())
         self.untouched()
 
+    def test_a_question_arriving_during_decode_does_not_reset_the_microphone(self):
+        for event in ("approval", "question"):
+            with self.subTest(event=event):
+                epoch = self.session.epoch
+                self.session.on_audio({"event": "speech_activity", "epoch": epoch, "wait": 15})
+                if event == "approval":
+                    self.ask(settle=False)
+                else:
+                    self.session.on_engine(event, Questions("q", [{"question": "Which file?"}],
+                                                            self.decisions.append), self.worker)
+                self.assertEqual(self.session.epoch, epoch)
+                note = self.NOTE + " during " + event
+                self.session.on_audio({"event": "utterance", "epoch": epoch, "text": "Jarvis, " + note,
+                                       "confidence": 0.92})
+                self.assertIn(note, self.taken())
+                self.untouched()
+                self.assertGreater(self.session.epoch, epoch)
+                self.session.remove_requests(self.worker)
+                self.session.on_engine("done", None, self.brain)
+                self.session.finish_speaking()
+
     def test_nothing_can_be_allowed_while_it_is_held_back(self):
         self.session.hear_you()
         self.ask(settle=False)

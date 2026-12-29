@@ -60,11 +60,62 @@ class Turns(unittest.TestCase):
         self.later(3)
         self.assertEqual(self.said(), [])
 
+    def test_a_reply_during_a_second_request_does_not_drop_its_audio(self):
+        self.session.input("First request", voice=True)
+        self.microphone("speech_activity", wait=14)
+        epoch = self.session.epoch
+        self.session.on_engine("delta", "First answer.")
+        self.session.on_engine("done", None)
+        self.later(1)
+        self.assertEqual(self.session.epoch, epoch)
+        self.microphone("utterance", text="Hey Jarvis, second request", confidence=0.95)
+        self.assertIn(("You", "second request"), self.session.notes)
+        self.assertFalse(self.session.followup_pending)
+
+    def test_a_deferred_followup_does_not_accept_background_speech_retroactively(self):
+        self.session.input("First request", voice=True)
+        self.microphone("speech_activity")
+        self.session.on_engine("done", None)
+        self.microphone("utterance", text="across the room", confidence=0.95)
+        self.later(0.1)
+        self.assertFalse(self.session.busy)
+        self.assertTrue(self.session.listening)
+
     def test_a_noise_that_comes_to_nothing_is_soon_forgotten(self):
         self.microphone("speech_activity")
         self.session.speak("Atlas is done.")
         self.later(4.1)
         self.assertEqual(self.said(), ["Atlas is done."])
+        self.assertFalse(self.session.transcribing)
+
+    def test_a_noise_cannot_hold_announcements_indefinitely(self):
+        self.microphone("speech_activity")
+        self.session.announce("The report is ready.")
+        self.later(4.1)
+        self.assertEqual(self.said(), ["The report is ready."])
+
+    def test_words_begun_before_an_approval_cannot_allow_it_even_when_muted(self):
+        self.session.voice = False
+        self.microphone("speech_activity", wait=14)
+        epoch = self.session.epoch
+        decisions = []
+        self.session.on_engine("approval", Approval(1, "Run tests", "make", decisions.append))
+        self.later(5)
+        self.assertEqual(self.session.epoch, epoch)
+        self.microphone("utterance", text="Jarvis, yes", confidence=0.99)
+        self.assertFalse(decisions)
+        self.assertGreater(self.session.epoch, epoch)
+        self.assertEqual(self.session.capture_mode, "approval")
+        self.assertFalse(self.session.audio_messages[-1]["predecode"])
+        self.microphone("utterance", text="Jarvis, yes", confidence=0.99)
+        self.assertEqual(decisions, [True])
+
+    def test_a_missing_transcript_releases_the_waiting_approval(self):
+        self.microphone("speech_activity")
+        self.session.on_engine("approval", Approval(1, "Run tests", "make", lambda _: None, "Run tests?"))
+        self.later(4.1)
+        self.assertEqual(self.session.capture_mode, "approval")
+        self.assertEqual(self.said(), ["Run tests?"])
 
     def test_a_long_recording_being_made_out_is_waited_for(self):
         self.microphone("speech_activity", wait=30)

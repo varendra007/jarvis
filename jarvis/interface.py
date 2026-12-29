@@ -5,6 +5,8 @@ import textwrap
 import time
 import unicodedata
 from datetime import datetime
+from functools import lru_cache
+from itertools import chain, islice
 
 from . import consent
 from .engines import ENGINES, Questions
@@ -66,6 +68,8 @@ class Terminal:
         self.session = session
         self.orb = Orb()
         self.buffer = ""
+        # Reuse recent finished messages while the orb animates. Streaming text changes every frame.
+        self.wrap_note = lru_cache(maxsize=8)(wrap)
         self.offset = 0
         self.review_key = None
         self.focus_key = None
@@ -508,26 +512,38 @@ class Terminal:
             self.put(bottom - 2, x, "─" * width, "panel_edge")
             self.put(bottom - 1, x, "↳ " + state.activity[-1], "muted", limit=width)
 
-        content = []
-        for role, text in [*state.notes, (state.fleet.focused.label, state.partial)]:
-            if text:
-                color = {"You": "user", "Engine": "issue", "System": "muted", "Audio": "muted"}.get(role, "heading")
-                content.append((role.upper(), color, True))
-                content.extend((entry, "surface", False) for entry in wrap(text, width))
-                if not compact:
-                    content.append(("", "surface", False))
-        if state.review:
-            # Show the whole request being reviewed, following edits made in the box below.
-            content.append(("HEARD · EDIT BELOW · ENTER SENDS", "user", True))
-            content.extend((entry, "surface", False) for entry in wrap(self.buffer, width))
-        if content and not content[-1][0]:
-            content.pop()
         count = max(1, rows - (2 if activity else 0))
-        end = max(count, len(content) - self.offset)
-        if end > count:
+        # Walk backwards only far enough to fill the viewport and tell whether PgUp has more.
+        history = self.history(width, compact)
+        first = next(history, None)
+        if first and first[0]:  # Skip a trailing blank row.
+            history = chain([first], history)
+        content = list(islice(history, count + self.offset + 1))
+        offset = min(self.offset, max(0, len(content) - count))
+        if len(content) > count + offset:
             self.put(y - 1, x + max(0, width - 16), " ↑ PgUp for more ", "muted")
-        for index, (line, color, bold) in enumerate(content[max(0, end - count):end]):
+        for index, (line, color, bold) in enumerate(reversed(content[offset:offset + count])):
             self.put(y + index, x, line, color, bold, width)
+
+    def history(self, width, compact):
+        """Conversation rows, newest first, including the live response and voice draft."""
+        state = self.session
+        if state.review:
+            for entry in reversed(wrap(self.buffer, width)):
+                yield entry, "surface", False
+            yield "HEARD · EDIT BELOW · ENTER SENDS", "user", True
+        partial = (state.fleet.focused.label, state.partial)
+        for note in chain([partial], reversed(state.notes)):
+            role, text = note
+            if not text:
+                continue
+            if not compact:
+                yield "", "surface", False
+            lines = wrap(text, width) if note is partial else self.wrap_note(text, width)
+            for entry in reversed(lines):
+                yield entry, "surface", False
+            color = {"You": "user", "Engine": "issue", "System": "muted", "Audio": "muted"}.get(role, "heading")
+            yield role.upper(), color, True
 
     def key(self, key):
         state = self.session

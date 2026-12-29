@@ -33,6 +33,11 @@ struct NativeSpeechCheck {
         }
         precondition(activity.hasEnded(at: start + 1.4, pause: SpeechActivity.quickPause) &&
                      !activity.hasEnded(at: start + 1.4), "The brief silence applies only where it is asked for")
+        precondition(activity.hasEnded(at: start + 1.8, pause: SpeechActivity.decodePause) &&
+                     !activity.hasEnded(at: start + 1.8), "Whisper may start decoding but must not send the request")
+        _ = activity.observe(rms: 0.008, peak: 0.03, at: start + 1.9)
+        precondition(activity.last == start + 1.9 && activity.start == start &&
+                     !activity.hasEnded(at: start + 2.6), "Resuming during decode keeps both halves of the request")
         activity.reset()
         for frame in 0..<1250 {
             let now = start + Double(frame) * 0.02

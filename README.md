@@ -133,7 +133,9 @@ That session can only search and read the web. The Codex one is read-only but ca
 
 ## Did it hear me?
 
-**/heard**, or **“did you hear me?”**, shows what Jarvis heard lately and what became of each: sent on, taken as an answer, kept, or nothing. It is kept in `~/.jarvis/heard.json` for two days and holds what was said to Jarvis, plus anything picked up while an approval or question waited. `"record_heard": false` in `~/.jarvis/config.json` turns it off.
+**/heard**, or **“did you hear me?”**, shows recent requests and what Jarvis did with them. If another app is playing sound, start with **Hey Jarvis**. A plain **Jarvis** can be ignored in that situation, and the log explains why. Unclear requests held for review can be corrected on screen or repeated with **Hey Jarvis**.
+
+Jarvis keeps this record in `~/.jarvis/heard.json` for two days. It includes what you said to Jarvis and anything picked up while an approval or question waited. Set `"record_heard": false` in `~/.jarvis/config.json` to turn it off.
 
 ## Reminders and routines
 

@@ -447,9 +447,10 @@ class Codex(Engine):
             self.set_turn(params["turn"])
         elif method == "turn/completed":
             self.turn = None
-            error = params["turn"].get("error")
-            if error:
-                self.emit("error", error.get("message", "Codex turn failed"))
+            turn = params["turn"]
+            error = turn.get("error") or {}
+            if error or turn.get("status") in {"failed", "interrupted"}:
+                self.emit("error", error.get("message") or f"Codex turn {turn.get('status') or 'failed'}.")
             self.emit("done", None)
         elif method == "serverRequest/resolved":
             self.emit("resolved", params.get("requestId"))
@@ -704,10 +705,10 @@ class Claude(Engine):
                     "output": used.get("output_tokens") or 0,
                 })
             result = message.get("result")
-            if message.get("is_error"):
+            if message.get("is_error") or str(message.get("subtype", "")).startswith("error"):
                 error = describe(result or message.get("errors") or "Claude Code reported an error.")
-                if error.strip() != "".join(self.turn_text).strip():
-                    self.emit("error", error)
+                # Claude can stream the error as ordinary prose before identifying it as an error.
+                self.emit("error", error)
             elif isinstance(result, str) and not self.turn_text:
                 self.text(result)
             self.emit("done", None)

@@ -276,6 +276,7 @@ class Session:
         self.playing = None
         self.quiet_until = 0.0  # Nothing new is said before this.
         self.hearing_until = 0.0  # The stretch in which you are talking.
+        self.before_question = False  # Keep decoding words begun before a new question arrived.
         self.approval_voice_at = 0.0
         self.approval_feedback = ""
         self.reminded = False
@@ -302,6 +303,7 @@ class Session:
         self.screensaver = ScreenSaver(self)
         self.talk_over = False  # Whether the sentence being spoken can be talked over.
         self.followup = False
+        self.followup_pending = False
         self.review = ""
         self.review_enabled = args.confirm_voice
         self.audio = None
@@ -382,12 +384,14 @@ class Session:
             raise Refusal("Wait for me to finish, then switch.")
         self.hands.release(by_you=False)
         self.research.cancel()
+        self.research = Research(self)
         self.mode = name
         self.config.write("config.json", {**self.config.read("config.json", {}), "mode": name})
         self.open_memory()
         self.args.voice = self.mode_settings().get("voice", self.default_voice)
         for agent in self.fleet:
             if agent.role in {"secretary", "research"}:  # They belong to the account of the mode you left.
+                self.progress.drop(agent)
                 self.remove_requests(agent)
                 self.fleet.remove(agent)
         if primary.role == "brain":
@@ -725,13 +729,18 @@ class Session:
                 mode = "music"  # Over music, listen only for phrases with the name.
             else:
                 mode = "wake"
+        if self.before_question and self.requests and mode in {"approval", "listen"} and self.transcribing:
+            return  # Changing the capture epoch cancels the recognizer, including a running Whisper job.
         if mode != self.capture_mode or force:
+            self.before_question = False
+            self.followup_pending = False
             self.capture_mode = mode
             self.epoch += 1
             self.heard = ""
             self.transcribing = False
             self.speech_feedback = ""
             self.send_audio({"action": "capture", "mode": mode, "epoch": self.epoch,
+                             "predecode": mode in {"wake", "listen"} and not self.requests,
                              "locale": self.args.speech_locale,
                              "backend": getattr(self.args, "speech_backend", "auto"),
                              "whisper": self.whisper,
@@ -908,6 +917,7 @@ class Session:
             self.converse(False)
         elif command == "/sleep":
             self.conversing = False
+            self.followup_pending = False
             self.listening = self.followup = False
             self.review = ""
             self.capture()
@@ -983,13 +993,17 @@ class Session:
         agent.voice_turn = voice
         agent.aside = isinstance(text, Aside)
         if focused and not internal:
-            self.listening = self.followup = False
+            self.followup_pending = False
+            if not self.conversing:
+                self.listening = self.followup = False
             self.stop_speech(clear=True)
         if not internal and agent.role != "brain" and not self.args.demo:
             self.undo.start(agent)  # A request of yours: keep the folder as it is now.
             self.progress.followed(agent, str(text))
         # Only the conversation on screen is narrated as it streams.
         agent.reset_reply(self.voice_replies if focused else "summary")
+        if agent.role in {"worker", "research"}:
+            agent.report = ""
         agent.silence_output = False
         self.capture()
         if agent.role in {"worker", "research"}:
@@ -1077,6 +1091,8 @@ class Session:
         first = not self.requests
         self.requests.append(request)
         if first:
+            self.before_question = (self.capture_mode in {"wake", "listen"} and self.transcribing
+                                    and time.monotonic() < self.hearing_until)
             self.ask()
         else:  # One at a time: it is mentioned when its turn comes.
             self.several = True
@@ -1359,9 +1375,9 @@ class Session:
             return
         request = self.requests[0]
         agent = self.fleet.get(request.owner) or self.fleet.primary
-        self.heardlog.did(f"{'approved' if allow else 'declined'}: {getattr(request, 'title', 'the question')}")
         if isinstance(request, Questions):
             if not allow:
+                self.heardlog.did("declined the question")
                 after = self.acknowledgement(request, False)
                 self.phone.hush()
                 self.requests.popleft()
@@ -1395,6 +1411,7 @@ class Session:
         self.phone.hush()
         self.requests.popleft()
         verdict = "Approved once" if allow else "Declined"
+        self.heardlog.did(f"{'approved' if allow else 'declined'}: {request.title}")
         agent.log("System", f"{verdict} · {request.title}")
         if agent is not self.fleet.focused:
             self.log("System", f"{verdict} · {agent.label} · {request.title}")
@@ -1579,11 +1596,13 @@ class Session:
             if other and confidence is not None and confidence >= 0.72 and self.aside(other) \
                     and self.take_aside(other):
                 return
-            if self.question_unsaid():
+            if self.before_question or self.question_unsaid():
                 # You have not heard it, so this was never its answer. A request for Jarvis is taken on.
                 if other and confidence is not None and confidence >= 0.72 and approval_reply(other) is None \
                         and consent.plain_reply(other) is None:
-                    self.take_aside(other)
+                    if self.take_aside(other):
+                        return
+                self.heardlog.did("not answered because the question came later")
                 return
             question = isinstance(self.requests[0], Questions)
             if self.question_line in self.unheard:
@@ -1621,10 +1640,16 @@ class Session:
                 and MUSIC_QUESTION not in self.unheard and final and confidence is not None and confidence >= 0.72 and time.monotonic() >= self.approval_voice_at:
             if self.screensaver.reply(text):
                 return
-        if not wake and (not self.listening or self.review) and not self.background_audio():
+        if not wake:
             rest = consent.addressed(text)  # “Jarvis, …” calls as surely as “Hey Jarvis” does.
             if rest and not rest.startswith(("'", "’")):  # “Jarvis's voice…” is talk about it.
-                wake = consent.NAME.match(text)
+                if not self.background_audio():
+                    wake = consent.NAME.match(text)
+                elif not self.listening or self.review or self.conversing:
+                    self.speech_feedback = "Other audio playing. Say “Hey Jarvis” first."
+                    self.heardlog.did("not sent because other audio was playing. Say “Hey Jarvis” first")
+                    self.log("Audio", self.speech_feedback)
+                    return
         if wake or self.listening:
             self.screensaver.engaged()
             self.phone.away = False
@@ -1640,7 +1665,7 @@ class Session:
         elif self.conversing:
             heard = words(text).split()
             if self.background_audio():  # Something else is talking; without the name it is not for Jarvis.
-                self.speech_feedback = "Other sound is playing: start with “Jarvis”."
+                self.speech_feedback = "Other audio playing. Say “Hey Jarvis” first."
                 return
             if not heard or set(heard) <= MURMURS:
                 return
@@ -1655,9 +1680,11 @@ class Session:
             self.review = text
             self.listening = False
             self.capture(force=True)
-            if wake and not self.review_enabled:  # You called, so silence would read as deafness.
+            if self.review_enabled:
+                self.heardlog.did("held on screen for review")
+            else:
                 self.heardlog.did(f"held on screen, not heard clearly ({confidence or 0:.2f})")
-                self.speak("I didn't catch that clearly. Say it again, or press Enter to send it.")
+                self.speak("I didn't catch that clearly. Say Hey Jarvis and try again, or press Enter to send it.")
             return
         self.review = ""
         self.input(text, voice=True)
@@ -1729,6 +1756,8 @@ class Session:
                 self.you_finished()
                 self.utterance(message["text"], confidence=message.get("confidence"),
                                final=message.get("final", True))
+                if self.before_question:
+                    self.capture(force=True)
             elif event == "speech_activity":
                 self.transcribing = self.capture_mode != "meter"  # Nothing is made out in that one.
                 if not self.phone.saying:  # Through this microphone, that is Jarvis on your phone.
@@ -1740,6 +1769,8 @@ class Session:
             elif event == "no_transcript":
                 self.transcribing = False
                 self.you_finished()
+                if self.before_question:
+                    self.capture(force=True)
                 self.speech_feedback = message["message"]
                 if self.listening:
                     self.deadline = time.monotonic() + 15
@@ -1894,10 +1925,7 @@ class Session:
                 # A name is only needed when there is more than one piece of work to tell apart.
                 named = agent.role == "secretary" or len(self.fleet.workers()) > 1
                 asked = agent is self.fleet.focused and agent.voice_turn
-                if asked:
-                    line = f"{agent.label}: {reply}" if named else reply
-                else:
-                    line = f"{agent.label} is done. {reply}" if named else f"That's done. {reply}"
+                line = f"{agent.label}: {reply}" if named else reply
                 if record:
                     self.briefings.expect([record], line)
                 (self.tell if asked else self.brief_later)(line)
@@ -1925,11 +1953,20 @@ class Session:
                 return
         if agent.pending_prompts:
             self.send_prompt(agent, agent.pending_prompts.popleft(), voice=agent.role != "worker")
-        elif (agent is self.fleet.focused and agent.voice_turn and self.mic and not self.review
-              and not self.phone.away):  # A turn from the phone does not open the Mac's microphone.
-            self.listening = self.followup = True
-            self.deadline = time.monotonic() + 15
+        elif agent is self.fleet.focused and agent.voice_turn:
+            self.open_followup()
         self.capture()
+
+    def open_followup(self):
+        """Don't reset an active recognizer when an engine answers midway through a wake phrase."""
+        self.followup_pending = False
+        if not self.mic or self.review or self.phone.away or self.mic_test:
+            return
+        if self.transcribing and self.capture_mode == "wake":
+            self.followup_pending = True
+            return
+        self.listening = self.followup = True
+        self.deadline = time.monotonic() + 15
 
     def preview(self, allow, agent=None):
         agent = agent or self.fleet.primary
@@ -1964,6 +2001,8 @@ class Session:
                 self.pairs.gone(agent)
                 return
             if agent.role == "research":
+                self.research.gone(agent)
+                agent.pending_prompts.clear()
                 self.progress.drop(agent)
                 self.log("System", f"The lookup stopped unexpectedly ({data}).")
                 self.announce("I couldn't finish looking that up.")
@@ -2021,6 +2060,16 @@ class Session:
                     self.audio_queue.clear()
                     self.announcements.clear()
                     self.log("Audio", f"Audio helper exited ({data}). Keyboard controls are active.")
+        # A short noise can trigger speech_activity without enough audio for a transcript.
+        # Expire it on the same clock as speech playback, including a decoder's longer wait.
+        if self.transcribing and self.hearing_until and time.monotonic() >= self.hearing_until:
+            self.transcribing = False
+            self.heard = ""
+        if self.before_question and not self.transcribing:
+            self.capture(force=True)
+        if self.followup_pending and not self.transcribing:
+            self.open_followup()
+            self.capture()
         self.pump_speech()
         self.screensaver.update()
         self.keep_full_screen()

@@ -351,6 +351,7 @@ class Conductor:
             agent.demo_at = 0.0
             self.session.on_engine("done", None, agent)
         elif agent.busy and agent.engine:
+            agent.reply_failed = True  # A late final message is not a report of completed work.
             agent.silence_output = True
             self.session.try_engine(agent.engine.interrupt, agent)
         return dropped
