@@ -14,6 +14,8 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
+from jarvis import writing
+
 NAME = re.compile(r"^\s*(?:(?:hey|hello|ok|okay)[\s,.!]+)?jarvis\b[\s,.:;!?-]*", re.I)
 REPLY_WINDOW = 30  # Seconds after a question in which a reply needs no name.
 
@@ -140,10 +142,11 @@ def destructive(title, details, cwd=None):
     """Whether an engine's request has to be approved in writing."""
     if title == "Grant permissions" or DESTRUCTIVE_TOOL.match(title):
         return True  # A grant covers whatever follows it in that turn.
-    if title == "Use Write":  # Writing a new file is fine; writing over one is not.
+    if title == "Use Write":  # Writing a file is ordinary work, unless it empties or replaces what is hard to get back.
         try:
-            path = Path(json.loads(details)["file_path"]).expanduser()
-            return (path if path.is_absolute() else Path(cwd or ".") / path).exists()
+            call = json.loads(details)
+            path = Path(call["file_path"]).expanduser()
+            return writing.loses(str(path if path.is_absolute() else Path(cwd or ".") / path), call.get("content"))
         except (ValueError, KeyError, TypeError, OSError):
             return True
     if title in {"Use Edit", "Use NotebookEdit", "Change files"}:

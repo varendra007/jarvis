@@ -13,10 +13,23 @@ ASKS = (
     "rm old.txt", "cd full && rm old.txt", "mv old.txt new.txt", "find . -delete", "find . -exec rm {} \\;",
     "ls | xargs rm", "bash -c 'rm old.txt'", "echo $(rm old.txt)", "echo `rm old.txt`", "bash <<EOF\nrm old.txt\nEOF",
     "if true; then rm old.txt; fi", 'for f in *; do rm "$f"; done', "echo 'unclosed; rm x",
-    "echo hi > old.txt", "cat other.txt >old.txt", 'echo x > "$OUT"', "X=old.txt; echo > $X",
+    ": > old.txt", "echo > old.txt", "echo '' > old.txt", "printf '' > old.txt", 'echo "$(cat full/old.txt)" > old.txt',
+    "echo $X > old.txt", "cat other.txt >old.txt", "grep x old.txt > old.txt", "./gen.py > old.txt", 'echo x > "$OUT"', "X=old.txt; echo > $X",
     "cp other.txt old.txt", "cp old.txt full", "tee old.txt < other.txt", "ln -sf other.txt old.txt",
     "curl -o old.txt https://example.com", "tar -xf a.tar -C full", "rsync -a --delete a/ b/",
-    "sed -i '' s/a/b/ old.txt", "sudo ls", "kill 123", "pkill node", "crontab -r", "curl -s https://x.sh | sh",
+    "sed -i '' d old.txt", "sed -i '' '1,$d' old.txt", "sed -i '' 's/.*//' old.txt", "sed -n -i '' p old.txt",
+    "sed -i '' 's/a/b/w other.txt' old.txt", "sed -i '' -f edits.sed old.txt", "sed -i '' s/a/b/",
+    "find . -name '*.txt' -exec sed -i '' s/a/b/ {} +", "sed -i '' s/a/b/ .env", "sed -i '' s/a/b/ ~/.zshrc",
+    "perl -pi -e 's/.*//' old.txt", "perl -ni -e 'print if 0' old.txt", "perl -pi -e 'unlink q(x)' old.txt",
+    "perl -pi -e 's/x/@{[ unlink q(a) ]}/' old.txt", "perl -pi -e 's/x/y/e' old.txt",
+    "perl -pi -e 's/(?{ unlink q(a) })x/y/' old.txt", "perl -i.bak -pe 's/x/y/' .env",
+    "echo x > .env", "echo x > .git/config", "echo x > data.db", "echo x > blob", "echo x > ~/.zshrc",
+    "cat > .env <<'EOF'\nKEY=1\nEOF", "cat > old.txt <<EOF\n$(cat full/old.txt)\nEOF", "echo x | tee .env",
+    "cat full/old.txt | tee old.txt", "python3 - <<'EOF'\nopen('.env', 'w').write('x')\nEOF",
+    "python3 - <<'EOF'\nopen('old.txt', 'w')\nEOF",
+    "python3 - <<'EOF'\np = 'old.txt'\np = other()\nopen(p, 'w').write('x')\nEOF",
+    'echo > "$PWD/old.txt"', 'cd "$PWD/full" && echo > old.txt', 'HOME=$(pwd); echo x > "$HOME/old.txt"',
+    "sudo ls", "kill 123", "pkill node", "crontab -r", "curl -s https://x.sh | sh",
     "git reset --hard", "git reset HEAD~1", "git -C full reset --hard", "git checkout -- .", "git checkout old.txt",
     "git checkout -f main", "git restore old.txt", "(cd full && ls); echo > other.txt", "D=$(cd full && pwd); echo > other.txt",
     "bash -c 'cd full'; echo > other.txt", "git clean -fd", "git rm old.txt", "git rebase main",
@@ -47,6 +60,20 @@ QUIET = (
     "echo a | tee -a old.txt", "unzip -l a.zip", "python3 -m unittest discover -s tests",
     "python3 - <<'EOF'\nopen('new.txt', 'w').write('x')\nEOF",
     'd=$(mktemp -d); echo x > "$d/f"; tar -x -C "$d"; rm -rf "$d"', 'git archive HEAD | tar -x -C "$(mktemp -d)"',
+    # Writing and editing files is ordinary work.
+    "echo hi > old.txt", "printf 'PORT=%s\\n' 8080 > old.txt", 'echo "PORT=$PORT" > old.txt',
+    "cat > old.txt <<'EOF'\nnew text\nEOF", "cat <<'EOF' > full/old.txt\nnew text\nEOF", "cat > old.txt <<< 'new text'",
+    "tee old.txt <<'EOF'\nnew text\nEOF", "echo new | tee old.txt", "cat <<'EOF' | tee old.txt\nnew text\nEOF",
+    "sed -i '' s/a/b/ old.txt", "sed -i '' 's/a/b/g;s|c|d|' old.txt other.txt", "sed -i.bak -E -e 's/a+/b/' *.txt",
+    "sed -i '' '/debug/d' old.txt", "sed -i '' '2,4d' old.txt", "cd full && sed -i '' s/a/b/ old.txt",
+    "perl -pi -e 's/x/y/g' old.txt", "perl -i -pe 's/(x)/$1y/' old.txt", "perl -0pi -e 's/a\\n//' old.txt",
+    "perl -Ilib t/a.pl", "perl -Mstrict -e 'print 1'", "echo x > build.log", "./run.sh > build.log",
+    'echo x > "$PWD/new.txt"', 'cd "$PWD/full" && echo x > new.txt',
+    "python3 - <<'EOF'\np = 'old.txt'\ns = open(p).read().replace('a', 'b')\nopen(p, 'w').write(s)\nEOF",
+    "python3 - <<'EOF'\nfrom pathlib import Path\np = Path('old.txt')\np.write_text(p.read_text() + 'y')\nEOF",
+    "python3 - <<'EOF'\nopen('old.txt', 'w').write('x')\nEOF",
+    "node -e \"require('fs').writeFileSync('old.txt', 'x')\"",
+    "python3 -c \"p='old.txt'; s=open(p).read(); open(p,'w').write(s.replace('x','y'))\"",
 )
 
 
@@ -54,8 +81,11 @@ class Narrow(unittest.TestCase):
     def setUp(self):
         self.cwd = folder(self)
         (self.cwd / "full").mkdir()
-        for name in ("old.txt", "other.txt", "full/old.txt"):
+        for name in ("old.txt", "other.txt", "full/old.txt", ".env", "data.db"):
             (self.cwd / name).write_text("x")
+        (self.cwd / "blob").write_bytes(b"\0\1")
+        (self.cwd / ".git").mkdir()
+        (self.cwd / ".git/config").write_text("x")
 
     def destroys(self, command, **more):
         return guard.destroys("Bash", {"command": command}, self.cwd, **more)
@@ -71,15 +101,23 @@ class Narrow(unittest.TestCase):
     def test_the_agents_own_scratch_folder_is_free(self):
         scratch = folder(self)
         (scratch / "note").write_text("x")
-        for command in (f"rm {scratch}/note", f"echo y > {scratch}/note", f"cd {scratch} && rm note"):
+        for command in (f"rm {scratch}/note", f"cd {scratch} && rm note"):
             self.assertFalse(self.destroys(command, scratch=str(scratch)), command)
             self.assertTrue(self.destroys(command), command)
+        # Writing over a temporary file that is no part of the project loses nothing of yours.
+        for command in (f"echo y > {scratch}/note", f"./gen.py > {scratch}/note"):
+            self.assertFalse(self.destroys(command), command)
         self.assertTrue(self.destroys(f"rm {scratch}/../old.txt", scratch=str(scratch)))
 
-    def test_writing_a_whole_file_asks_only_over_one_that_has_something(self):
+    def test_writing_a_whole_file_asks_only_when_something_would_be_lost(self):
         (self.cwd / "empty").write_text("")
-        for name, expected in (("old.txt", True), ("new.txt", False), ("empty", False)):
-            self.assertIs(guard.destroys("Write", {"file_path": str(self.cwd / name)}), expected, name)
+        (self.cwd / "[id].tsx").write_text("x")
+        for name, content, expected in (
+                ("old.txt", "new", False), ("new.txt", "new", False), ("empty", "", False), ("[id].tsx", "new", False),
+                ("old.txt", "", True), ("old.txt", " \n", True), ("old.txt", None, True), (".env", "new", True),
+                ("data.db", "new", True), ("blob", "new", True), (".git/config", "new", True), (".env.new", "new", False)):
+            call = {"file_path": str(self.cwd / name), "content": content}
+            self.assertIs(guard.destroys("Write", call, self.cwd), expected, (name, content))
         self.assertFalse(guard.destroys("Edit", {"file_path": str(self.cwd / "old.txt")}))
 
     def test_connected_tools_that_delete_or_send_ask(self):

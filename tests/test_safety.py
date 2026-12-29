@@ -188,11 +188,14 @@ class Written(Base):
         for details in self.ORDINARY:
             self.assertFalse(consent.destructive("Run a command", details), details)
 
-    def test_writing_over_a_file_is_but_a_new_file_and_an_edit_are_not(self):
+    def test_emptying_a_file_is_but_writing_or_editing_one_is_not(self):
         (self.cwd / "old.md").write_text("keep")
-        content = lambda name: json.dumps({"file_path": name, "content": "rm -rf /"})
-        self.assertTrue(consent.destructive("Use Write", content(str(self.cwd / "old.md"))))
-        self.assertTrue(consent.destructive("Use Write", content("old.md"), cwd=self.cwd))
+        (self.cwd / ".env").write_text("keep")
+        content = lambda name, text="rm -rf /": json.dumps({"file_path": name, "content": text})
+        self.assertTrue(consent.destructive("Use Write", content(str(self.cwd / "old.md"), "")))
+        self.assertTrue(consent.destructive("Use Write", content("old.md", ""), cwd=self.cwd))
+        self.assertTrue(consent.destructive("Use Write", content(".env"), cwd=self.cwd))
+        self.assertFalse(consent.destructive("Use Write", content("old.md"), cwd=self.cwd))
         self.assertTrue(consent.destructive("Use Write", "not json"))
         self.assertFalse(consent.destructive("Use Write", content("new.md"), cwd=self.cwd))
         self.assertFalse(consent.destructive("Use Edit", content("old.md"), cwd=self.cwd))

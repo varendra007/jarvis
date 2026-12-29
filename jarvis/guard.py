@@ -4,10 +4,12 @@ Claude Code runs this before a tool (a PreToolUse hook). For what deletes, overw
 "ask", which sends the call to Jarvis even in auto mode, where it is approved in writing. For everything else
 it says nothing, so the permission mode decides as before.
 
-It reads the command, so it has limits: what a script or program does inside itself is not seen. Where the
-command alone cannot say whether something would be overwritten, it asks.
+Ordinary writing and editing of files is let through (see writing.py). It reads the command, so it has
+limits: what a script or program does inside itself is not seen. Where the command alone cannot say whether
+something would be lost, it asks.
 """
 
+import glob
 import json
 import os
 import re
@@ -18,7 +20,7 @@ from pathlib import Path
 if __package__ in (None, ""):  # Run as a script by Claude Code. Import from Jarvis, never from the project.
     sys.path[0] = str(Path(__file__).resolve().parent.parent)
 
-from jarvis import consent, reading  # noqa: E402
+from jarvis import consent, reading, writing  # noqa: E402
 from jarvis.shellwords import Body, Word, tokens  # noqa: E402
 
 REASON = "Jarvis: this can destroy work."
@@ -36,6 +38,14 @@ INTERPRETERS = re.compile(r"^(?:python[\d.]*|node|ruby|perl|deno|bun)$")
 CLOUD = {"kubectl", "helm", "terraform", "aws", "gcloud", "az", "gh", "docker", "podman", "gsutil"}
 DATABASES = {"psql", "mysql", "mariadb", "sqlite3", "mongo", "mongosh", "clickhouse-client"}
 REMOVES = re.compile(r"^(?:delete|destroy|terminate|remove|purge|prune|deregister|uninstall)(?:-[\w-]+)?$|^(?:rm|rmi|rb)$")
+# Perl's switch for changing files where they are; -I and -M carry folder and module names, which may hold an i.
+PERL_IN_PLACE = re.compile(r"-[acfglnpsStTuUvwWX0-9]*i")
+# What a substitution must not hold to be plain text: anything Perl would run while working it out.
+PERL_RUNS = re.compile(r"\(\?\??\{|[$@]\{|\$\w*(?:\[|\{|->)|@\w+[\[{]|@\[")
+SUBSTITUTION = r"s(?P<mark>[^\w\s\\])(?P<from>(?:\\.|(?!(?P=mark))[^\\\n])*)(?P=mark)" \
+               r"(?P<to>(?:\\.|(?!(?P=mark))[^\\])*)(?P=mark)"
+ADDRESS = r"(?:\d+|\$|/(?:\\.|[^/\\\n])*/)"
+EVERY_LINE = {".*", "^.*", ".*$", "^.*$", ".+", "^.+$"}
 SQL = re.compile(r"\b(?:drop|truncate)\s+(?:table|database|schema|index|collection)\b|\bdelete\s+from\b"
                  r"|\.(?:drop|deleteMany|deleteOne|remove)\(", re.I)
 CODE_REMOVES = re.compile(r"\b(?:rmtree|os\.remove|os\.unlink|os\.rmdir|os\.replace|os\.rename|shutil\.move|"
@@ -45,6 +55,7 @@ ARGUMENT = r"(?:[^,()\n]|\((?:[^()\n]|\([^()\n]*\))*\))+"
 CODE_WRITES = re.compile(rf"(?:\bopen\(\s*(?P<open>{ARGUMENT}),\s*(?:mode\s*=\s*)?[\"'][wx]|"
                          rf"\bwriteFileSync\(\s*(?P<node>{ARGUMENT}),|"
                          r"Path\(\s*(?P<path>[^()\n]*)\)\s*\.write_(?:text|bytes)\(|"
+                         r"(?<![\w.\])])(?P<name>[A-Za-z_]\w*)\.write_(?:text|bytes)\(|"
                          r"(?P<other>\.write_(?:text|bytes)\())")
 CLOUD_CODE = re.compile(r"\b(?:delete|terminate|destroy|purge|deregister|remove)_\w+\s*\(")
 TOOL_REMOVES = {"delete", "remove", "trash", "destroy", "drop", "purge", "terminate", "discard", "wipe", "send"}
@@ -58,6 +69,7 @@ class Shell:
 
     def __init__(self, cwd, scratch=None):
         self.cwd = str(cwd or ".")
+        self.project = self.cwd  # Where the agent works, wherever the command then goes.
         self.scratch = os.path.join(os.path.realpath(scratch), "") if scratch else None
         self.variables = {}
 
@@ -67,7 +79,8 @@ class Shell:
         made = getattr(word, "inner", ())
         if made and text.startswith("$()") and all(re.match(r"\s*mktemp\b", inner) for inner in made):
             text = FRESH + text[3:]
-        for name, value in sorted(self.variables.items(), key=lambda item: -len(item[0])):
+        known = {"HOME": os.path.expanduser("~"), "PWD": self.cwd, **self.variables}
+        for name, value in sorted(known.items(), key=lambda item: -len(item[0])):
             text = re.sub(rf"\$(?:\{{{name}\}}|{name}(?!\w))", lambda _: value, text)
         if text.startswith(FRESH):
             return UNKNOWN if ".." in text else FRESH
@@ -95,6 +108,18 @@ class Shell:
         except OSError:
             return True
 
+    def clobbers(self, word, authored=False):
+        """Whether redirecting into this loses something. ``authored``: the text is spelled out in the command,
+        so it is a file being written, not one file being replaced by whatever a program happens to print."""
+        if not self.overwrites(word):
+            return False
+        path = self.path(word)
+        if path == UNKNOWN or not writing.ordinary(path, self.project):
+            return True
+        if path.lower().endswith((".log", ".out", ".err")) or writing.passing(path, self.project):
+            return False
+        return not authored or writing.loses(path, "text")
+
     def occupied(self, word):
         """Whether unpacking or copying a tree into this folder could land on something."""
         path = self.path(word)
@@ -119,6 +144,7 @@ class Shell:
         if depth > 6:
             return True
         command, redirects, bodies, piped, outside = [], [], [], False, []
+        given, authored = [], False  # Here-strings, and whether the command before this one spelled out its text.
         parts = tokens(text) + [";"]
         index = 0
         while index < len(parts):
@@ -136,17 +162,22 @@ class Shell:
                     return True
                 if part in REDIRECTS or (part == ">&" and not re.fullmatch(r"\d+|-", target)):
                     redirects.append(target)
+                elif part == "<<<":
+                    given.append(target)
+                elif part == "<":
+                    given.append(Word(""))  # Read from a file, so not spelled out here.
             elif part in SEPARATORS:
                 # The bodies of this line's here-documents come after it, so look ahead for them.
                 if part == "\n":
                     while index + 1 < len(parts) and isinstance(parts[index + 1], Body):
                         index += 1
                         bodies.append(parts[index])
-                if any(self.overwrites(target) for target in redirects):
+                authored = spelled_out(command, bodies, given, authored and piped)
+                if any(self.clobbers(target, authored) for target in redirects):
                     return True
-                if command and self.run(command, bodies, piped, depth):
+                if command and self.run(command, bodies, piped, depth, authored):
                     return True
-                command, redirects, bodies = [], [], []
+                command, redirects, bodies, given = [], [], [], []
                 piped = part in {"|", "|&"}
                 if part == "(":
                     outside.append(self.cwd)
@@ -162,9 +193,9 @@ class Shell:
         elif "$" not in value:
             self.variables[name] = value
         else:
-            self.variables.pop(name, None)
+            self.variables[name] = UNKNOWN
 
-    def run(self, words, bodies, piped, depth):
+    def run(self, words, bodies, piped, depth, authored=False):
         """One simple command."""
         words = list(words)
         while words:
@@ -224,8 +255,8 @@ class Shell:
                 return True
             return piped and not plain  # What is piped in cannot be read from here.
         if INTERPRETERS.match(name):
-            if name == "perl" and "i" in short:
-                return True
+            if name == "perl" and any(PERL_IN_PLACE.match(flag) for flag in flags):
+                return not self.perl_edits(args)
             code = [*bodies, value("-c", "-e", "--eval") or ""]
             return any(self.code_destroys(item) for item in code)
         if name == "git":
@@ -235,11 +266,11 @@ class Shell:
         if name == "ln":
             return ("f" in short or "--force" in flags) and bool(plain) and os.path.lexists(self.path(plain[-1]))
         if name == "tee":
-            return "a" not in short and "--append" not in flags and any(self.overwrites(arg) for arg in plain)
+            return "a" not in short and "--append" not in flags and any(self.clobbers(arg, authored) for arg in plain)
         if name == "sed":
             if not ("i" in short or any(flag.startswith("--in-place") for flag in flags)):
                 return False
-            return not plain or self.path(plain[-1]) != FRESH
+            return not self.sed_edits(args)
         if name == "sort":
             target = value("-o", "--output")
             return target is not None and self.overwrites(target)
@@ -284,14 +315,76 @@ class Shell:
             return "clean" in plain
         return False
 
+    def editable(self, words):
+        """Whether changing each of these files where it is counts as ordinary editing."""
+        files = []
+        for word in words:
+            if "{}" in word:
+                return False  # Whatever find or xargs puts there.
+            if any(mark in word for mark in "*?[") and "$" not in word and self.cwd not in (FRESH, UNKNOWN):
+                files += glob.glob(os.path.join(self.cwd, os.path.expanduser(word))) or [word]
+            else:
+                files.append(word)
+        for word in files:
+            path = self.path(word)
+            if path == FRESH:
+                continue
+            if path == UNKNOWN or not writing.ordinary(path, self.project):
+                return False
+            if os.path.isfile(path) and os.path.getsize(path) and writing.binary(path):
+                return False
+        return bool(files)
+
+    def sed_edits(self, args):
+        """``sed -i`` doing plain substitutions, or dropping the lines it names, on ordinary files."""
+        scripts, files, spelled = [], [], False
+        rest = list(args)
+        while rest:
+            arg = rest.pop(0)
+            if arg == "-e" and rest:
+                scripts.append(rest.pop(0))
+                spelled = True
+            elif re.fullmatch(r"-[Er]*i", arg):
+                if rest and rest[0] == "":
+                    rest.pop(0)  # The empty backup suffix macOS wants.
+            elif re.fullmatch(r"-[Er]*i\.\w+|--in-place(?:=.*)?|-[Ers]+|--regexp-extended", arg):
+                continue
+            elif arg.startswith("-"):
+                return False  # -n would keep only what is printed, and -f hides the script.
+            elif not spelled and not scripts:
+                scripts.append(arg)
+            else:
+                files.append(arg)
+        return bool(scripts) and all(plain_sed(script) for script in scripts) and self.editable(files)
+
+    def perl_edits(self, args):
+        """``perl -pi`` doing plain substitutions on ordinary files."""
+        scripts, files, printing = [], [], False
+        rest = list(args)
+        while rest:
+            arg = rest.pop(0)
+            if re.fullmatch(r"-(?:[lpw0-9]*i(?:\.\w+)?|[lpw0-9]*)e?", arg):
+                switches = arg.split(".")[0]
+                printing = printing or "p" in switches
+                if arg.endswith("e") and "." not in arg:
+                    if not rest:
+                        return False
+                    scripts.append(rest.pop(0))
+            elif arg.startswith("-"):
+                return False
+            else:
+                files.append(arg)
+        return printing and bool(scripts) and all(plain_perl(script) for script in scripts) and self.editable(files)
+
     def code_destroys(self, code):
-        """Code given on the command line. A new file is fine; one that exists, or cannot be told, is not."""
+        """Code given on the command line. Writing text to an ordinary file is fine; removing or emptying one,
+        or writing somewhere that cannot be told, is not."""
         if CODE_REMOVES.search(code):
             return True
         for match in CODE_WRITES.finditer(code):
-            target = next((match[group] for group in ("open", "node", "path") if match[group] is not None), "")
-            literal = re.fullmatch(r"\s*[\"']([^\"'{}]*)[\"']\s*", target)
-            if not literal or self.overwrites(literal[1]):
+            target = next((match[group] for group in ("open", "node", "path", "name") if match[group] is not None), "")
+            path = named(target, code)
+            if path is None or self.clobbers(path, authored=not empties(code)):
                 return True
         return False
 
@@ -407,6 +500,83 @@ class Shell:
         return False
 
 
+def spelled_out(command, bodies, given, fed):
+    """Whether what this command writes out is text written into the command itself."""
+    words = list(command)
+    while words and (words[0] in {"then", "else", "do", "{", "!", "time", "command", "builtin"}
+                     or re.match(r"[A-Za-z_]\w*\+?=", words[0])):
+        words.pop(0)
+    if not words:
+        return False
+    name, args = os.path.basename(words[0]), words[1:]
+    plain = [arg for arg in args if not arg.startswith("-")]
+    if name in {"echo", "printf"}:
+        return not any(arg.inner for arg in args) and any(worded(arg) for arg in plain)
+    if name in {"cat", "tee"} and (name == "tee" or not plain):
+        texts = [*bodies, *given]
+        return all(worded(text) for text in texts) if texts else fed
+    return False
+
+
+def worded(text):
+    """Whether something is left of this once variables, substitutions and line breaks are taken out."""
+    text = re.sub(r"\$\([^)]*\)|`[^`]*`|\$\{[^}]*\}|\$\w+|\\[nrt]|%[-\d.]*[a-z]", "", str(text))
+    return bool(text.strip())
+
+
+def plain_sed(script):
+    """Substitutions that write no other file and run nothing, or deleting only the lines named."""
+    command = re.compile(rf"\s*(?:(?P<address>{ADDRESS}(?:,{ADDRESS})?)\s*)?"
+                         rf"(?:{SUBSTITUTION}(?P<flags>[gpiI0-9]*)|(?P<delete>d))\s*(?:;|\n|$)")
+    position = 0
+    while position < len(script):
+        found = command.match(script, position)
+        if not found:
+            return False
+        address = found["address"]
+        if found["delete"]:
+            if address in (None, "1,$", "/.*/", "/^/", "/$/"):
+                return False  # That is the whole file.
+        elif not address and found["from"] in EVERY_LINE and not found["to"]:
+            return False
+        position = found.end()
+    return position > 0
+
+
+def plain_perl(script):
+    command = re.compile(rf"\s*{SUBSTITUTION}(?P<flags>[gimsx]*)\s*(?:;|$)")
+    position = 0
+    while position < len(script):
+        found = command.match(script, position)
+        if not found or PERL_RUNS.search(found[0]) or (found["from"] in EVERY_LINE and not found["to"]):
+            return False
+        position = found.end()
+    return position > 0
+
+
+def named(target, code):
+    """The file that code writes to: a string, or a name given one string and nothing else. None if unclear."""
+    string = r"[\"']([^\"'{}]*)[\"']"
+    literal = re.fullmatch(rf"\s*{string}\s*", target)
+    if literal:
+        return literal[1]
+    name = re.fullmatch(r"\s*([A-Za-z_]\w*)\s*", target)
+    if not name:
+        return None
+    name = name[1]
+    given = re.findall(rf"(?<![\w.]){name}\s*(?:[-+*/%|&^]?=(?!=)|in\b|,\s*\w+\s*=(?!=))", code)
+    value = re.findall(rf"(?m)(?:^|;)[ \t]*(?:(?:const|let|var)[ \t]+)?{name}[ \t]*=[ \t]*(?:(?:pathlib\.)?Path\()?"
+                       rf"{string}\)?(?=[ \t]*(?:;|$))", code)
+    return value[0] if len(given) == 1 and len(value) == 1 else None
+
+
+def empties(code):
+    """Whether code that opens a file for writing puts nothing in it."""
+    if re.search(r"(?:\.write(?:_text|_bytes)?\(|writeFileSync\([^,\n]*,)\s*(?:b?\"\"|b?''|``)\s*[,)]", code):
+        return True
+    return not re.search(r"\.write(?:lines|_text|_bytes)?\(|writeFileSync\(|\bdump\(|\bfile\s*=", code)
+
+
 def destroys(tool, arguments, cwd=None, scratch=None):
     """Whether this call deletes, overwrites or rewrites something, as far as can be told from it."""
     arguments = arguments if isinstance(arguments, dict) else {}
@@ -423,7 +593,13 @@ def destroys(tool, arguments, cwd=None, scratch=None):
     if tool in {"Write", "Edit"} and PAIRING.search(str(arguments.get("file_path", ""))):
         return True
     if tool == "Write":
-        return Shell(cwd, scratch).overwrites(str(arguments.get("file_path") or UNKNOWN))
+        path, shell = str(arguments.get("file_path") or ""), Shell(cwd, scratch)
+        if not path:
+            return True
+        path = os.path.join(shell.cwd, os.path.expanduser(path))  # Taken as it is: no shell reads it.
+        if shell.scratch and os.path.realpath(path).startswith(shell.scratch):
+            return False
+        return writing.loses(path, arguments.get("content"))
     if tool.startswith("mcp__") and not tool.startswith("mcp__jarvis__"):
         words = re.sub(r"([a-z])([A-Z])", r"\1 \2", tool.split("__", 2)[-1]).lower()
         words = re.split(r"[^a-z]+", words)
