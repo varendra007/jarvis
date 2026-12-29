@@ -5,7 +5,6 @@ import json
 import os
 import re
 import subprocess
-import os
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
@@ -66,6 +65,48 @@ def plain_write(tool, payload, cwd):
         return False
     path = str(payload.get("file_path") or payload.get("notebook_path") or "")
     return bool(path) and writing.ordinary(os.path.join(str(cwd), path), cwd)
+
+
+def plain_changes(changes, cwd):
+    """Whether a Codex file change only writes or edits ordinary files, losing none of them."""
+    for change in changes:
+        kind = change.get("kind")
+        kind = kind if isinstance(kind, dict) else {"type": kind}
+        if kind.get("type") not in ("add", "update") or kind.get("move_path"):
+            return False
+        diff = change.get("diff") or ""
+        if kind["type"] == "update" and (not diff or re.search(r"^@@ -\d+(?:,\d+)? \+0,0 @@", diff, re.M)):
+            return False  # Everything in it goes, or there is no telling.
+        if not writing.ordinary(os.path.join(str(cwd), change["path"]), cwd):
+            return False
+    return bool(changes)
+
+
+def open_to_read(path, cwd):
+    """Whether a path holds nothing secret, so that reading it needs no answer."""
+    real = os.path.realpath(path)
+    home = os.path.realpath(os.path.expanduser("~"))
+    if (writing.within(home, real) or reading.SECRET.search(real) or writing.sensitive(real)
+            or writing.sensitive(os.path.join(real, "_"))):  # A secret folder counts as much as what is in it.
+        return False
+    return writing.ordinary(real, cwd) or not writing.within(real, home)
+
+
+def paths_to_read(permissions, cwd):
+    """The paths extra Codex permissions would let it read, or None if they do more than that with files."""
+    files = permissions.get("fileSystem") or {}
+    if (set(permissions) - {"fileSystem", "network"} or files.get("write")
+            or set(files) - {"read", "write", "entries", "globScanMaxDepth"}):
+        return None
+    paths = list(files.get("read") or [])
+    for entry in files.get("entries") or []:
+        path = entry.get("path") or {}
+        if entry.get("access") == "deny":
+            continue
+        if entry.get("access") != "read" or path.get("type") != "path":
+            return None
+        paths.append(path.get("path"))
+    return paths if all(path and open_to_read(path, cwd) for path in paths) else None
 
 
 # Codex's connected tools work outside its file sandbox, so a session that may only read gets none of them.
@@ -299,7 +340,9 @@ class Codex(Engine):
             network = params.get("networkApprovalContext")
             command = params.get("command") or item.get("command")
             # Saying yes runs it outside the sandbox, so only what is plainly a reader passes unasked.
-            if (can_allow and command and not params.get("additionalPermissions")
+            # More room to read, or the network, changes nothing about a command that only reads.
+            if (can_allow and command
+                    and paths_to_read(params.get("additionalPermissions") or {}, self.cwd) is not None
                     and reading.read_only(command, params.get("cwd") or item.get("cwd") or self.cwd, outside=True)):
                 self.emit("activity", f"Reading without asking: {command}")
                 self.send({"id": key, "result": {"decision": "accept"}})
@@ -329,11 +372,22 @@ class Codex(Engine):
                                              and os.path.exists(os.path.join(self.cwd, change["path"]))):
                     destructive = True
             destructive = destructive or bool(params.get("grantRoot"))  # Wider access for what follows.
+            # Ordinary writing and editing needs no answer, outside the sandbox's folders too.
+            if (can_allow and not destructive and not self.options.read_only
+                    and plain_changes(item.get("changes", []), self.cwd)):
+                self.emit("activity", "Writing without asking: " + ", ".join(paths))
+                self.send({"id": key, "result": {"decision": "accept"}})
+                return
             details = "\n".join(filter(None, [*paths, params.get("grantRoot")]))
             fallback = "Can I make the file changes shown in the terminal?"
             can_allow = can_allow and bool(details)
         elif method == "item/permissions/requestApproval":
             permissions = params.get("permissions") or {}
+            # Leave to read what is not secret is granted unasked. The network is another matter.
+            if not (permissions.get("network") or {}).get("enabled") and paths_to_read(permissions, self.cwd):
+                self.emit("activity", "Reading without asking: " + ", ".join(paths_to_read(permissions, self.cwd)))
+                self.send({"id": key, "result": {"scope": "turn", "permissions": permissions}})
+                return
             self.emit("approval", Approval(
                 key, "Grant permissions", describe(permissions),
                 lambda allow: self.send({"id": key, "result": {

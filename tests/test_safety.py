@@ -282,7 +282,8 @@ class Engines(Base):
             engine, _, asked = self.engine("codex")
             engine.items["i"] = {"changes": changes}
             engine.approval(7, "item/fileChange/requestApproval", {"itemId": "i"})
-            self.assertEqual(asked[0][1].destructive, expected, changes)
+            # An ordinary change may not be asked about at all.
+            self.assertEqual(any(getattr(data, "destructive", False) for _, data in asked), expected, changes)
 
 
 class Proposals(Base):

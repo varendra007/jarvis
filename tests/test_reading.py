@@ -1,3 +1,4 @@
+import os
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -155,9 +156,65 @@ class Unasked(unittest.TestCase):
         self.assertEqual(self.codex("/bin/zsh -lc 'curl -sI https://example.com'"), ["activity"])
         self.assertEqual(self.sent, [{"id": 1, "result": {"decision": "accept"}}])
         for command, more in (("/bin/zsh -lc 'git status'", {}), ("/bin/zsh -lc 'make'", {}),
-                              ("ls", {"additionalPermissions": {"network": True}}),
+                              ("make", {"additionalPermissions": {"network": {"enabled": True}}}),
+                              ("ls", {"additionalPermissions": {"fileSystem": {"write": ["/etc"]}}}),
+                              ("ls", {"additionalPermissions": {"fileSystem": {"read": [os.path.expanduser("~/.ssh")]}}}),
+                              ("ls", {"additionalPermissions": {"something": True}}),
                               ("ls", {"availableDecisions": ["cancel"]})):
             self.assertEqual(self.codex(command, **more), ["approval"], (command, more))
+            self.assertEqual(self.sent, [])
+
+
+    def test_codex_may_read_more_or_use_the_network_for_a_reader(self):
+        for permissions in ({"network": {"enabled": True}}, {"fileSystem": {"read": ["/usr/share"]}}):
+            self.assertEqual(self.codex("ls", additionalPermissions=permissions), ["activity"], permissions)
+
+    def permissions(self, permissions):
+        engine = self.engine(Codex)
+        engine.receive({"id": 1, "method": "item/permissions/requestApproval",
+                        "params": {"itemId": "i", "permissions": permissions}})
+        return [event for event, _ in self.events]
+
+    def test_codex_is_granted_leave_to_read_what_is_not_secret(self):
+        for files in ({"read": ["/usr/share"]},
+                      {"entries": [{"access": "read", "path": {"type": "path", "path": "/usr/share"}}]}):
+            self.assertEqual(self.permissions({"fileSystem": files}), ["activity"], files)
+            self.assertEqual(self.sent, [{"id": 1, "result": {"scope": "turn", "permissions": {"fileSystem": files}}}])
+
+    def test_codex_is_still_asked_about_other_permissions(self):
+        for permissions in (
+                {}, {"network": {"enabled": True}}, {"network": {"enabled": True}, "fileSystem": {"read": ["/usr"]}},
+                {"fileSystem": {"write": ["/usr/share"]}}, {"fileSystem": {"read": ["/"]}},
+                {"fileSystem": {"read": [os.path.expanduser("~")]}},
+                {"fileSystem": {"read": [os.path.expanduser("~/.aws")]}},
+                {"fileSystem": {"entries": [{"access": "write", "path": {"type": "path", "path": "/usr"}}]}},
+                {"fileSystem": {"entries": [{"access": "read", "path": {"type": "special", "value": {"kind": "root"}}}]}}):
+            self.assertEqual(self.permissions(permissions), ["approval"], permissions)
+            self.assertEqual(self.sent, [])
+
+    def change(self, *changes, options=None, **params):
+        engine = self.engine(Codex)
+        engine.options.read_only = bool(options)
+        engine.items["i"] = {"type": "fileChange", "changes": list(changes)}
+        engine.receive({"id": 1, "method": "item/fileChange/requestApproval", "params": {"itemId": "i", **params}})
+        return [event for event, _ in self.events]
+
+    def test_codex_is_told_yes_to_writing_and_editing_ordinary_files(self):
+        diff = "@@ -1,2 +1,2 @@\n-a\n+b\n c\n"
+        self.assertEqual(self.change({"path": "new.py", "kind": {"type": "add"}, "diff": "x\n"},
+                                     {"path": "a.py", "kind": {"type": "update", "move_path": None}, "diff": diff}),
+                         ["activity"])
+        self.assertEqual(self.sent, [{"id": 1, "result": {"decision": "accept"}}])
+
+    def test_codex_is_still_asked_about_other_changes(self):
+        edit = {"path": "a.py", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-a\n+b\n"}
+        for changes, more in (
+                ([{**edit, "kind": {"type": "delete"}}], {}), ([{**edit, "kind": {"type": "update", "move_path": "b"}}], {}),
+                ([{**edit, "diff": "@@ -1,2 +0,0 @@\n-a\n-b\n"}], {}), ([{**edit, "diff": ""}], {}),
+                ([{**edit, "path": ".git/config"}], {}), ([edit, {**edit, "path": "/etc/hosts"}], {}),
+                ([edit], {"grantRoot": "/usr"}), ([edit], {"availableDecisions": ["cancel"]}),
+                ([edit], {"options": True})):
+            self.assertEqual(self.change(*changes, **more), ["approval"], (changes, more))
             self.assertEqual(self.sent, [])
 
 
