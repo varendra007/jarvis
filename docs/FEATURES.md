@@ -20,6 +20,8 @@ The goal in the user's words: a friend who informs, discusses and does the work,
 7. **Reviewer sees later instructions.** The second model is not told what the user asked after the task began, and can object to it.
 8. **Chit-chat while working (not urgent).** Jarvis makes small talk as a person would while the work goes on.
 
+Status, 29 December: items 1, 2, 4, 6 and 7 are built and pass the tests, and none has been tried by voice or on the iPhone. Item 3 is built. Item 5 says and notifies the words and notes each delivery in the journal, but does not repeat until acknowledged. Item 8 is open.
+
 ## Build these three first
 
 1. **Make the pair's review trustworthy, then add a lighter version.** Today the review can be skipped without anyone knowing. A lighter "one worker, one fresh reviewer" mode should also cut the time and tokens you noticed.
