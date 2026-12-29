@@ -23,6 +23,15 @@ enum WakePhrase: String {
     }
 }
 
+/// Whether schedule.json holds a reminder whose time has come. Anything else in it waits for Jarvis.
+func reminderDue(_ schedule: Data, now: Date) -> Bool {
+    let items = (try? JSONSerialization.jsonObject(with: schedule)) as? [[String: Any]] ?? []
+    return items.contains { item in
+        guard item["action"] as? String == "remind", let due = item["due"] as? Double else { return false }
+        return due <= now.timeIntervalSince1970
+    }
+}
+
 struct RunningJarvis: Equatable {
     let pid: Int32
     let tty: String // Such as /dev/ttys003.

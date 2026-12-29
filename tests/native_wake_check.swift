@@ -126,6 +126,13 @@ func checkDecisions(_ folder: URL) throws {
     settings.hey = false
     precondition(!settings.listensForAnything)
 
+    let schedule = Data(#"[{"action": "do", "due": 100}, {"action": "remind", "due": 500}, {"action": "remind", "due": null}]"#.utf8)
+    precondition(!reminderDue(schedule, now: Date(timeIntervalSince1970: 499)), "Not before its time, and only reminders")
+    precondition(reminderDue(schedule, now: Date(timeIntervalSince1970: 500)), "A reminder that has come due")
+    precondition(!reminderDue(Data("half a fi".utf8), now: Date()), "A file half written is left alone")
+    precondition(RunningJarvis.find(inProcessList: "12 ttys001 /usr/bin/python3 -B -m jarvis.reminders") == nil,
+                 "Giving a reminder is not Jarvis running")
+
     precondition(launchCommand(root: "/a b", workspace: "", arguments: []) == "cd '/a b' && '/a b/run-jarvis' '--listen'")
     precondition(launchCommand(root: "/r", workspace: "/it's", arguments: ["--mute"]) ==
                  "cd '/it'\\''s' && '/r/run-jarvis' '--listen' '--mute'")

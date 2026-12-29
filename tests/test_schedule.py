@@ -1,9 +1,13 @@
+import time
 import unittest
 from datetime import datetime
+from unittest import mock
 
+from jarvis import handsfree, reminders
 from jarvis.bridge import Call
 from jarvis.conductor import Refusal
 from jarvis.engines import Approval
+from jarvis.memory import Store
 from jarvis.schedule import following, when
 
 from support import FakeSession, arguments, folder
@@ -148,6 +152,43 @@ class Later(unittest.TestCase):
 
     def test_jarvis_is_told_the_time(self):
         self.assertIn("Now: ", self.session.brain.context())
+
+
+class WhileClosed(unittest.TestCase):
+    def setUp(self):
+        self.home = folder(self)
+        store = Store(self.home)
+        now = time.time()
+        store.write("schedule.json", [
+            {"id": 1, "what": "stretch", "action": "remind", "repeat": "", "after": "", "due": now - 5},
+            {"id": 2, "what": "water", "action": "remind", "repeat": "daily", "after": "", "due": now - 600},
+            {"id": 3, "what": "run tests", "action": "do", "repeat": "", "after": "", "due": now - 5},
+            {"id": 4, "what": "later", "action": "remind", "repeat": "", "after": "", "due": now + 600}])
+        self.mac = mock.patch.object(reminders.mac, "notify").start()
+        self.say = mock.patch.object(reminders, "speak").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def left(self):
+        return [item["id"] for item in Store(self.home).read("schedule.json", [])]
+
+    def test_due_reminders_are_given_once_and_the_rest_waits(self):
+        given = reminders.deliver(self.home)
+        self.assertEqual(given, ["Reminder: stretch", "From earlier, a reminder: water"])
+        self.assertEqual(self.left(), [2, 3, 4])  # The daily one comes back; work to do waits for Jarvis.
+        self.assertEqual(self.mac.call_count, 2)
+        self.say.assert_called_once_with(" ".join(given))
+        self.assertEqual(reminders.deliver(self.home), [])
+
+    def test_silent_still_notifies(self):
+        reminders.deliver(self.home, silent=True)
+        self.say.assert_not_called()
+        self.assertEqual(self.mac.call_count, 2)
+
+    def test_a_running_jarvis_is_left_to_remind(self):
+        running = handsfree.claim(self.home)
+        self.addCleanup(running.close)
+        self.assertEqual(reminders.deliver(self.home), [])
+        self.assertEqual(self.left(), [1, 2, 3, 4])
 
 
 if __name__ == "__main__":

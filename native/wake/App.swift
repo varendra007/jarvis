@@ -82,6 +82,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var away: Set<String> = [] // Reasons the user is not there: asleep, locked, another user.
     private var jarvis: RunningJarvis?
     private var launching: Date?
+    private var reminding: Process? // Giving a reminder while Jarvis is closed.
+    private var reminded = Date.distantPast
     private var quietUntil = Date.distantPast
     private var problem = ""
     private var state = ""
@@ -263,6 +265,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSSound.beep()
         }
         if let until = pausedUntil, until < Date() { pausedUntil = nil }
+        if now == nil && launching == nil { remindIfDue() }
         stayAwake()
         refresh()
     }
@@ -280,6 +283,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
             why = "Jarvis is running"
         } else if launching != nil {
             why = "Starting Jarvis…"
+        } else if reminding?.isRunning == true {
+            why = "Reminding you" // So that it does not hear itself.
         } else if !settings.listensForAnything {
             why = "All triggers are off"
         } else if Date() < quietUntil {
@@ -352,9 +357,33 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refresh()
     }
 
+    private var jarvisRoot: String {
+        (settings.root.isEmpty ? Bundle.main.object(forInfoDictionaryKey: "JarvisRoot") as? String ?? ""
+         : settings.root).expandingTilde
+    }
+
+    /// Jarvis is closed and a reminder has come due: have it given all the same, without opening a window.
+    private func remindIfDue() {
+        let now = Date()
+        guard reminding?.isRunning != true, now.timeIntervalSince(reminded) > 30,
+              let schedule = try? Data(contentsOf: jarvisHome.appendingPathComponent("schedule.json")),
+              reminderDue(schedule, now: now) else { return }
+        reminded = now
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = ["-B", "-m", "jarvis.reminders"] + (AudioDevices.outputInUse() ? ["--silent"] : [])
+        process.currentDirectoryURL = URL(fileURLWithPath: jarvisRoot, isDirectory: true)
+        do {
+            try process.run()
+            reminding = process
+            log("Gave a reminder")
+        } catch {
+            log("A reminder could not be given: \(error.localizedDescription)")
+        }
+    }
+
     private func start(listen: Bool) -> String {
-        let root = (settings.root.isEmpty ? Bundle.main.object(forInfoDictionaryKey: "JarvisRoot") as? String ?? ""
-                    : settings.root).expandingTilde
+        let root = jarvisRoot
         guard FileManager.default.isExecutableFile(atPath: root + "/run-jarvis") else {
             return "Jarvis was not found in “\(root)”. Set \"root\" in \(settingsFile.path) to the Jarvis folder."
         }

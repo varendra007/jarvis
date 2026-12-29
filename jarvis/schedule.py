@@ -63,6 +63,11 @@ def following(due, repeat, now):
     return moment.timestamp()
 
 
+def reminder(item, late):
+    """What is said for a reminder, ``late`` seconds after it was due."""
+    return f"From earlier, a reminder: {item['what']}" if late > 120 else f"Reminder: {item['what']}"
+
+
 class Schedule:
     def __init__(self, session):
         self.session = session
@@ -204,7 +209,7 @@ class Schedule:
             if late <= LATE:
                 self.tell(session.mind.briefing())
         elif item["action"] == "remind":
-            self.remind(f"From earlier, a reminder: {what}" if late > 120 else f"Reminder: {what}")
+            self.remind(reminder(item, late))
         elif late > LATE:
             self.tell(f"I did not do this, due {spoken_time(item['due'])}, because I was not running: {what}")
         elif not brain:
