@@ -202,7 +202,8 @@ class Terminal:
                 mark, tone = "✕", "statea"
             elif job:
                 mark, tone = "●", "statev"
-                doing = f"{state.progress.doing(job)} · {max(1, round(job.elapsed(now) / 60))} min"
+                doing = " · ".join(filter(None, (state.progress.doing(job), f"{max(1, round(job.elapsed(now) / 60))} min",
+                                                 state.worklog.brief(agent))))
             else:
                 mark = "○"
             focused = agent is state.fleet.focused
@@ -211,6 +212,37 @@ class Terminal:
             where = clip(agent.workspace or "", 22)
             self.put(y + row, x + 14, where, "dim", limit=width - 14)
             self.put(y + row, x + 38, doing, tone, limit=width - 38)
+
+    def whereabouts(self, y, x, width, folder):
+        """The folder, with its branch and what is uncommitted there."""
+        found = self.session.worklog.place(folder)
+        branch = clip(found.line(), width // 2) if found else ""
+        room = width - (cells(branch) + 3 if branch else 0)
+        name = clip("⌂  " + str(folder), room)
+        self.put(y, x, name, "dim")
+        if branch:
+            self.put(y, x + cells(name) + 3, branch, "time")
+
+    def work(self, top, left, bottom, right):
+        """A card under the conversation with the work under way or just done. Returns the row the
+        conversation ends on; with too little height it keeps everything."""
+        state = self.session
+        room = (bottom - top + 1) // 2 - 2
+        found = state.worklog.shown() if room >= 4 else None
+        if not found:
+            return bottom
+        rows = state.worklog.card(found, min(room, 12))
+        start = bottom - len(rows) - 1
+        self.frame(start, left, bottom, right, "frame", f"Work · {found.workspace}", "surface")
+        x, width = left + 3, right - left - 5
+        for y, (text, tone, counts) in enumerate(rows, start + 1):
+            space = width - (cells(counts) + 2 if counts else 0)
+            if cells(text) > space:  # The end of a path says more than its start.
+                text = f"{text[:2]}…{text[2:][-(space - 3):]}" if counts else clip(text, space - 1) + "…"
+            self.put(y, x, text, tone, limit=space)
+            if counts:
+                self.put(y, x + width - cells(counts), counts, "muted")
+        return start - 1
 
     def stage_status(self, approval, question, label):
         state = self.session
@@ -338,7 +370,7 @@ class Terminal:
         self.put(1, right - len(clock), clock, "time")
         self.put(1, max(left + 17, right - len(clock) - len(header) - 3), header, "tag", limit=right - left - 27)
         folder = state.args.cwd if focused.role in {"solo", "brain", "secretary"} else focused.cwd
-        self.put(2, left + 1, "⌂  " + str(folder), "dim", limit=right - left - 2)
+        self.whereabouts(2, left + 1, right - left - 2, folder)
         top, bottom = 4, h - 7
         workers = [agent for agent in state.fleet.visible() if agent.id != state.fleet.primary_id]
         if workers and h >= 30 and w >= 90:
@@ -406,8 +438,11 @@ class Terminal:
             owner = state.fleet.get(approval.owner) if approval else focused
             title += f" · {owner.label}" if owner else ""
         panel_width = right - panel_left - 3
-        self.frame(panel_top, panel_left, bottom, right, "a3" if approval else "frame", title, "surface")
-        self.panel(panel_top + 1, panel_left + 2, panel_width, bottom, approval, compact)
+        panel_bottom = bottom
+        if wide and title.startswith("Conversation"):
+            panel_bottom = self.work(panel_top, panel_left, bottom, right)
+        self.frame(panel_top, panel_left, panel_bottom, right, "a3" if approval else "frame", title, "surface")
+        self.panel(panel_top + 1, panel_left + 2, panel_width, panel_bottom, approval, compact)
 
         composer_top = h - 6
         self.frame(composer_top, left, h - 3, right, accent if state.review else "edge", fill="surface")

@@ -243,6 +243,7 @@ class Pairs:
         if pair.snapshot.base:
             session.undo.mark(lead, pair.snapshot.root, pair.snapshot.base)
         session.progress.start(lead, "pair")
+        session.worklog.start(lead, task)
         if kind == "review":
             pair.step, pair.waiting = "build", {lead.id}
             session.progress.stage(lead, "build")
@@ -497,8 +498,9 @@ class Pairs:
         covered, caution = self.outcome(pair)
         self.drop_partner(pair)
         lead, session = pair.lead, self.session
-        session.progress.finish(lead, self.verdict(pair))
         session.undo.settle(lead)
+        session.worklog.finish(lead, report=pair.report, said=pair.summary, told=True)
+        session.progress.finish(lead, self.verdict(pair))
         lead.report = pair.report
         session.conductor.finished(lead, headline(pair.summary) or pair.report)
         session.notice(f"{lead.label} finished.")

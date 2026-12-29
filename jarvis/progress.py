@@ -237,5 +237,5 @@ class Progress:
                 line = f"{self.place(job)}I'm waiting for your answer before I can go on."
             elif usual:
                 line += f" Work like this has usually taken {lasting(usual)}."
-            lines.append(line)
+            lines.append(" ".join(filter(None, (line, self.session.worklog.so_far(job.agent)))))
         return " ".join(lines)

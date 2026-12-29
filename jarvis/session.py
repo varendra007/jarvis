@@ -32,6 +32,7 @@ from .speech import SpokenReply, gist, plain
 from .talks import Question, Talks
 from .undo import Undo
 from .usage import Ledger
+from .worklog import Worklog
 from .workspaces import Workspaces
 
 
@@ -249,6 +250,7 @@ class Session:
         self.pairs = Pairs(self)
         self.talks = Talks(self)
         self.undo = Undo(self)
+        self.worklog = Worklog(self)
         self.research = Research(self)
         self.schedule = Schedule(self)
         self.gate = Gate(self)
@@ -1033,6 +1035,7 @@ class Session:
         if not internal and agent.role != "brain" and not self.args.demo:
             self.undo.start(agent)  # A request of yours: keep the folder as it is now.
             self.progress.followed(agent, str(text))
+            self.worklog.start(agent, text)
         # Only the conversation on screen is narrated as it streams.
         agent.reset_reply(self.voice_replies if focused else "summary")
         if agent.role == "brain":  # Talk is said as it is written, unless it has to get past a waiting question.
@@ -1977,7 +1980,10 @@ class Session:
             self.capture()
             return
         self.undo.settle(agent)
-        if agent.reply_failed or agent.silence_output:
+        ended_early = agent.reply_failed or agent.silence_output
+        self.worklog.finish(agent, "stopped" if ended_early else "done", agent.last_reply,
+                            agent.spoken_reply.summary if agent.spoken_reply else "")
+        if ended_early:
             self.progress.drop(agent)
         else:
             self.progress.finish(agent)
@@ -2183,6 +2189,7 @@ class Session:
         self.research.update()
         self.schedule.update()
         self.progress.update()
+        self.worklog.update()
         self.mind.update()
         if now - self.level_at > 0.1:
             self.level *= 0.82

@@ -68,6 +68,14 @@ Only one agent writes to a checkout. A second agent in the same git repository g
 
 You deal with Jarvis, not with the steps behind it. It says what it is doing as each stage begins, and only after ten quiet minutes says, in one line for everything under way, that it is still on it (then every half hour). Time spent waiting for your answer is not counted. On a screen at least 90 × 30 each agent has its own row: what it is doing and for how long. Once three pieces of work of a kind have finished, it also says how long that kind has usually taken. Ask **how's it going** or **how long** at any time; the answer comes from Jarvis itself and uses no tokens. **Be quiet** keeps the updates on screen only, and so does music while it plays.
 
+### What it is doing to the project
+
+- **The branch** is beside the folder at the top, with commits to push or pull and how many files are uncommitted.
+- **The Work card** appears under the conversation in a window at least 90 columns wide with enough height. It shows the branch, the task, the stage and time, and the commits and files as they change, the last one touched first. With several agents it shows the focused one, or the latest while you are with Jarvis; each agent’s row has its branch too.
+- **The summary** closes the work in the conversation: how it came out, the files and commits on which branch, what was checked, what is still open, and whether anything is left to commit, push or merge. Work you stop part way says what it left behind. An answer that changed nothing gets no summary.
+
+Files are those that changed in the folder since the request began, so edits you make meanwhile are counted too. Jarvis only reads git for this, every few seconds and less often in a large repository.
+
 ### Two models on one job
 
 On substantial work, such as a design decision, a risky change or a hard bug, a second model joins: Codex when Claude leads, Claude when Codex does. Each forms its own view, the second challenges the plan (at most twice), the lead builds, and the second reviews the change once. You hear and see only one job. What you say meanwhile is passed to the lead at its next step, and stopping the work stops both.

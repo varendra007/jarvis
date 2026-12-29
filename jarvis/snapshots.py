@@ -39,9 +39,9 @@ def take(root):
         return git(root, "write-tree", index=spare)
 
 
-def changes(root, before, after):
-    """[(A, M, D or T, path from the top)] between two snapshots."""
-    found = names(root, "diff", "-z", "--name-status", *QUIET, before, after)
+def changes(root, before, *after):
+    """[(A, M, D or T, path from the top)] between two snapshots, or from one to the folder's tracked files."""
+    found = names(root, "diff", "-z", "--name-status", *QUIET, before, *after)
     return [(status, path) for status, path in zip(found[::2], found[1::2])]
 
 
