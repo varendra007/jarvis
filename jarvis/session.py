@@ -153,6 +153,11 @@ NEW_REQUEST = re.compile(r"^(?:(?:hey|jarvis)[\s,.]+)*(?:(?:can|could|will|would
                          r"how(?:'s| is| are| do)\b)", re.I)
 LONG_TALK = 15  # Words: nobody answers yes or no at this length without opening with one of them.
 TAKEN = "Got it, I'll take care of that. "
+STILL_ASKING = " Your approval is still waiting."
+
+
+class Aside(str):
+    """Something you said while a question waited: Jarvis's reply to it does not wait for that question."""
 
 
 def for_a_question(text):
@@ -969,6 +974,7 @@ class Session:
                 self.log("System", f"Sent to {agent.label}: {shown}")
         agent.busy = True
         agent.voice_turn = voice
+        agent.aside = isinstance(text, Aside)
         if focused and not internal:
             self.listening = self.followup = False
             self.stop_speech(clear=True)
@@ -1101,7 +1107,7 @@ class Session:
         primary = self.fleet.primary
         if primary.role != "brain" or self.requests[0].owner == primary.id:
             return False  # It is Jarvis that is asking, and cannot take anything else until answered.
-        self.dispatch(primary, said, voice=True)
+        self.dispatch(primary, Aside(said), voice=True)
         primary.log("Jarvis", TAKEN.strip())
         # A copy of the question still waiting its turn would have it asked twice.
         self.audio_queue = deque(job for job in self.audio_queue if not job[1])
@@ -1845,7 +1851,10 @@ class Session:
                 record = self.briefings.add(agent.label, agent.task or "", reply)
         if record and agent.role == "research":
             self.briefings.expect([record], reply)
-        if reply and agent.role == "research":
+        if reply and agent.aside and self.requests:
+            still = STILL_ASKING if isinstance(self.requests[0], Approval) else " My question still stands."
+            self.heads_up(reply + still)
+        elif reply and agent.role == "research":
             self.brief_later(reply)  # When you are not in the middle of saying something.
         elif reply:
             if agent.role in {"worker", "secretary"} and len(self.fleet) > 1:

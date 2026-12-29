@@ -75,6 +75,17 @@ class SaidWhileSomethingWaits(unittest.TestCase):
         self.assertIn("Got it", " ".join(self.session.spoken()))
         self.untouched()
 
+    def test_jarvis_replies_while_the_question_still_waits(self):
+        self.ask()
+        self.say("Jarvis, " + self.NOTE)
+        self.session.finish_speaking()
+        self.session.on_engine("delta", "I have noted it as task nine.", self.brain)
+        self.session.on_engine("done", None, self.brain)
+        self.session.finish_speaking()
+        heard = " ".join(self.session.spoken())
+        self.assertIn("I have noted it as task nine. Your approval is still waiting.", heard)
+        self.untouched()
+
     def test_a_note_typed_reaches_jarvis(self):
         self.ask()
         self.session.input(self.NOTE)

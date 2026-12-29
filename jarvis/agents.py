@@ -36,6 +36,7 @@ class Agent:
         self.engine = None
         self.ready = False
         self.busy = False
+        self.aside = False  # Its turn answers something said while a question waited.
         self.failed = False
         self.context = 0  # Tokens in the conversation at the last model call.
         self.notes = deque(maxlen=500)
