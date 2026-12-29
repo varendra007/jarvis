@@ -1,0 +1,23 @@
+# Security
+
+Jarvis runs coding agents, executes commands, can read your screen, can use your keyboard and mouse, can work your own Chrome where you are signed in, and can be reached from your phone. Treat it with the care you would give any tool with those powers.
+
+## Report a vulnerability
+
+Please do not open a public issue. Use **Security → Report a vulnerability** on the GitHub repository, and include what you did, what happened and what you expected. You should hear back within a week.
+
+Especially useful are ways to:
+
+- get something destructive done without a written approval;
+- make text from a web page, mail, message or window act as your instruction;
+- reach the phone service without pairing;
+- get a secret into a log, a notification or a saved file.
+
+## Known limits
+
+- Approvals are based on the text of a command. What a script or program does inside itself is not seen.
+- Jarvis does not recognise voices. Anyone near the microphone, or a video, can speak to it.
+- The keyboard and mouse gate matches app names and web addresses, so it can miss what it does not know.
+- Words in a web page or window could try to steer a model. Jarvis is told not to follow them, which is not a guarantee.
+
+The [guide](docs/GUIDE.md) describes each safeguard. Only the latest `main` is supported.

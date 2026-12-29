@@ -2,3 +2,6 @@
 __pycache__/
 .DS_Store
 .jarvis-git/
+.pytest_cache/
+.env
+*.log
