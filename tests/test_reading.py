@@ -221,7 +221,7 @@ class Unasked(unittest.TestCase):
     def test_codex_is_still_asked_about_other_changes(self):
         edit = {"path": "a.py", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-a\n+b\n"}
         for changes, more in (
-                ([{**edit, "kind": {"type": "delete"}}], {}), ([{**edit, "kind": {"type": "update", "move_path": "b"}}], {}),
+                ([{**edit, "kind": {"type": "delete"}}], {}), ([{**edit, "kind": {"type": "update", "move_path": "/etc/hosts"}}], {}),
                 ([{**edit, "diff": "@@ -1,2 +0,0 @@\n-a\n-b\n"}], {}), ([{**edit, "diff": ""}], {}),
                 ([{**edit, "path": ".git/config"}], {}), ([edit, {**edit, "path": "/etc/hosts"}], {}),
                 ([edit], {"grantRoot": "/usr"}), ([edit], {"availableDecisions": ["cancel"]}),

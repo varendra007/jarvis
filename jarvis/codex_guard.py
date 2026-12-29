@@ -57,8 +57,8 @@ def patch_changes(patch, cwd):
             found.append(f"Change who may answer for you: {name}")
         elif prefix == "*** Delete File: ":
             found.append(f"Delete {name}")
-        elif prefix == "*** Move to: ":
-            found.append(f"Move a file to {name}")
+        elif prefix == "*** Move to: " and os.path.exists(path):
+            found.append(f"Move a file over {name}")
         elif prefix == "*** Add File: " and writing.loses(path, "\n".join(line[1:] for line in body)):
             found.append(f"Write over {name}")
         elif prefix == "*** Update File: " and os.path.isfile(path) and engines.blanks(path, "\n".join(["@@", *body])):

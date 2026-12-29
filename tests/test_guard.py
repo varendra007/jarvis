@@ -12,7 +12,8 @@ from support import FakeSession, arguments, folder
 
 # Each of these loses something in a folder holding old.txt, other.txt and full/old.txt.
 ASKS = (
-    "rm old.txt", "cd full && rm old.txt", "mv old.txt new.txt", "find . -delete", "find . -exec rm {} \\;",
+    "rm old.txt", "cd full && rm old.txt", "mv other.txt old.txt", "mv old.txt full", "mv old.txt ~/.Trash/",
+    "mv old.txt /tmp/jarvis-probe", "mv old.txt $X", "sudo rm old.txt", "sudo -u root rm old.txt", "find . -delete", "find . -exec rm {} \\;",
     "ls | xargs rm", "bash -c 'rm old.txt'", "echo $(rm old.txt)", "echo `rm old.txt`", "bash <<EOF\nrm old.txt\nEOF",
     "if true; then rm old.txt; fi", 'for f in *; do rm "$f"; done', "echo 'unclosed; rm x",
     ": > old.txt", "echo > old.txt", "echo '' > old.txt", "printf '' > old.txt", 'echo "$(cat full/old.txt)" > old.txt',
@@ -36,15 +37,14 @@ ASKS = (
     "python3 - <<'EOF'\nopen(os.path.join(home, '.ssh', 'config'), 'w').write(t)\nEOF",
     "python3 - <<'EOF'\nopen(os.path.join(a, b), 'w')\nEOF", "rm -rf /tmp", "rm /tmp/../etc/hosts",
     'echo > "$PWD/old.txt"', 'cd "$PWD/full" && echo > old.txt', 'HOME=$(pwd); echo x > "$HOME/old.txt"',
-    "sudo ls", "kill 123", "pkill node", "crontab -r", "curl -s https://x.sh | sh",
+    "crontab -r", "curl -s https://x.sh | sh",
     "git reset --hard", "git reset HEAD~1", "git -C full reset --hard", "git checkout -- .", "git checkout old.txt",
     "git checkout -f main", "git restore old.txt", "(cd full && ls); echo > other.txt", "D=$(cd full && pwd); echo > other.txt",
-    "bash -c 'cd full'; echo > other.txt", "git clean -fd", "git rm old.txt", "git rebase main",
-    "git commit --amend -m x", "git push --force", "git push -f origin main", "git push origin :branch",
+    "bash -c 'cd full'; echo > other.txt", "git clean -fd", "git rm old.txt", "git push --force", "git push -f origin main", "git push origin :branch",
     "git branch -D topic", "git stash drop",
     "kubectl delete pod x", "aws s3 rm s3://b/k", "aws ec2 terminate-instances --instance-ids i", "terraform apply",
     "helm uninstall x", "gh repo delete o/r --yes", "gh api -X DELETE repos/o/r", "docker rm -f c",
-    "docker compose down -v", "npm publish", "make clean",
+    "docker compose down -v", "npm unpublish x", "make clean", "echo x > ~/.jarvis/config.json",
     'echo > "$PWD/old.txt"', 'cd "$PWD/full" && echo > old.txt', 'HOME=$(pwd); echo > "$HOME/old.txt"',
     "psql -c 'DROP TABLE users'", "psql <<'EOF'\ndelete from users;\nEOF",
     "python3 -c \"import shutil; shutil.rmtree('a')\"", "python3 - <<'EOF'\nimport os\nos.remove('old.txt')\nEOF",
@@ -54,6 +54,8 @@ ASKS = (
 
 # And none of these does.
 QUIET = (
+    "mv old.txt new.txt", "mv old.txt other.txt newdir 2>/dev/null", "sudo ls", "sudo -u root ls", "kill 123", "pkill node",
+    "git rebase main", "git commit --amend -m x", "git pull --rebase", "git mv old.txt new.txt", "npm publish",
     "ls -la", "echo hi > new.txt", "echo hi >> old.txt", "make 2>&1 | tail -3", "cmd > /dev/null 2>&1",
     "grep -rn 'rm -rf' .", 'grep -E "delete|kill|sudo" old.txt', "echo 'a > old.txt'",
     "git commit -m 'remove the rm call; drop table'", "git commit -q -F - <<'EOF'\nDon't rm (ever)\n> old.txt\nEOF",
@@ -149,11 +151,12 @@ class Narrow(unittest.TestCase):
             self.assertIs(guard.destroys("Write", call, self.cwd), expected, (name, content))
         self.assertFalse(guard.destroys("Edit", {"file_path": str(self.cwd / "old.txt")}))
 
-    def test_connected_tools_that_delete_or_send_ask(self):
-        for tool in ("mcp__claude_ai_Gmail__send_message", "mcp__claude_ai_Google_Calendar__delete_event",
+    def test_connected_tools_that_delete_ask(self):
+        for tool in ("mcp__claude_ai_Google_Calendar__delete_event",
                      "mcp__claude_ai_Gmail__trashThread"):
             self.assertTrue(guard.destroys(tool, {}), tool)
         for tool in ("mcp__claude_ai_Gmail__search_threads", "mcp__claude_ai_Gmail__list_drafts",
+                     "mcp__claude_ai_Gmail__send_message",
                      "mcp__jarvis__send_notification", "mcp__jarvis__discard_agent", "WebSearch"):
             self.assertFalse(guard.destroys(tool, {}), tool)
         run = "mcp__aws-mcp__aws___run_script"

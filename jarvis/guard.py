@@ -29,14 +29,13 @@ from jarvis.shellwords import Body, Word, tokens  # noqa: E402
 
 REASON = "Jarvis: this can destroy work."
 MATCHER = "Bash|PowerShell|Write|Edit|mcp__.*"
-# The phone's pairing decides who may answer for you, so changing it is asked about like anything destructive.
-PAIRING = re.compile(r"\.jarvis/+phone(?:-device)?\.json")
+# The phone's pairing and Jarvis's settings decide who may answer for you, so changing them is asked about like anything destructive.
+PAIRING = re.compile(r"\.jarvis/+(?:phone(?:-device)?|config)\.json")
 
 FRESH = "\0fresh"  # Stands for a folder or file made by mktemp in this command: nothing of yours is in it.
 UNKNOWN = "\0unknown"  # A path that cannot be worked out from the command.
 
-ALWAYS = {"rm", "rmdir", "unlink", "shred", "srm", "trash", "mv", "truncate", "sudo", "doas", "killall",
-          "pkill", "shutdown", "reboot", "eval", "remove-item"}
+ALWAYS = {"rm", "rmdir", "unlink", "shred", "srm", "trash", "truncate", "shutdown", "reboot", "eval", "remove-item"}
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 INTERPRETERS = re.compile(r"^(?:python[\d.]*|node|ruby|perl|deno|bun)$")
 CLOUD = {"kubectl", "helm", "terraform", "aws", "gcloud", "az", "gh", "docker", "podman", "gsutil"}
@@ -61,7 +60,7 @@ CODE_WRITES = re.compile(rf"(?:\bopen\(\s*(?P<open>{ARGUMENT}),\s*(?:mode\s*=\s*
                          r"(?<![\w.\])])(?P<name>[A-Za-z_]\w*)\.write_(?:text|bytes)\(|"
                          r"(?P<other>\.write_(?:text|bytes)\())")
 CLOUD_CODE = re.compile(r"\b(?:delete|terminate|destroy|purge|deregister|remove)_\w+\s*\(")
-TOOL_REMOVES = {"delete", "remove", "trash", "destroy", "drop", "purge", "terminate", "discard", "wipe", "send"}
+TOOL_REMOVES = {"delete", "remove", "trash", "destroy", "drop", "purge", "terminate", "discard", "wipe"}
 TOOL_READS = {"get", "list", "search", "read", "describe", "find", "fetch", "view", "show"}
 REDIRECTS = {">", ">|", "&>"}
 SEPARATORS = {";", "&", "&&", "||", "|", "|&", "(", ")", "\n", ";;"}
@@ -219,11 +218,13 @@ class Shell:
             if re.match(r"[A-Za-z_]\w*\+?=", first):
                 self.assign(words.pop(0))
             elif first in {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time", "nohup",
-                           "command", "builtin", "exec", "nice", "env", "stdbuf", "timeout", "xargs", "export"}:
+                           "command", "builtin", "exec", "nice", "env", "stdbuf", "timeout", "xargs", "export",
+                           "sudo", "doas"}:
                 words.pop(0)
                 while words and (words[0].startswith("-") or first == "timeout" and words[0][:1].isdigit()):
                     option = words.pop(0)
-                    if first == "xargs" and option in {"-I", "-n", "-P", "-L", "-J"} and words:
+                    if words and option in {"xargs": {"-I", "-n", "-P", "-L", "-J"}, "doas": {"-u", "-C"},
+                                            "sudo": {"-u", "-g", "-h", "-p", "-C", "-U", "-D", "-R", "-T"}}.get(first, ()):
                         words.pop(0)
             else:
                 break
@@ -250,8 +251,8 @@ class Shell:
             return False  # Clearing up its own temporary files.
         if name in ALWAYS or name.startswith("mkfs"):
             return True
-        if name == "kill":
-            return "-0" not in args and "-l" not in args
+        if name == "mv":
+            return self.moves_away(args, plain, flags, short)
         if name == "crontab":
             return "r" in short
         if name in {"docker", "docker-compose"} and "down" in plain and ("v" in short or "--volumes" in flags):
@@ -325,7 +326,7 @@ class Shell:
             return any(REMOVES.match(arg) for arg in plain)
         if name in DATABASES:
             return any(SQL.search(item) for item in [*args, *bodies])
-        if name in {"npm", "yarn", "pnpm"} and {"publish", "unpublish"} & set(plain[:1]):
+        if name in {"npm", "yarn", "pnpm"} and "unpublish" in plain[:1]:
             return True
         if name in {"make", "cargo", "gradle", "gradlew", "mvn", "npm", "yarn", "pnpm"}:
             return "clean" in plain
@@ -428,6 +429,18 @@ class Shell:
                 return True
         return False
 
+    def moves_away(self, args, plain, flags, short):
+        """Moving loses something when it lands on a file, or puts things where they are thrown away."""
+        folder = next((args[position + 1] for position, arg in enumerate(args[:-1]) if arg == "-t"), None)
+        sources, target = (plain, folder) if folder else (plain[:-1], plain[-1] if plain else "")
+        path = self.path(target)
+        if path not in (FRESH, UNKNOWN) and (path.startswith("/dev/") or "/.Trash" in path):
+            return True
+        if (path == FRESH or path != UNKNOWN and writing.passing(path, self.project)) \
+                and not all(self.disposable(source) for source in sources):
+            return True
+        return self.copy("mv", args, [*[item for item in sources if item != folder], target], flags, short)
+
     def copy(self, name, args, plain, flags, short):
         if name == "rsync":
             if any(flag.startswith("--delete") or flag.startswith("--remove") for flag in flags):
@@ -489,7 +502,7 @@ class Shell:
         flags = {arg for arg in rest if arg.startswith("-")}
         short = "".join(flag[1:] for flag in flags if not flag.startswith("--"))
         plain = [arg for arg in rest if not arg.startswith("-")]
-        if verb in {"rebase", "filter-branch", "filter-repo", "update-ref", "mv"}:
+        if verb in {"filter-branch", "filter-repo", "update-ref"}:
             return True
         if verb == "rm":
             return "--cached" not in flags and "n" not in short
@@ -514,8 +527,6 @@ class Shell:
             # Git itself refuses to switch branches over your changes; naming files throws changes away.
             return len(plain) > 1 or bool(plain) and (
                 folder in (FRESH, UNKNOWN) or os.path.exists(os.path.join(folder, plain[0])))
-        if verb == "commit":
-            return "--amend" in flags
         if verb == "push":
             return bool({"--force", "--delete", "--mirror", "--prune"} & flags or set(short) & set("fd")
                         or any(flag.startswith("--force") for flag in flags)
@@ -535,8 +546,6 @@ class Shell:
             return first == "remove"
         if verb == "remote":
             return first in {"remove", "rm"}
-        if verb == "pull":
-            return "--rebase" in flags or "r" in short
         return False
 
 

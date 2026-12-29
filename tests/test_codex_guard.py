@@ -43,7 +43,7 @@ class WhatDestroys(unittest.TestCase):
     def test_patches(self):
         for lines in (["*** Delete File: kept.txt"], ["*** Add File: kept.txt", "+"],
                       ["*** Update File: kept.txt", "@@", "-mine"],
-                      ["*** Update File: kept.txt", "*** Move to: other.txt"]):
+                      ["*** Update File: kept.txt", "*** Move to: /etc/hosts"]):
             self.assertIsNotNone(self.asked("apply_patch", patch(*lines)), lines)
         self.assertIsNone(self.asked("apply_patch", patch("*** Add File: new.txt", "+x")))
         self.assertIsNone(self.asked("apply_patch", patch("*** Add File: kept.txt", "+yours")))

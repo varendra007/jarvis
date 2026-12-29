@@ -31,6 +31,11 @@ class FakeSession(Session):
     def speech_pause(self):
         return self.pause
 
+    few = False  # Most tests are about how a request is put and answered, so every one is put.
+
+    def asks_everything(self):
+        return not self.few
+
     def __init__(self, args=None):
         self.sent = {}
         self.launched = []

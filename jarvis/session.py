@@ -9,7 +9,7 @@ import unicodedata
 from collections import deque
 from pathlib import Path
 
-from . import audio, commands, consent, handsfree, mac
+from . import audio, commands, consent, guard, handsfree, mac
 from .agents import Agent, Fleet
 from .brain import Brain, with_rules
 from .briefing import LONGEST, Briefings, from_report, headline, pieces
@@ -29,6 +29,7 @@ from .research import Research
 from .schedule import Schedule
 from .screensaver import ASK as MUSIC_QUESTION, ScreenSaver
 from .speech import SpokenReply, gist, plain
+from .talks import Talks
 from .undo import Undo
 from .usage import Ledger
 from .workspaces import Workspaces
@@ -246,6 +247,7 @@ class Session:
         self.ledger = Ledger()
         self.progress = Progress(self)
         self.pairs = Pairs(self)
+        self.talks = Talks(self)
         self.undo = Undo(self)
         self.research = Research(self)
         self.schedule = Schedule(self)
@@ -1000,6 +1002,7 @@ class Session:
         focused = agent is self.fleet.focused
         if agent.role == "brain":
             self.mind.proposal = None  # A new turn moves the conversation on.
+        agent.doing = text if isinstance(text, Step) else None
         internal = isinstance(text, Step)  # Part of working on something, not a request of yours.
         shown = text.shown if internal else text
         voiced = text.voiced if internal else True
@@ -1098,15 +1101,41 @@ class Session:
         if self.alerter and self.config.read("config.json", {}).get("notifications", True) is not False:
             self.alerter(text)
 
+    def asks_everything(self):
+        """Whether every request is put to you, as with ``--permission-mode manual``, and not only the few
+        that lose something or take the mouse."""
+        return self.args.demo or getattr(self.args, "permission_mode", "auto") == "manual"
+
+    def loses(self, request, cwd):
+        """Whether what is asked deletes, or writes over, something hard to get back."""
+        if request.title == "Run a command":
+            return guard.destroys("Bash", {"command": request.details}, cwd)
+        if request.title in {"Use Bash", "Grant permissions", "Network access"}:
+            return False  # The engine has judged the first already; the others lose nothing themselves.
+        return consent.destructive(request.title, request.details, cwd=cwd)
+
+    def go_ahead(self, request, asker):
+        """Answer a request that you need not hear about, and keep a line of it on screen."""
+        agent = asker or self.fleet.primary
+        allow = request.can_allow
+        said = "Went ahead" if allow else "Declined, because it can't be allowed from here"
+        agent.log("System", f"{said} · {request.title}: {str(request.details)[:200]}")
+        self.try_engine(lambda: request.respond(allow), agent)
+
     def add_request(self, request):
+        asker = self.fleet.get(request.owner)
+        if isinstance(request, Approval):
+            cwd = asker.cwd if asker else self.args.cwd
+            if not request.destructive:
+                request.destructive = (consent.destructive(request.title, request.details, cwd=cwd)
+                                       if self.asks_everything() else self.loses(request, cwd))
+            if not (request.destructive or request.always or self.asks_everything()):
+                self.go_ahead(request, asker)
+                return
+            # A delete needs your hand already, and the mouse a plain yes.
+            request.leaving = request.leaving or consent.leaves(request.title, request.details)
         if self.mic_test:
             self.toggle_mic_test()
-        asker = self.fleet.get(request.owner)
-        if isinstance(request, Approval) and not request.destructive:
-            request.destructive = consent.destructive(request.title, request.details,
-                                                      cwd=asker.cwd if asker else self.args.cwd)
-        if isinstance(request, Approval):
-            request.leaving = request.leaving or consent.leaves(request.title, request.details)
         self.screensaver.interrupted()
         first = not self.requests
         self.requests.append(request)
@@ -1900,6 +1929,9 @@ class Session:
         if self.research.turn_done(agent):
             self.capture()
             return
+        if self.talks.turn_done(agent):  # One agent asked another, or answered.
+            self.capture()
+            return
         if self.pairs.turn_done(agent):  # One step of two models working together, not news yet.
             if not agent.busy:
                 if agent.pending_prompts:
@@ -2015,6 +2047,7 @@ class Session:
             if agent.role == "partner":
                 agent.log("Engine", f"Engine exited ({data}).")
                 self.research.gone(agent)
+                self.talks.gone(agent)
                 self.pairs.gone(agent)
                 return
             if agent.role == "research":
@@ -2024,6 +2057,7 @@ class Session:
                 self.capture(force=True)
                 return
             self.conductor.unsent(agent, "stopped unexpectedly")
+            self.talks.gone(agent)
             self.pairs.gone(agent)
             self.progress.drop(agent)
             if agent.role == "worker":
@@ -2089,6 +2123,7 @@ class Session:
         self.keep_conversing(now)
         self.pump_announcements()
         self.pairs.update()
+        self.talks.update()
         self.hands.update()
         self.phone.update()
         self.research.update()

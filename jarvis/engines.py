@@ -31,6 +31,7 @@ class Approval:
     owner: object = None  # Agent id, set when the request joins the shared queue.
     destructive: bool = False  # Approved in writing only, never by voice.
     leaving: bool = False  # Sends something off this Mac: a spoken yes counts only after the name.
+    always: bool = False  # Put to you whatever else goes ahead unasked, such as taking the mouse.
     note: str = ""  # What you said along with your answer, set before ``respond``.
     delivered: bool = False  # Set by ``respond`` when it passed the note on itself.
     remarks: list = field(default_factory=list)  # Said about this one so far. It goes with your decision.
@@ -508,12 +509,11 @@ class Codex(Engine):
             for change in item.get("changes", []):  # Adding over a file, or moving onto one, overwrites it.
                 kind = change.get("kind")
                 kind = kind if isinstance(kind, dict) else {"type": kind}
-                if kind.get("move_path") or (kind.get("type") == "add"
-                                             and os.path.exists(os.path.join(self.cwd, change["path"]))):
+                lands = kind.get("move_path") or (change["path"] if kind.get("type") == "add" else "")
+                if lands and os.path.exists(os.path.join(self.cwd, lands)):
                     destructive = True
-            destructive = destructive or bool(params.get("grantRoot"))  # Wider access for what follows.
             # Ordinary writing and editing needs no answer, outside the sandbox's folders too.
-            if (can_allow and not destructive and not self.options.read_only
+            if (can_allow and not destructive and not self.options.read_only and not params.get("grantRoot")
                     and plain_changes(item.get("changes", []), self.cwd)):
                 self.emit("activity", "Writing without asking: " + ", ".join(paths))
                 self.send({"id": key, "result": {"decision": "accept"}})
@@ -775,7 +775,8 @@ class Claude(Engine):
             respond(True)
             return
         approval = Approval(key, f"Use {tool}", describe(details or payload), respond,
-                            approval_question(description or request.get("reason"), fallback), destructive=destructive)
+                            approval_question(description or request.get("reason"), fallback), destructive=destructive,
+                            always=why in ("rule", "hook"))  # Your own settings ask for it.
         self.emit("approval", approval)
 
 

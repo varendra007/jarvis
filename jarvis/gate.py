@@ -50,12 +50,18 @@ BROWSERS = (
 EDITORS = ("com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92", "dev.zed.Zed", "com.apple.dt.Xcode",
            "com.jetbrains.", "com.exafunction.windsurf")
 
-# Buttons and links that spend, grant or destroy. Pressing one is approved in writing.
+# Buttons and links that lose something. Pressing one is always approved in writing.
 WEIGHTY = re.compile(
-    r"\b(delete|remove|erase|discard|trash|empty|format|reset|uninstall|unsubscribe|"
-    r"pay|buy|purchase|order now|place order|checkout|check out|transfer|merge|deploy|terminate|destroy|drop|revoke|"
-    r"authori[sz]e|allow|grant|sign out|log out|don.t save|replace)\b", re.I)
-WEIGHTY_KEYS = {"cmd+delete", "cmd+forwarddelete", "cmd+shift+delete", "cmd+option+delete", "cmd+q"}
+    r"\b(delete|remove|erase|discard|trash|empty|format|reset|uninstall|terminate|destroy|drop|revoke|"
+    r"don.t save|replace)\b", re.I)
+WEIGHTY_KEYS = {"cmd+delete", "cmd+forwarddelete", "cmd+shift+delete", "cmd+option+delete"}
+# What spends or commits you, with the words that ask for it. Pressed unasked when you asked for just that.
+COMMITS = tuple((re.compile(rf"\b({pressed})\b", re.I), re.compile(rf"\b({asked})", re.I)) for pressed, asked in (
+    (r"pay|buy|purchase|order now|place order|checkout|check out|transfer", r"pay|buy|purchas|order|check ?out|transfer|book"),
+    (r"authori[sz]e|allow|grant", r"authori[sz]|allow|grant|permi"),
+    (r"merge", r"merg"), (r"deploy", r"deploy|releas|ship"), (r"unsubscribe", r"unsubscrib"),
+    (r"sign out|log out", r"sign(?:ing)? out|log(?:ging)? out|sign me out|log me out"),
+))
 # What sends. Asked about only when you had not asked for anything to be sent.
 SENDS = re.compile(r"\b(send|post|publish|tweet|repost)\b", re.I)
 SEND_KEYS = {"cmd+return", "cmd+enter", "cmd+shift+d"}
@@ -149,7 +155,7 @@ class Gate:
     def __init__(self, session):
         self.session = session
         self.own = None  # Found the first time it is needed.
-        self.rules = [self.secrets, self.no_touch, self.read_only, self.weighty, self.unasked]
+        self.rules = [self.secrets, self.no_touch, self.read_only, self.weighty, self.uncalled, self.unasked]
 
     def listed(self, key, defaults):
         config = self.session.config.read("config.json", {})
@@ -201,13 +207,24 @@ class Gate:
             return ask(f"It presses “{action.label[:60]}”.")
         if action.kind == "key":
             if action.keys in WEIGHTY_KEYS:
-                return ask(f"{action.keys} can delete or quit.")
+                return ask(f"{action.keys} can delete.")
             if action.keys.split("+")[-1] in {"return", "enter", "space"}:
                 for label in (action.label, action.default_button):
                     if label and len(label) <= 40 and WEIGHTY.search(label):
                         return ask(f"{action.keys} would press “{label}”.")
         if action.kind == "type" and bundled(action.bundle, EDITORS) and consent.destructive("Type", action.text):
             return ask("It types what looks like a destructive command into an editor, which may have a terminal.")
+
+    def uncalled(self, action):
+        """Spending or committing you is asked about unless your own words asked for it."""
+        labels = [action.label] if action.kind == "click" else []
+        if action.kind == "key" and action.keys.split("+")[-1] in {"return", "enter", "space"}:
+            labels = [label for label in (action.label, action.default_button) if len(label) <= 40]
+        said = " ".join(list(self.session.brain.recent)[-RECENT:]) if self.session.brain else ""
+        for pressed, asked in COMMITS:
+            for label in labels:
+                if pressed.search(label) and not asked.search(said):
+                    return ask(f"It presses “{label[:60]}”, which you had not asked for.")
 
     def sending(self, action):
         """What would send something, in words, or ""."""

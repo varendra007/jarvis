@@ -42,6 +42,7 @@ class Controlling(unittest.TestCase):
     def setUp(self):
         self.session = FakeSession(arguments(engine=None, brain=True, cwd=folder(self), home=folder(self)))
         self.addCleanup(self.session.close)
+        self.session.few = True
         self.session.in_background = lambda run: run()
         self.session.gate.own = {"com.example.host"}
         self.desk = self.session.hands.run = Desk()
@@ -55,25 +56,41 @@ class Controlling(unittest.TestCase):
     def said(self, call):
         return call.content[0]["text"] if call.done.is_set() else None
 
-    def must_ask(self):
-        self.session.config.write("config.json", {"control": "ask"})
-
     def grant(self):
         call = self.use("take_control", reason="Make a note.")
+        self.assertIsNone(self.said(call))
+        self.session.finish_speaking()
+        self.session.decide(True)
         self.assertIn("You have the keyboard and mouse", self.said(call))
         self.assertFalse(self.session.requests)
 
-    def test_your_request_is_enough_to_take_them(self):
+    def test_one_yes_covers_the_whole_task(self):
         self.grant()
         self.assertTrue(self.session.hands.granted)
+        self.assertIn("already have them", self.said(self.use("take_control", reason="Make another.")))
+        self.assertFalse(self.session.requests)
+        self.use("release_control")
+        self.assertIsNone(self.said(self.use("take_control", reason="Start something else.")))
+        self.assertEqual(len(self.session.requests), 1)
+
+    def test_a_spoken_yes_gives_them(self):
+        call = self.use("take_control", reason="Make a note.")
+        self.session.front_changed_at = float("-inf")
+        self.session.finish_speaking()
+        self.session.utterance("yes", confidence=0.95)
+        self.assertIn("You have the keyboard and mouse", self.said(call))
+
+    def test_you_can_choose_never_to_be_asked(self):
+        self.session.config.write("config.json", {"control": "on"})
+        self.assertIn("You have the keyboard and mouse", self.said(self.use("take_control", reason="Make a note.")))
+        self.assertFalse(self.session.requests)
 
     def test_nothing_is_taken_while_the_screen_is_locked(self):
         self.session.screen_locked = True
         self.assertIn("locked", self.said(self.use("take_control", reason="x")))
         self.assertFalse(self.session.hands.granted)
 
-    def test_you_can_still_choose_to_be_asked_first(self):
-        self.must_ask()
+    def test_you_are_asked_before_they_are_taken(self):
         call = self.use("take_control", reason="Make a note.")
         self.assertIsNone(self.said(call))
         request = self.session.requests[0]
@@ -89,7 +106,6 @@ class Controlling(unittest.TestCase):
         self.assertEqual(self.desk.requests, [])
 
     def test_saying_no_leaves_them_with_you(self):
-        self.must_ask()
         call = self.use("take_control", reason="tidy up")
         self.session.finish_speaking()
         self.session.decide(False)
@@ -198,7 +214,8 @@ class Controlling(unittest.TestCase):
         self.assertIn("do not ask again", self.said(call))
         self.assertFalse(self.session.requests)
         self.session.brain.message("carry on please")
-        self.assertIn("You have the keyboard and mouse", self.said(self.use("take_control", reason="carry on")))
+        self.assertIsNone(self.said(self.use("take_control", reason="carry on")))
+        self.assertEqual(len(self.session.requests), 1)
 
     def test_stopping_drops_a_question_about_deleting(self):
         self.grant()
@@ -216,7 +233,6 @@ class Controlling(unittest.TestCase):
         self.assertFalse(self.session.hands.granted)
 
     def test_stopping_while_you_are_asked_drops_the_question(self):
-        self.must_ask()
         call = self.use("take_control", reason="tidy up")
         self.session.utterance("Jarvis, stop", confidence=0.95)
         self.assertFalse(self.session.requests)

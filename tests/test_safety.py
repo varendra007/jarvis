@@ -200,7 +200,7 @@ class Written(Base):
         self.assertFalse(consent.destructive("Use Write", content("new.md"), cwd=self.cwd))
         self.assertFalse(consent.destructive("Use Edit", content("old.md"), cwd=self.cwd))
         self.assertTrue(consent.destructive("Grant permissions", "{}"))
-        self.assertTrue(consent.destructive("Use mcp__claude_ai_Gmail__send_message", "{}"))
+        self.assertFalse(consent.destructive("Use mcp__claude_ai_Gmail__send_message", "{}"))
         self.assertFalse(consent.destructive("Use WebSearch", "{}"))
 
     def test_no_voice_approves_it(self):
@@ -225,8 +225,8 @@ class Written(Base):
             press()
             self.assertEqual(self.decisions, [True])
 
-    def test_merging_and_deleting_an_agents_copy_need_writing(self):
-        for command in ("/merge Nova", "/discard Nova"):
+    def test_deleting_an_agents_copy_needs_writing(self):
+        for command in ("/discard Nova",):
             self.setUp()
             root = repository(self)
             self.session.conductor.spawn(root)

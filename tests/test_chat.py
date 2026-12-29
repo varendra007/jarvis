@@ -51,6 +51,7 @@ class Conversing(unittest.TestCase):
         self.addCleanup(self.session.close)
         self.session.in_background = lambda run: run()
         self.phone = self.session.hands.run = Phone()
+        self.session.config.write("config.json", {"control": "on"})  # Asking for them has tests of its own.
         self.opened = []
         mock.patch("jarvis.mac.run", lambda command, **_: self.opened.append(command[-1])).start()
         mock.patch("jarvis.chat.time.sleep").start()

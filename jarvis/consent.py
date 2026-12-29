@@ -137,7 +137,7 @@ DESTRUCTIVE = tuple(re.compile(pattern, re.I) for pattern in (
     r"(?<![\w.-])eval(?![\w-])|\bbase64\s+(?:-d|-D|--decode)\b|\|\s*(?:ba|z)?sh\b",
 ))
 # Tools from connected services that remove or send something.
-DESTRUCTIVE_TOOL = re.compile(r"^Use mcp__.*(?:delete|remove|trash|destroy|drop|purge|terminate|discard|wipe|send)",
+DESTRUCTIVE_TOOL = re.compile(r"^Use mcp__.*(?:delete|remove|trash|destroy|drop|purge|terminate|discard|wipe)",
                               re.I)
 
 

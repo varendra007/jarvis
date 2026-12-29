@@ -296,6 +296,7 @@ class Conductor:
         self.session.remove_requests(agent)
         self.session.progress.drop(agent)
         self.unsent(agent)
+        self.session.talks.gone(agent)
         self.session.pairs.gone(agent)
         self.fleet.remove(agent)
         self.session.log("System", f"{agent.label} stopped.")
@@ -350,6 +351,8 @@ class Conductor:
         if agent.demo_at:
             agent.demo_at = 0.0
             self.session.on_engine("done", None, agent)
+        elif self.session.talks.cancel(agent):
+            pass  # It was only waiting for an answer.
         elif agent.busy and agent.engine:
             agent.silence_output = True
             self.session.try_engine(agent.engine.interrupt, agent)
@@ -399,7 +402,7 @@ class Conductor:
         self.confirm(("merge", worktree.path), f"Merge {label} into {target}",
                      f"{worktree.repo}\n\n{summary}\n\nAnything uncommitted is committed on {worktree.branch} first. "
                      f"The copy is then removed and {label} is closed.",
-                     f"Can I merge {label}'s work into {target}?", perform, destructive=True)
+                     f"Can I merge {label}'s work into {target}?", perform)
 
     def discard(self, name):
         label, worktree, agent, record = self.copy_of(name)
@@ -420,6 +423,7 @@ class Conductor:
         if agent:
             self.session.remove_requests(agent)
             self.session.progress.drop(agent)
+            self.session.talks.gone(agent)
             self.session.pairs.gone(agent)
             self.fleet.remove(agent)
         worktree.remove(force=force)
