@@ -66,7 +66,7 @@ Only one agent writes to a checkout. A second agent in the same git repository g
 
 ### While it works
 
-You deal with Jarvis, not with the steps behind it. It says what it is doing as each stage begins, and says it is still on it after a quiet minute, less often the longer that lasts. Once three pieces of work of a kind have finished, it also says how long that kind has usually taken. Ask **how's it going** or **how long** at any time; the answer comes from Jarvis itself and uses no tokens. **Be quiet** keeps the updates on screen only, and so does music while it plays.
+You deal with Jarvis, not with the steps behind it. It says what it is doing as each stage begins, and only after ten quiet minutes says, in one line for everything under way, that it is still on it (then every half hour). Time spent waiting for your answer is not counted. On a screen at least 90 × 30 each agent has its own row: what it is doing and for how long. Once three pieces of work of a kind have finished, it also says how long that kind has usually taken. Ask **how's it going** or **how long** at any time; the answer comes from Jarvis itself and uses no tokens. **Be quiet** keeps the updates on screen only, and so does music while it plays.
 
 ### Two models on one job
 

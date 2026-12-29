@@ -11,8 +11,9 @@ import uuid
 from collections import deque
 from dataclasses import dataclass, field
 
-FIRST_WORD = 60  # Quiet seconds before the first "still on it".
-LONGEST_WAIT = 240  # The pause doubles each time, up to this.
+FIRST_WORD = 600  # Quiet seconds before the first spoken "still on it": the screen shows the rest.
+LONGEST_WAIT = 1800  # And between later ones.
+BELIEVABLE = 4 * 3600  # Older records counted the hours spent waiting for you; those are left out.
 MEASURED = 3  # Finished pieces of work needed before a time is mentioned.
 KEPT = 100
 MEASURES = "measures.json"
@@ -58,11 +59,15 @@ class Job:
     workspace: str
     started: float
     said_at: float
+    waited: float = 0.0  # Seconds held up by a request for you, which are not work.
+    seen: float = 0.0
     stage: str = "work"
-    wait: float = FIRST_WORD
     steps: list = field(default_factory=list)  # Those already over.
     since: float = 0.0  # When the current step began.
     tokens: dict = field(default_factory=dict)  # Used in the current step.
+
+    def elapsed(self, now):
+        return now - self.started - self.waited
 
     def close(self, now):
         """File the current step, unless nothing happened in it."""
@@ -78,12 +83,15 @@ class Progress:
         self.session = session
         self.jobs = {}  # By the id of the agent doing the work.
         self.line = ""  # The update waiting to be spoken; a newer one replaces it.
+        self.wait = FIRST_WORD
         self.done = {}  # By agent id: (memory, measure) of the last job, until your next request to it.
 
     def start(self, agent, kind="solo"):
         if agent.id not in self.jobs:
             now = time.monotonic()
-            self.jobs[agent.id] = Job(agent, kind, agent.workspace, now, now)
+            if not self.jobs:
+                self.wait = FIRST_WORD
+            self.jobs[agent.id] = Job(agent, kind, agent.workspace, now, now, seen=now)
 
     def drop(self, agent):
         if self.jobs.pop(agent.id, None) and not self.jobs:
@@ -96,11 +104,11 @@ class Progress:
             return
         memory = self.session.memory_for(agent.mode)
         memory.write("durations.json", [*memory.read("durations.json", []), {
-            "workspace": job.workspace, "kind": job.kind, "seconds": round(time.monotonic() - job.started)}][-KEPT:])
+            "workspace": job.workspace, "kind": job.kind, "seconds": round(job.elapsed(time.monotonic()))}][-KEPT:])
         now = time.monotonic()
         job.close(now)
         measure = {"id": uuid.uuid4().hex, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "agent": agent.label,
-                   "workspace": job.workspace, "kind": job.kind, "seconds": round(now - job.started),
+                   "workspace": job.workspace, "kind": job.kind, "seconds": round(job.elapsed(now)),
                    "steps": job.steps, "review": review or "none", "corrected": False}
         memory.write(MEASURES, [*memory.read(MEASURES, []), measure][-KEPT:])
         self.done[agent.id] = (memory, measure["id"])
@@ -142,7 +150,7 @@ class Progress:
 
     def usual(self, workspace, kind):
         """How long this kind of work has taken, in seconds, or None with too little to go by."""
-        past = self.session.memory.read("durations.json", [])
+        past = [item for item in self.session.memory.read("durations.json", []) if item["seconds"] < BELIEVABLE]
         same = [item["seconds"] for item in past if item["kind"] == kind]
         here = [item["seconds"] for item in past if item["kind"] == kind and item["workspace"] == workspace]
         found = here if len(here) >= MEASURED else same
@@ -158,14 +166,14 @@ class Progress:
         if not job or job.stage == stage:
             return
         job.close(time.monotonic())
-        job.stage, job.wait = stage, FIRST_WORD
+        job.stage = stage
         line = STAGES.get(stage)
         if line and stage == "think":
             if self.session.fleet.primary.busy:
                 return  # Jarvis is answering you, and says what happens next itself.
             line = " ".join(filter(None, [line, self.forecast(agent)]))
         if line:
-            self.tell(job, line)
+            self.tell([job], self.place(job) + line)
 
     def doing(self, job):
         if job.stage in DOING:
@@ -177,9 +185,9 @@ class Progress:
         """Which piece of work, when there is more than one to mix up."""
         return f"On {job.workspace}: " if len(self.jobs) > 1 and job.workspace else ""
 
-    def tell(self, job, line):
-        line = self.place(job) + line
-        job.said_at = time.monotonic()
+    def tell(self, jobs, line):
+        for job in jobs:
+            job.said_at = time.monotonic()
         session = self.session
         session.fleet.primary.log("Jarvis", line)
         if session.mind.hushed() or session.screensaver.playing:  # Shown, without talking over your music.
@@ -194,21 +202,29 @@ class Progress:
         self.line = ""
 
     def update(self):
+        """One line for everything under way, and only after a long quiet."""
         session = self.session
+        now = time.monotonic()
+        asking = {request.owner for request in session.requests}
+        for job in self.jobs.values():
+            if job.agent.id in asking:
+                job.waited += now - job.seen
+            job.seen = now
         if not self.jobs or session.requests or session.fleet.primary.busy or session.talking:
             return
-        now = time.monotonic()
-        for job in list(self.jobs.values()):
-            if job.agent is session.fleet.focused and job.agent.turn_voice_replies == "verbose":
-                continue  # Its own words are being read out.
-            if now - job.said_at < job.wait:
-                continue
-            line = f"Still {self.doing(job)}, {lasting(now - job.started)} in."
+        jobs = [job for job in self.jobs.values()  # One whose own words are being read out needs no line.
+                if not (job.agent is session.fleet.focused and job.agent.turn_voice_replies == "verbose")]
+        if not jobs or now - max(job.said_at for job in jobs) < self.wait:
+            return
+        lines = []
+        for job in jobs:
+            line = f"Still {self.doing(job)}, {lasting(job.elapsed(now))} in."
             usual = self.usual(job.workspace, job.kind)
-            if usual and now - job.started > usual * 1.5:
+            if usual and job.elapsed(now) > usual * 1.5:
                 line += " That's longer than usual."
-            job.wait = min(job.wait * 2, LONGEST_WAIT)
-            self.tell(job, line)
+            lines.append(self.place(job) + line)
+        self.wait = LONGEST_WAIT
+        self.tell(jobs, " ".join(lines))
 
     def report(self):
         """The answer to "how's it going?", or "" when nothing is being worked on."""
@@ -216,7 +232,7 @@ class Progress:
         lines = []
         for job in self.jobs.values():
             usual = self.usual(job.workspace, job.kind)
-            line = f"{self.place(job)}I'm {self.doing(job)}, {lasting(now - job.started)} in."
+            line = f"{self.place(job)}I'm {self.doing(job)}, {lasting(job.elapsed(now))} in."
             if any(request.owner == job.agent.id for request in self.session.requests):
                 line = f"{self.place(job)}I'm waiting for your answer before I can go on."
             elif usual:

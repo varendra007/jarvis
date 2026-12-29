@@ -979,7 +979,7 @@ class Phone:
         }
         if job:
             view["doing"] = session.progress.doing(job)
-            view["elapsed"] = int(time.monotonic() - job.started)
+            view["elapsed"] = int(job.elapsed(time.monotonic()))
             usual = session.progress.usual(job.workspace, job.kind)
             if usual:
                 view["usual"] = int(usual)

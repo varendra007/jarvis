@@ -184,6 +184,30 @@ class Terminal:
             self.put(y, x, text, "tag" if focused else tone, focused)
             x += cells(text) + 3
 
+    def board(self, y, x, width, agents):
+        """A line for each agent: who, where, what it is doing and for how long."""
+        state = self.session
+        now = time.monotonic()
+        for row, agent in enumerate(agents):
+            status = state.conductor.state(agent)
+            job = state.progress.jobs.get(agent.id)
+            doing, tone = status, "dim"
+            if status == "waiting for you":
+                mark, tone, doing = "▲", "statea", "needs your answer"
+            elif status == "offline":
+                mark, tone = "✕", "statea"
+            elif job:
+                mark, tone = "●", "statev"
+                doing = f"{state.progress.doing(job)} · {max(1, round(job.elapsed(now) / 60))} min"
+            else:
+                mark = "○"
+            focused = agent is state.fleet.focused
+            name = f"{mark} {agent.label}"
+            self.put(y + row, x, name, "tag" if focused else tone, focused)
+            where = clip(agent.workspace or "", 22)
+            self.put(y + row, x + 14, where, "dim", limit=width - 14)
+            self.put(y + row, x + 38, doing, tone, limit=width - 38)
+
     def stage_status(self, approval, question, label):
         state = self.session
         notice = self.notice[1] if self.notice and self.same(self.notice[0], self.prompt()) else ""
@@ -311,10 +335,13 @@ class Terminal:
         self.put(1, max(left + 17, right - len(clock) - len(header) - 3), header, "tag", limit=right - left - 27)
         folder = state.args.cwd if focused.role in {"solo", "brain", "secretary"} else focused.cwd
         self.put(2, left + 1, "⌂  " + str(folder), "dim", limit=right - left - 2)
-        if len(state.fleet) > 1:
-            self.strip(3, left + 1, right - left - 1)
-
         top, bottom = 4, h - 7
+        workers = [agent for agent in state.fleet.visible() if agent.id != state.fleet.primary_id]
+        if workers and h >= 30 and w >= 90:
+            self.board(3, left + 1, right - left - 1, workers)
+            top = 3 + len(workers)
+        elif len(state.fleet) > 1:
+            self.strip(3, left + 1, right - left - 1)
         wide = w >= 90
         compact = not wide and h < 24
         if wide:
