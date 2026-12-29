@@ -17,6 +17,7 @@ from .conductor import Conductor, Refusal
 from .engines import ENGINES, Approval, Options, Questions, user_said
 from .gate import Gate
 from .hands import Hands
+from .chat import Chat
 from .heardlog import HeardLog
 from .meetings import Meetings
 from .memory import Memory, Store
@@ -282,6 +283,7 @@ class Session:
         self.notifier = None  # Set by the app: posts a macOS notification.
         self.alerter = None  # The same, posted even while you are looking at Jarvis.
         self.heardlog = HeardLog(self)
+        self.chat = Chat(self)
         self.player = None  # Set by the app: a music.Player, which the Jarvis extension listens to.
         self.other_audio = False
         self.mic_in_use = False  # Another application has a microphone open, as in a call.
@@ -1526,8 +1528,13 @@ class Session:
         if music and (self.listening or self.screensaver.playing or consent.addressed(text) is not None):
             self.screensaver.command("on" if (music["after"] or music["before"]) == "on" else "off")
             return
-        if self.hands.granted and not self.requests and HALT.search(normalized):
+        # In a conversation a passing "wait" or "stop" is talk; ending it takes "Jarvis, stop".
+        if self.hands.granted and not self.requests and not self.chat.active and HALT.search(normalized):
             self.hands.release()  # Then it is heard as usual.
+        if self.chat.active and words(consent.addressed(text) or "") in commands.HANDS_OFF:
+            self.hands.release()  # Also while something else is waiting on you.
+            self.heardlog.did("carried out here")
+            return
         if self.screensaver.asking and (normalized in STOP or normalized in CANCEL):
             self.screensaver.no()
             return

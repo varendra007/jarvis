@@ -38,7 +38,8 @@ PROGRESS = {"how s it going", "how is it going", "how long", "how long will it t
             "how long is it going to take", "progress", "any progress", "are you done", "are you still working",
             "what are you up to", "what are you doing", "what s happening", "what s going on", "where are we"}
 HANDS_OFF = {"hands off", "take your hands off", "give it back", "give me back control", "release control",
-             "stop controlling", "let go"}
+             "stop controlling", "let go", "stop the conversation", "end the conversation now", "stop chatting",
+             "stop replying", "end the chat"}
 USAGE = {"usage", "token usage", "how many tokens", "how many tokens have we used", "plan usage",
          "how much of my plan have i used", "how much of my plan is left"}
 HEARD = {"what did you hear", "did you hear me", "did you get that", "what did you hear me say"}

@@ -62,7 +62,10 @@ SEND_KEYS = {"cmd+return", "cmd+enter", "cmd+shift+d"}
 # Your own words asking for something to be sent: "say hi to Sam", not "what did the message say".
 ASKED_TO_SEND = re.compile(
     r"\b(send|reply|respond|forward|post|publish|tweet|share|ping|wish)\b|"
-    r"\b(message|text|email|mail|tell|say|write)\s+(?!(?:me|us|that|from|says?|said)\b)\w", re.I)
+    r"\b(message|text|email|mail|tell|say|write)\s+(?!(?:me|us|that|from|says?|said)\b)\w|"
+    # Asking for a conversation is asking for its messages.
+    r"\b(keep|carry on|continue|hold|have|do|make|start)\b[^.?!]{0,40}\b(chat|convo|conversation|communication)\b|"
+    r"\b(chat|talk|speak)\s+(with|to)\s+(?!(?:me|us)\b)\w|\b(chatting|communicate)\b", re.I)
 NOT_TO_SEND = re.compile(r"\b(?:don.?t|do not|without|never)\s+(?:\w+ )?(?:send|reply|post|publish|sending)", re.I)
 RECENT = 3  # Of your requests, so that "carry on" still counts for what you asked just before.
 # What still works where Jarvis only reads: moving through a page, and leaving it.

@@ -1,8 +1,9 @@
 // Reads the front window as named controls, and clicks, types and scrolls. One request as a JSON argument,
 // one JSON object back. Needs Accessibility permission for the terminal that runs Jarvis.
 //
-// Requests: {"do": "look" | "front" | "click" | "type" | "key" | "scroll" | "raise", ...}. Those that act take
-// "expect": {"bundle", "url", "cursor"} and do nothing if something else is in front or you moved the mouse.
+// Requests: {"do": "look" | "front" | "idle" | "click" | "type" | "key" | "scroll" | "raise", ...}. Those that act
+// take "expect": {"bundle", "url", "cursor"} and do nothing if something else is in front or the mouse moved.
+// "look" with a "bundle" reads that application's window without bringing it forward.
 import AppKit
 import ApplicationServices
 
@@ -93,8 +94,10 @@ struct Front {
     var bundle: String { application.bundleIdentifier ?? "" }
 }
 
-func front() -> Front {
-    guard let application = NSWorkspace.shared.frontmostApplication else { fail("No application is in front.") }
+func front(_ wanted: String = "") -> Front {
+    let running = wanted.isEmpty ? NSWorkspace.shared.frontmostApplication
+        : NSRunningApplication.runningApplications(withBundleIdentifier: wanted).first
+    guard let application = running else { fail(wanted.isEmpty ? "No application is in front." : "It is not open.") }
     let element = AXUIElementCreateApplication(application.processIdentifier)
     AXUIElementSetMessagingTimeout(element, 1.0)
     // Chromium and Electron build their tree only when asked to.
@@ -165,6 +168,9 @@ func look(_ current: Front) -> [String: Any] {
                     }
                 }
                 if secure(element) { item["secure"] = true }
+                if let rect = frame(element) {
+                    item["frame"] = [Int(rect.minX), Int(rect.minY), Int(rect.width), Int(rect.height)]
+                }
                 if !name.isEmpty || item["value"] != nil || kind.hasPrefix("AXText") { found.append(item) }
             }
             if depth < 45 {
@@ -175,6 +181,9 @@ func look(_ current: Front) -> [String: Any] {
         }
     }
     var fields = describeFront(current)
+    if let window = current.window, let rect = frame(window) {
+        fields["frame"] = [Int(rect.minX), Int(rect.minY), Int(rect.width), Int(rect.height)]
+    }
     fields["elements"] = found
     fields["truncated"] = truncated
     fields["windows"] = (attribute(current.element, kAXWindowsAttribute) as? [AXUIElement] ?? [])
@@ -266,13 +275,18 @@ if let session = CGSessionCopyCurrentDictionary() as? [String: Any], session["CG
 switch action {
 case "front":
     reply(describeFront(front()))
+case "idle":
+    // Seconds since the keyboard or mouse was last used: only that, never what was typed or where.
+    let any = CGEventType(rawValue: ~0)!
+    reply(["ok": true, "idle": CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any)])
 case "look":
-    var current = front()
+    let wanted = request["bundle"] as? String ?? ""
+    var current = front(wanted)
     var fields = look(current)
     // A browser's page can take a moment to appear the first time it is asked for.
     if browsers.contains(current.bundle) && (fields["url"] as? String ?? "").isEmpty {
         usleep(600_000)
-        current = front()
+        current = front(wanted)
         fields = look(current)
     }
     reply(fields)
@@ -312,7 +326,7 @@ case "type":
             if let focused = child(current.element, kAXFocusedUIElementAttribute), secure(focused) {
                 fail("That is a password field. Jarvis does not type passwords.")
             }
-            if cursor() != started { fail("moved") }
+            if cursor() != started { fail(typed == 0 ? "moved" : "moved after \(typed) characters") }
             var count = min(16, units.count)
             if count < units.count && UTF16.isLeadSurrogate(units[count - 1]) { count -= 1 }
             var chunk = Array(units.prefix(count))

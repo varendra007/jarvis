@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 from jarvis import mac
 from jarvis.bridge import Call
@@ -19,9 +20,12 @@ class Desk:
         self.front = dict(NOTES)
         self.requests = []
         self.error = ""
+        self.idle = lambda: 60.0
 
     def __call__(self, request):
         self.requests.append(request)
+        if request["do"] == "idle":
+            return {"ok": True, "idle": self.idle()}
         if request["do"] == "look":
             return {**self.front, "elements": ELEMENTS, "windows": ["Ideas", "Archive"]}
         if request["do"] == "front":
@@ -31,7 +35,7 @@ class Desk:
         return {"ok": True, "cursor": [20, 20]}
 
     def acted(self):
-        return [item for item in self.requests if item["do"] not in {"look", "front"}]
+        return [item for item in self.requests if item["do"] not in {"look", "front", "idle"}]
 
 
 class Controlling(unittest.TestCase):
@@ -103,8 +107,7 @@ class Controlling(unittest.TestCase):
         click, typed = self.desk.acted()
         self.assertEqual((click["role"], click["label"]), ("AXButton", "New Note"))
         self.assertEqual(click["expect"], {"bundle": "com.apple.Notes", "url": ""})
-        # After the first action the mouse must be where Jarvis left it.
-        self.assertEqual(typed["expect"]["cursor"], [20, 20])
+        self.assertNotIn("cursor", typed["expect"])  # Your mouse is yours to move in between.
         self.assertIn("type “hello” in Notes: sent", self.session.gate.recent())
 
     def test_it_is_only_confirmed_once_the_window_shows_it(self):
@@ -167,13 +170,20 @@ class Controlling(unittest.TestCase):
         self.assertIn("Sent", self.said(call))
         self.assertEqual(self.desk.acted()[0]["label"], "Delete")
 
-    def test_moving_the_mouse_takes_them_back(self):
+    def test_using_the_mouse_does_not_end_it(self):
         self.grant()
-        self.desk.error = "moved"
+        self.desk.error = "moved after 3 characters"
         call = self.use("type_text", text="hello")
-        self.assertIn("took", self.said(call) + "took")
-        self.assertTrue(call.is_error)
-        self.assertFalse(self.session.hands.granted)
+        self.assertIn("finish it", self.said(call))
+        self.assertTrue(self.session.hands.granted)
+
+    def test_it_waits_while_you_are_using_the_keyboard(self):
+        self.grant()
+        idle = iter([0.1, 0.5, 5.0])
+        self.desk.idle = lambda: next(idle, 5.0)
+        with mock.patch("jarvis.hands.time.sleep"):
+            self.assertIn("Sent", self.said(self.use("type_text", text="hello")))
+        self.assertEqual([item["do"] for item in self.desk.requests].count("idle"), 3)
 
     def test_jarvis_stop_takes_them_back(self):
         self.grant()

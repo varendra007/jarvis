@@ -73,7 +73,7 @@ class Gating(unittest.TestCase):
     def test_sending_what_you_asked_for_needs_no_second_yes(self):
         whatsapp = {"app": "\u200eWhatsApp", "bundle": "net.whatsapp.WhatsApp"}
         sends = (dict(kind="click", label="\u200eSend"), dict(kind="type", text="Hi\n"), dict(kind="key", keys="return"))
-        for said in (["Can you send hi to Harsita?"], ["say hi to Harshitha"], ["reply that I'm late"],
+        for said in (["Can you send hi to Harsita?"], ["say hi to Priya"], ["reply that I'm late"],
                      ["message Sam hello", "carry on"]):
             self.session.brain.recent.clear()
             self.session.brain.recent.extend(said)

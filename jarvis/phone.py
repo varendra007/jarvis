@@ -751,7 +751,7 @@ class Phone:
             if bare == "cancel" and session.busy and not session.requests:
                 session.conductor.interrupt(session.fleet.focused)
             return
-        if session.hands.granted and not session.requests and HALT.search(normalized):
+        if session.hands.granted and not session.requests and not session.chat.active and HALT.search(normalized):
             session.hands.release()
         if session.selected is None:
             choice = engine_choice(text)

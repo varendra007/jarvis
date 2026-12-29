@@ -17,13 +17,14 @@ from .engines import Approval
 from .gate import Action
 
 SOURCE = ROOT / "native" / "hands" / "Hands.swift"
-IDLE = 120  # Seconds without an action after which control is given back.
+IDLE = 900  # Seconds without an action after which control is given back.
+QUIET = 2.0  # Seconds your keyboard and mouse must be still before Jarvis uses them.
+PATIENCE = 90  # Seconds it waits for that.
 SHOWN = 14000  # Characters of a window's contents handed to the model.
 MODIFIERS = ("cmd", "option", "ctrl", "shift")
 ALIASES = {"command": "cmd", "control": "ctrl", "alt": "option", "opt": "option", "esc": "escape",
            "backspace": "delete", "page up": "pageup", "page down": "pagedown", "arrow up": "up",
            "arrow down": "down", "arrow left": "left", "arrow right": "right"}
-MOVED = "You moved the mouse, so the keyboard and mouse are yours again."
 TAKEN_BACK = ("The user has the keyboard and mouse back. Stop using them, and do not ask again unless the user "
               "asks you to carry on.")
 
@@ -82,6 +83,7 @@ class Hands:
         self.cursor = None  # Where the mouse was left, to tell when you have moved it.
         self.used = 0.0
         self.elements = {}
+        self.seen = {}  # The window as last read.
         self.looked = ""  # The application the elements belong to.
         self.shown = ""  # What that window said when it was last read.
         self.unproved = None  # The last action whose result has not been seen yet.
@@ -180,6 +182,7 @@ class Hands:
         for key, call in confirming.items():
             self.session.withdraw(key)
             call.reply(TAKEN_BACK, error=True)
+        self.session.chat.stop()
         if not self.granted:
             return asked
         self.granted = False
@@ -192,9 +195,24 @@ class Hands:
         return True
 
     def update(self):
+        self.session.chat.update()
         if self.granted and not self.lock.locked() and not self.session.requests:
-            if self.session.screen_locked or time.monotonic() - self.used > IDLE:
+            quiet = not self.session.chat.active and time.monotonic() - self.used > IDLE
+            if self.session.screen_locked or quiet:
                 self.release(by_you=False)
+
+    def wait_quiet(self, generation):
+        """Using your own keyboard or mouse keeps you in charge of them: Jarvis waits its turn."""
+        deadline = time.monotonic() + PATIENCE
+        while True:
+            idle = self.run({"do": "idle"}).get("idle")
+            if generation != self.generation:
+                raise mac.MacError("Control was given back.")
+            if idle is None or idle >= QUIET:
+                return
+            if time.monotonic() > deadline:
+                raise mac.MacError("The user kept using the keyboard and mouse, so nothing was done.")
+            time.sleep(0.4)
 
     # Looking ------------------------------------------------------------------
 
@@ -215,7 +233,7 @@ class Hands:
                 if refused:
                     call.reply(refused, error=True)
                     return
-                self.elements = {item["id"]: item for item in seen.get("elements", [])}
+                self.elements, self.seen = {item["id"]: item for item in seen.get("elements", [])}, seen
                 self.looked, self.shown = action.bundle, contents(seen)
                 self.session.log("System", f"Read the {action.app} window.")
                 proof = self.prove(self.shown)
@@ -312,18 +330,23 @@ class Hands:
                     elif generation != self.generation:
                         self.later(lambda: call.reply(TAKEN_BACK, error=True))
                     else:
-                        self.perform(call, action, request, generation, self.cursor)
+                        self.perform(call, action, request, generation)
                 except Exception as error:  # Unanswered, the request would hang.
                     self.failed(call, kind, fields, asked, error)
 
         self.session.in_background(work)
 
-    def perform(self, call, action, request, generation, cursor):
+    def perform(self, call, action, request, generation):
         """Off the main thread, holding the lock: do it if what was checked is still in front."""
         expect = {"bundle": action.bundle, "url": action.url}
-        if cursor:
-            expect["cursor"] = cursor
-        reply = self.run({**request, "expect": expect})
+        for attempt in range(3):
+            self.wait_quiet(generation)
+            try:
+                reply = self.run({**request, "expect": expect})
+                break
+            except mac.MacError as error:
+                if str(error) != "moved" or attempt == 2:  # Nothing was done yet, so it is safe to try again.
+                    raise
 
         def done():
             if generation == self.generation:
@@ -340,10 +363,10 @@ class Hands:
     def failed(self, call, kind, fields, asked, error):
         def report(error=error):
             action = Action(kind, request=asked, **fields)
-            if str(error) == "moved":
-                self.release(MOVED)
-                self.session.gate.record(action, "stopped: you moved the mouse")
-                call.reply(TAKEN_BACK, error=True)
+            if str(error).startswith("moved"):
+                self.session.gate.record(action, f"interrupted: {error}")
+                call.reply(f"The user used the mouse, so this stopped ({error}). You still have the keyboard and mouse: "
+                           "look again and finish it, without typing again what is already there.", error=True)
                 return
             self.session.gate.record(action, f"failed: {error}")
             call.reply(TAKEN_BACK if not self.granted else str(error), error=True)
@@ -380,8 +403,7 @@ class Hands:
                         time.sleep(0.5)
                         if generation != self.generation:
                             raise mac.MacError("Control was given back.")
-                        self.cursor = None  # You may have used the mouse to answer.
-                        self.perform(call, action, request, generation, None)
+                        self.perform(call, action, request, generation)
                     except Exception as error:  # Unanswered, the request would hang.
                         self.failed(call, action.kind, {"label": action.label}, action.request, error)
 
