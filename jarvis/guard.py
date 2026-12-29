@@ -4,17 +4,21 @@ Claude Code runs this before a tool (a PreToolUse hook). For what deletes, overw
 "ask", which sends the call to Jarvis even in auto mode, where it is approved in writing. For everything else
 it says nothing, so the permission mode decides as before.
 
-Ordinary writing and editing of files is let through (see writing.py). It reads the command, so it has
-limits: what a script or program does inside itself is not seen. Where the command alone cannot say whether
-something would be lost, it asks.
+Ordinary writing and editing of files is let through (see writing.py), a script that edits included: Python
+given on the command line is parsed, and asks for what it removes, empties or writes over among protected
+files. It reads the command, so it has limits: what a script file or program does inside itself is not seen.
+Where a shell command cannot say whether something would be lost, it asks.
 """
 
+import ast
 import glob
 import json
 import os
 import re
 import shlex
 import sys
+import tempfile
+from functools import partial
 from pathlib import Path
 
 if __package__ in (None, ""):  # Run as a script by Claude Code. Import from Jarvis, never from the project.
@@ -78,7 +82,9 @@ class Shell:
         made = getattr(word, "inner", ())
         if made and text.startswith("$()") and all(re.match(r"\s*mktemp\b", inner) for inner in made):
             text = FRESH + text[3:]
-        known = {"HOME": os.path.expanduser("~"), "PWD": self.cwd, **self.variables}
+        known = {"HOME": os.path.expanduser("~"), "PWD": self.cwd, "TMPDIR": tempfile.gettempdir(),
+                 **self.variables}
+        text = re.sub(r"\$\{TMPDIR:?-[^}$]*\}", lambda _: known["TMPDIR"], text)
         for name, value in sorted(known.items(), key=lambda item: -len(item[0])):
             text = re.sub(rf"\$(?:\{{{name}\}}|{name}(?!\w))", lambda _: value, text)
         if text.startswith(FRESH):
@@ -94,6 +100,15 @@ class Shell:
         if self.scratch and os.path.realpath(text).startswith(self.scratch):
             return FRESH
         return text
+
+    def disposable(self, word):
+        """Whether deleting this loses nothing: made by this command, or a temporary file outside the project."""
+        path = self.path(word)
+        if path == FRESH:
+            return True
+        if path == UNKNOWN or os.path.realpath(path) in writing.temporary():
+            return False
+        return writing.passing(path, self.project)
 
     def overwrites(self, word):
         """Whether writing to this would lose something."""
@@ -231,7 +246,7 @@ class Shell:
         if name in {"cd", "pushd"}:
             self.cwd = self.path(plain[0]) if plain else os.path.expanduser("~")
             return False
-        if name in {"rm", "rmdir", "unlink"} and plain and all(self.path(arg) == FRESH for arg in plain):
+        if name in {"rm", "rmdir", "unlink"} and plain and all(self.disposable(arg) for arg in plain):
             return False  # Clearing up its own temporary files.
         if name in ALWAYS or name.startswith("mkfs"):
             return True
@@ -257,7 +272,9 @@ class Shell:
             if name == "perl" and any(PERL_IN_PLACE.match(flag) for flag in flags):
                 return not self.perl_edits(args)
             code = [*bodies, value("-c", "-e", "--eval") or ""]
-            return any(self.code_destroys(item) for item in code)
+            check = partial(self.python_destroys, depth=depth) if name.startswith("python") \
+                else self.code_destroys
+            return any(check(str(item)) for item in code)
         if name == "git":
             return self.git(args)
         if name in {"cp", "ditto", "rsync", "install"}:
@@ -387,6 +404,30 @@ class Shell:
                 return True
         return False
 
+    def python_destroys(self, code, depth=0):
+        """Python given on the command line, read as code so that words inside its strings count for nothing."""
+        try:
+            tree = ast.parse(code)
+        except (SyntaxError, ValueError, RecursionError):
+            return self.code_destroys(code)
+        script = Script(tree)
+        for call in script.calls:
+            name = script.name(call.func)
+            if name in PY_REMOVES or name.rpartition(".")[2] in {"unlink", "rmdir"} and "." in name:
+                return True
+            if name.startswith("subprocess.") or name in {"os.system", "os.popen"}:
+                command = spelled_command(call)
+                if command and self.apart(command, depth + 1):
+                    return True
+        empty = script.writes_nothing()
+        for targets in script.written():
+            if targets is None:  # Where it writes is worked out as it runs.
+                if empty or script.names_something_protected():
+                    return True
+            elif any(self.clobbers(Word(target), authored=not empty) for target in targets):
+                return True
+        return False
+
     def copy(self, name, args, plain, flags, short):
         if name == "rsync":
             if any(flag.startswith("--delete") or flag.startswith("--remove") for flag in flags):
@@ -497,6 +538,100 @@ class Shell:
         if verb == "pull":
             return "--rebase" in flags or "r" in short
         return False
+
+
+PY_REMOVES = {"os.remove", "os.unlink", "os.rmdir", "os.removedirs", "os.replace", "os.rename", "os.renames",
+              "os.truncate", "shutil.rmtree", "shutil.move"}
+
+
+class Script:
+    """What a piece of Python calls, and which files it writes."""
+
+    def __init__(self, tree):
+        nodes = list(ast.walk(tree))
+        self.calls = [node for node in nodes if isinstance(node, ast.Call)]
+        self.strings = [node.value for node in nodes if isinstance(node, ast.Constant) and isinstance(node.value, str)]
+        self.imported = {}
+        for node in nodes:
+            if isinstance(node, ast.ImportFrom):
+                self.imported.update({item.asname or item.name: f"{node.module}.{item.name}" for item in node.names})
+            elif isinstance(node, ast.Import):
+                self.imported.update({item.asname: item.name for item in node.names if item.asname})
+        # Every value a name is given; None for one that cannot be read off the page.
+        self.values = {}
+        plain = set()
+        for node in nodes:
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        plain.add(target)
+                        self.values.setdefault(target.id, []).append(self.literal(node.value))
+        for node in nodes:
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node not in plain:
+                self.values.setdefault(node.id, []).append(None)
+            elif isinstance(node, ast.arg):
+                self.values.setdefault(node.arg, []).append(None)
+
+    def name(self, node):
+        """``os.remove`` for the thing called, going by the imports; "?" where it starts from an expression."""
+        if isinstance(node, ast.Name):
+            return self.imported.get(node.id, node.id)
+        if isinstance(node, ast.Attribute):
+            return f"{self.name(node.value)}.{node.attr}"
+        return "?"
+
+    def literal(self, node):
+        if isinstance(node, ast.Call) and self.name(node.func) in {"Path", "pathlib.Path"} and len(node.args) == 1:
+            node = node.args[0]
+        return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+    def target(self, node):
+        """The files this expression can name, or None."""
+        found = self.values.get(node.id) if isinstance(node, ast.Name) else [self.literal(node)]
+        return found if found and None not in found else None
+
+    def written(self):
+        """For each place the code writes a whole file: the files it can be, or None when unclear."""
+        for call in self.calls:
+            if isinstance(call.func, ast.Attribute) and call.func.attr in {"write_text", "write_bytes"}:
+                yield self.target(call.func.value)
+            elif self.name(call.func) in {"open", "io.open"} and call.args:
+                mode = call.args[1] if len(call.args) > 1 else \
+                    next((word.value for word in call.keywords if word.arg == "mode"), None)
+                if isinstance(mode, ast.Constant) and str(mode.value)[:1] in {"w", "x"}:
+                    yield self.target(call.args[0])
+
+    def writes_nothing(self):
+        """Whether whatever it opens for writing is left empty."""
+        wrote = False
+        for call in self.calls:
+            method = self.name(call.func).rpartition(".")[2]
+            if method in {"write", "write_text", "write_bytes"} and len(call.args) == 1 \
+                    and isinstance(call.args[0], ast.Constant) and call.args[0].value in ("", b""):
+                return True
+            wrote = wrote or method in {"write", "writelines", "write_text", "write_bytes", "dump"} \
+                or any(word.arg == "file" for word in call.keywords)
+        return not wrote
+
+    def names_something_protected(self):
+        for text in self.strings:
+            if len(text) > 200 or any(mark.isspace() for mark in text):
+                continue
+            parts = [part for part in text.split("/") if part]
+            if parts and (writing.SECRET_NAMES.fullmatch(parts[-1])
+                          or any(part in writing.SECRET_FOLDERS for part in parts)):
+                return True
+        return False
+
+
+def spelled_command(call):
+    """The shell command a subprocess call is given, as far as it is written out."""
+    first = call.args[0] if call.args else None
+    if isinstance(first, ast.Constant) and isinstance(first.value, str):
+        return first.value
+    if isinstance(first, (ast.List, ast.Tuple)) and first.elts and isinstance(first.elts[0], ast.Constant):
+        return shlex.join(str(item.value) if isinstance(item, ast.Constant) else "$X" for item in first.elts)
+    return ""
 
 
 def spelled_out(command, bodies, given, fed):
