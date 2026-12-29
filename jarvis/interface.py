@@ -218,7 +218,7 @@ class Terminal:
         """The project in front of you, with its branch and what is uncommitted there. Jarvis itself is on no
         project, so beside it are the work folder and who is working where."""
         state = self.session
-        if agent.role in {"brain", "secretary", "services"}:
+        if agent.role in {"brain", "secretary", "services", "browser"}:
             workers = [worker for worker in state.fleet.visible() if worker.role == "worker"]
             folder = str(projects.default_folder(state)).replace(str(Path.home()), "~", 1)
             text = f"⌂  Work folder {folder}"
@@ -394,7 +394,7 @@ class Terminal:
         if workers and h >= 30 and w >= 90:
             self.board(3, left + 1, right - left - 1, workers)
             top = 3 + len(workers)
-        elif len(state.fleet) > 1:
+        elif len(state.fleet.visible()) > 1:
             self.strip(3, left + 1, right - left - 1)
         wide = w >= 90
         compact = not wide and h < 24
@@ -452,7 +452,7 @@ class Terminal:
                 self.middle(text_y + (3 if pixels else 4), left + 1, stage_width, "   ·   ".join(audio), "dim")
 
         title = "Approval" if approval and not question else "Question" if question else "Diagnostics" if state.mic_test else "Engines" if state.selected is None else "Conversation"
-        if len(state.fleet) > 1 and title in {"Approval", "Question", "Conversation"}:
+        if len(state.fleet.visible()) > 1 and title in {"Approval", "Question", "Conversation"}:
             owner = state.fleet.get(approval.owner) if approval else focused
             title += f" · {owner.label}" if owner else ""
         panel_width = right - panel_left - 3
@@ -626,7 +626,7 @@ class Terminal:
                 state.cancel()
             else:
                 self.buffer = ""
-        elif key in ("\t", curses.KEY_BTAB) and len(state.fleet) > 1:
+        elif key in ("\t", curses.KEY_BTAB) and len(state.fleet.visible()) > 1:
             state.conductor.focus(state.fleet.cycle(1 if key == "\t" else -1))
         elif key == curses.KEY_F2:
             if state.audio:

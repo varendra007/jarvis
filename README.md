@@ -139,6 +139,28 @@ Every action passes one gate (`jarvis/gate.py`), and **/actions** or **what did 
 
 What this does not cover: the gate governs the keyboard and mouse only, not what an agent does with commands, including scripting apps. It matches names and addresses, so an unnamed icon or a site not on the list is not caught. Words in a window could try to steer Jarvis; it is told never to take instructions from them, which is not a guarantee. And it does not recognise voices: anyone in the room, or a video, that says its name can ask it.
 
+## Your browser
+
+With its extension in your Chrome, Jarvis works your own browser, where you are already signed in, without touching your mouse or keyboard. Say **open my pull requests**, **fill in this form with my work address**, **find that page I read yesterday about Postgres**, **download the invoice**, or **tell me when this build passes**. It manages tabs, reads pages (frames and shadow DOM too), clicks, types, fills forms, plays and pauses video, attaches files, searches history, saves bookmarks, downloads, watches a page, and reads console errors.
+
+To set it up once:
+
+1. Run `./setup-browser`.
+2. In Chrome open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and pick the `extension/jarvis` folder. If it is loaded already, press its reload button.
+3. Restart Jarvis. **/browser** shows whether they are connected.
+
+**Speed.** **New tab**, **close this tab**, **reopen that tab**, **go back**, **reload**, **scroll down**, **next tab**, **switch to the mail tab**, **open github.com** and **pause the video** are done at once, with no model. In a test page each browser step took from a few milliseconds to about a quarter of a second. Anything that needs working out also waits for the model: two small tasks took 4 to 6 seconds each. It uses Sonnet at low effort; `"browser_model": "haiku"` in `config.json` changes it.
+
+**What is asked first.** Nothing, to start. It asks in writing before it deletes (including bookmarks, history and downloads), and before it sends, buys or uploads something you had not asked for. The read-only sites above stay read-only: it opens, reads and scrolls them. It never types a password, and does not upload files that look like keys or settings. **Jarvis, stop** or **Esc** stops it.
+
+**How it is kept apart.** The browsing is done by a session of its own with these tools only: no shell, files, keyboard or mouse. What web pages say is read there and never goes into Jarvis's own conversation. That limits what a page written to steer Jarvis could do, but it is not a guarantee: the session can still act in your browser, where you are signed in. Page contents are sent to the model provider.
+
+**The link.** Chrome itself starts a small relay (`jarvis/browser_host.py`) that only this extension may use, and Jarvis answers it over a socket in `~/.jarvis` that only you can open. There is no network port.
+
+**What it cannot do:** `chrome://` pages, the Web Store, Chrome's own permission prompts, other profiles without the extension, or CAPTCHAs, and it runs no JavaScript of the model's writing. A real click (for sites that ignore a script's) and the console show Chrome's “being debugged” bar while they are in use.
+
+**One change in behaviour.** Once `setup-browser` has been run, Jarvis no longer clicks or types in any browser with your mouse and keyboard, so a conversation held in a web chat (**chat with Sam**) works only in that chat's desktop app. `./setup-browser uninstall` restores the old way.
+
 ## Looking things up
 
 Ask anything that needs the web. A separate session on Claude Code (or Codex, if you say so) searches and reads, weighs the sources and answers you aloud, with the full reasoning and links on screen. Follow-ups go to the same session. For decisions and comparisons, or when you say to dig in, both research it separately and one reconciles them, which costs more than twice as much. The one that reconciles is told to open the links behind the main conclusion, and for a contested question one side can be asked to look for evidence against the obvious answer.
@@ -266,7 +288,7 @@ Music works like a screen saver. After a quiet minute Jarvis asks **“Would you
 
 After updating Jarvis, press the reload button on the extension and quit and reopen YouTube Music: an open window keeps the old scripts. Skipping songs needs version 1.3 of the extension.
 
-It needs no macOS permission (no Accessibility or Automation). Developer mode is the one browser setting, because Chrome only loads an extension from a folder with it on. The extension runs on `music.youtube.com` only and talks only to Jarvis on this Mac, over `127.0.0.1:47615`. [extension/jarvis/README.md](extension/jarvis/README.md) says how to add another feature.
+It needs no macOS permission (no Accessibility or Automation). Developer mode is the one browser setting, because Chrome only loads an extension from a folder with it on. For music the extension runs on `music.youtube.com` and talks to Jarvis on this Mac over `127.0.0.1:47615`; for [your browser](#your-browser) it can reach any site, and does so only when you ask. [extension/jarvis/README.md](extension/jarvis/README.md) says how to add another feature.
 
 **When it asks.** A minute with nothing said to Jarvis and no use of the keyboard or mouse (**/music after 120** changes it). Agents working in the background do not count as activity. It asks once, then not again until you have come back, and at least ten minutes later. No answer in 20 seconds means no. After a “no” or a “stop” it stays quiet for an hour, even if Jarvis is restarted. It does not ask while an approval or question waits, while any application is playing sound or has a microphone open (a call), while the screen is locked, or with voice or the microphone off. Jarvis can tell all of this without a permission prompt; it learns only *that* the keyboard or mouse was used.
 

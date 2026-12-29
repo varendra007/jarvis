@@ -129,8 +129,8 @@ class Fleet:
         return next((agent for agent in self if agent.name.lower() == name), None)
 
     def visible(self):
-        """The agents you are shown: all but partners and lookups."""
-        return [agent for agent in self if agent.role not in {"partner", "research"}]
+        """The agents you are shown: all but partners, lookups and the browser."""
+        return [agent for agent in self if agent.role not in {"partner", "research", "browser"}]
 
     def workers(self):
         return [agent for agent in self if agent.role == "worker"]

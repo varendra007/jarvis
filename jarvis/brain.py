@@ -99,6 +99,11 @@ it out, brief for your briefing. To do something once an agent finishes, give af
 you the time. It only happens while Jarvis is running, so say so if that could matter.
 - For anything that needs the web or current facts, call look_up. It researches and answers the user \
 directly, and you will not see the answer. To have an agent use it, set with_research.
+- Anything on a website or in the user's browser, such as reading a page, clicking, filling a form, finding \
+something in their history or bookmarks, downloading, or telling them when a page changes, is for use_browser. It \
+works in their own Chrome without their mouse or keyboard, so never take control for a web page. Give it the whole \
+request; it answers them directly and you will not see the answer. If it says the browser is not connected, tell \
+them that and stop.
 - You can work the user's applications for them. Bring the application forward with open_app or open_url, \
 take the keyboard and mouse with take_control, look with screen_elements, act, look again to check, then call release_control. A click \
 or key press being sent is not proof it worked: give expect, and say something was done only if the window then \
@@ -276,7 +281,11 @@ TOOLS = [
          "each one."),
     tool("status_report", "How long the work under way has been going and usually takes, and the tokens used."),
     tool("open_app", "Open or bring forward an application.", ("name",), name=text("Application name.")),
-    tool("open_url", "Open a web address in the default browser.", ("url",), url=text("http or https address.")),
+    tool("open_url", "Open a web address in the browser, and nothing more.", ("url",),
+         url=text("http or https address.")),
+    tool("use_browser", "Do something in the user's Chrome: read or work a web page, forms, tabs, downloads, "
+         "history, bookmarks, video, or watch a page. The answer goes straight to the user.", ("request",),
+         request=text("The complete request, with any context from the conversation it needs.")),
     tool("open_path", "Open a file or folder. Only what the user asked to open.", ("path",),
          path=text("Absolute path.")),
     tool("notify", "Show a macOS notification.", ("message",), message=text("What it says.")),
@@ -546,7 +555,17 @@ def open_app(session, arguments):
 
 def open_url(session, arguments):
     session.log("System", "Opening " + arguments["url"])
+    if session.browser.connected() and arguments["url"].lower().startswith(("http://", "https://")):
+        session.browser.quickly("open", {"url": arguments["url"]},
+                                session.browser.action("open", {"url": arguments["url"]}, label="open"),
+                                lambda problem: session.log("System", problem))
+        return "Done."
     return on_mac(mac.open_url, arguments["url"])
+
+
+def use_browser(session, arguments):
+    session.browser.ask(arguments["request"])
+    return "Passed on. The answer goes straight to the user; you will not see it."
 
 
 def open_path(session, arguments):
@@ -665,14 +684,14 @@ def briefing(session, _):
     return "The user has been given the briefing. Do not repeat it."
 
 
-PRIVATE = ("Secretary", "Services")  # What they say is for you, never for the brain.
+PRIVATE = ("Secretary", "Services", "Browser")  # What they say is for you, never for the brain.
 
 
 def past_work(session, _):
     return "\n\n".join([
         f"{record['when']} {record['who']}, {'heard' if record['heard'] else 'not heard yet'}. "
         f"Task: {record['task']}\n{record['said']}" for record in session.briefings.all()
-        if record["who"] not in PRIVATE  # Mail and messages are other people's words.
+        if record["who"] not in PRIVATE  # Mail, messages and web pages are other people's words.
     ][-6:]) or "Nothing has finished yet."
 
 
@@ -702,7 +721,7 @@ def release_control(session, _):
 
 
 def recent_actions(session, _):
-    return session.gate.recent()
+    return session.gate.recent(for_brain=True)
 
 
 def by_hand(method):
@@ -719,7 +738,7 @@ HANDLERS = {item.__name__: item for item in (
     remember, approval_history, recall, add_task, list_tasks, finish_task, switch_mode, system_status, open_app, open_url,
     open_path, notify, ask_secretary, release_control, converse, stop_conversation, recent_actions, look_up,
     schedule, list_schedule, cancel_schedule,
-    jarvis_setting, music, briefing, past_work, status_report, use_service, list_services)}
+    jarvis_setting, music, briefing, past_work, status_report, use_service, list_services, use_browser)}
 
 
 class Brain:
@@ -759,6 +778,9 @@ class Brain:
                for name in session.services.registry()["mcpServers"]]
         if own:
             parts["services"] = "Services the user connected, beside their account's connectors: " + ", ".join(own)
+        if session.browser.installed():
+            parts["browser"] = ("The browser extension is connected." if session.browser.connected()
+                                else "The browser extension is not connected.")
         parts["events"] = [clip(entry, 200) for entry in session.memory.recent()]
         # Your own earlier messages may describe agents and approvals that no longer exist.
         waiting = ["Question from " + session.asker_name(request) if isinstance(request, Questions) else request.title

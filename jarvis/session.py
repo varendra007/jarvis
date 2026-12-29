@@ -13,6 +13,7 @@ from . import audio, commands, consent, guard, handsfree, mac, projects
 from .agents import Agent, Fleet
 from .brain import Brain, with_rules
 from .briefing import LONGEST, Briefings, from_report, headline, pieces
+from .browser import Browser
 from .conductor import Conductor, Refusal
 from .engines import ENGINES, Approval, Options, Questions, user_said
 from .gate import Gate
@@ -254,6 +255,7 @@ class Session:
         self.worklog = Worklog(self)
         self.research = Research(self)
         self.services = Services(self)
+        self.browser = Browser(self)
         self.schedule = Schedule(self)
         self.gate = Gate(self)
         self.hands = Hands(self)
@@ -393,6 +395,7 @@ class Session:
         if primary.role == "brain" and primary.busy:
             raise Refusal("Wait for me to finish, then switch.")
         self.hands.release(by_you=False)
+        self.browser.cancel()
         self.research.cancel()
         self.research = Research(self)
         self.mode = name
@@ -400,7 +403,7 @@ class Session:
         self.open_memory()
         self.args.voice = self.mode_settings().get("voice", self.default_voice)
         for agent in self.fleet:
-            if agent.role in {"secretary", "services", "research"}:  # They belong to the account of the mode you left.
+            if agent.role in {"secretary", "services", "browser", "research"}:  # They belong to the account of the mode you left.
                 self.progress.drop(agent)
                 self.remove_requests(agent)
                 self.fleet.remove(agent)
@@ -567,6 +570,11 @@ class Session:
                 and self.config.read("config.json", {}).get("voice_interrupt", True) is not False
                 and self.mic and not self.mic_test and not SAYS_NAME.search(text))
 
+    def take_back(self):
+        """Stop what is being done with the keyboard and mouse, and in the browser."""
+        halted = self.browser.halt()
+        return self.hands.release() or halted
+
     def barge_in(self, action):
         """You said Jarvis's name over its voice. This stops talking; it never answers an approval."""
         self.approval_voice_at = time.monotonic() + 0.35
@@ -578,7 +586,7 @@ class Session:
                 self.screensaver.no()
             return
         if action in {"stop", "cancel"}:
-            self.hands.release()
+            self.take_back()
         if action == "music":  # "Stop the music", said over Jarvis's voice.
             self.screensaver.stop()
         if action in {"stop", "music"}:
@@ -598,7 +606,7 @@ class Session:
             return
         self.screensaver.engaged()
         if action in {"stop", "cancel"}:
-            self.hands.release()
+            self.take_back()
         if action == "music":
             self.screensaver.stop()
         elif action == "stop":
@@ -855,7 +863,7 @@ class Session:
         if self.args.demo:
             self.on_engine("ready", None, agent)
             return True
-        if agent.role not in {"secretary", "services", "research", "partner"}:  # Those stay as they were set up.
+        if agent.role not in {"secretary", "services", "browser", "research", "partner"}:  # Those stay as they were set up.
             agent.options = agent.options or Options(compact_at=self.compact_at(agent.role))
             agent.options.permission_mode = getattr(self.args, "permission_mode", "auto")
             if agent.role != "brain":  # Jarvis itself has its persona.
@@ -1033,14 +1041,14 @@ class Session:
         agent.busy = True
         agent.voice_turn = voice
         agent.aside = isinstance(text, Aside)
-        if agent.role == "services":  # Typed or said to it directly, the request is your own words.
+        if agent.role in {"services", "browser"}:  # Typed or said to it directly, the request is your own words.
             agent.words = getattr(text, "words", [str(text)])
         if focused and not internal:
             self.followup_pending = False
             if not self.conversing:
                 self.listening = self.followup = False
             self.stop_speech(clear=True)
-        if not internal and agent.role != "brain" and not self.args.demo:
+        if not internal and agent.role not in {"brain", "browser"} and not self.args.demo:
             self.undo.start(agent)  # A request of yours: keep the folder as it is now.
             self.progress.followed(agent, str(text))
             self.worklog.start(agent, text)
@@ -1108,6 +1116,9 @@ class Session:
             request.respond(None if isinstance(request, Questions) else False)
             return
         if agent.role == "services" and isinstance(request, Approval) and not self.services.judge(agent, request):
+            return
+        if agent.role == "browser":  # Its own tools ask you themselves; it has no others.
+            self.try_engine(lambda: request.respond(None if isinstance(request, Questions) else False), agent)
             return
         request.owner = agent.id
         self.add_request(request)
@@ -1643,7 +1654,7 @@ class Session:
                 self.speak(problem)
             return
         if normalized in STOP or normalized in CANCEL or normalized in commands.STOP_ALL:
-            self.hands.release()
+            self.take_back()
         if normalized in STOP:
             if self.screensaver.playing and not self.playing:
                 self.screensaver.hush()
@@ -1970,7 +1981,7 @@ class Session:
             body = agent.partial.rstrip() if summarized else agent.partial
             agent.turn_text.append(body.strip())
             agent.log(agent.name or "Jarvis", body)
-            if agent.role in {"secretary", "services", "research"} and agent is not self.fleet.focused:
+            if agent.role in {"secretary", "services", "browser", "research"} and agent is not self.fleet.focused:
                 # Shown here; never part of the brain's own conversation.
                 self.log("Jarvis" if agent.role == "research" else agent.name, body)
         agent.partial = ""
@@ -2203,6 +2214,7 @@ class Session:
         self.hands.update()
         self.phone.update()
         self.research.update()
+        self.browser.update()
         self.schedule.update()
         self.progress.update()
         self.worklog.update()
@@ -2222,6 +2234,7 @@ class Session:
                 ), agent)
 
     def cancel(self):
+        self.browser.halt()
         if self.hands.granted:  # A question about them that is still open is declined like any other.
             self.hands.release()
         if self.mic_test:
@@ -2252,6 +2265,7 @@ class Session:
         self.mind.close()
         self.brain.close()
         self.services.close()
+        self.browser.close()
         for agent in self.fleet:
             agent.close()
         if self.audio:

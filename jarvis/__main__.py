@@ -122,6 +122,7 @@ def main():
     tty = os.ttyname(0)
     if running:  # One Jarvis answers the phone: the one that holds the running lock.
         session.phone.start(args.home)
+        session.browser.start(args.home)
     if args.music and not args.demo and not args.mic_test:
         try:
             session.player = music.Player()

@@ -21,6 +21,7 @@ HELP = ("/spawn <workspace> <task> [--codex] [--pair|--review|--solo] · /focus 
         "/actions shows what Jarvis did with the keyboard and mouse · /hands off takes them back\n"
         "/schedule [cancel <number>] · /talk · /phone [pair|forget]\n"
         "/mcp lists connected services · /mcp add <name> <url or command> · /mcp full|read|off <name>\n"
+        "/browser shows the Chrome link and what it watches · /browser unwatch [number]\n"
         "Start with an agent's name to talk to it: “Atlas, run the tests” or “Secretary, what's today?”")
 STOP_ALL = {"jarvis stop all", "hey jarvis stop all", "jarvis stop everyone", "jarvis stop everything"}
 
@@ -68,6 +69,7 @@ NO_WARNINGS = {"stop warning me before meetings", "stop warning me before my mee
 SECRETARY = re.compile(r"^(?:(?:ask|tell)\s+)?(?:(?:the|my)\s+)?secretary\b[\s,:]*(?:to\s+)?(?P<rest>\S.*)$", re.I | re.S)
 # “Services” is an ordinary word too, so it is only taken as a name when you plainly address it.
 TO_SERVICES = re.compile(r"^(?:(?:ask|tell)\s+services\b|services\s*[,:])", re.I)
+TO_BROWSER = re.compile(r"^(?:(?:ask|tell)\s+browser\b|browser\s*[,:])", re.I)
 MODE = re.compile(r"^(?:(?:switch|change|go) (?:to|into) )?(?P<mode>[a-z]+) mode$")
 
 
@@ -145,7 +147,7 @@ def carry_out(session, text, *, voice=False):
                 session.listening = False
                 session.capture()
                 return True
-        if phrase.removeprefix("jarvis ") in HANDS_OFF and session.hands.release():
+        if phrase.removeprefix("jarvis ") in HANDS_OFF and session.take_back():
             return True
         if phrase.removeprefix("jarvis ") in HEARD:
             heard(session, voice=voice)
@@ -210,6 +212,12 @@ def carry_out(session, text, *, voice=False):
             session.listening = False
             session.capture()
             return True
+        # A short browser request is done here, without waiting for a model.
+        if not (session.requests or session.hands.granted) and session.browser.instant(
+                text, phrase.removeprefix("jarvis "), lambda problem: report(session, problem, voice=voice)):
+            session.listening = False
+            session.capture()
+            return True
         match = MODE.match(phrase)
         if match and match["mode"] in session.known_modes():
             session.switch_mode(match["mode"])
@@ -224,7 +232,8 @@ def carry_out(session, text, *, voice=False):
         for pattern, action in ((FOCUS, conductor.focus), (DISMISS, conductor.stop), (INTERRUPT, conductor.interrupt)):
             match = pattern.match(phrase)
             agent = match and fleet.find(match["name"])
-            if agent:
+            # “Close browser” is not about the hidden session that works it; only stopping its work is.
+            if agent and not (agent.role == "browser" and pattern is not INTERRUPT):
                 action(agent)
                 session.listening = False
                 session.capture()
@@ -244,7 +253,8 @@ def carry_out(session, text, *, voice=False):
         request = session.requests[0] if session.requests else None
         # Named to the one who is asking, it is your answer, not a task to queue behind the question.
         asking = agent and isinstance(request, Questions) and agent.id == request.owner
-        if agent and agent.role == "services" and not TO_SERVICES.match(text):
+        if agent and ((agent.role == "services" and not TO_SERVICES.match(text))
+                      or (agent.role == "browser" and not TO_BROWSER.match(text))):
             agent = None
         if agent and not asking and not (request and agent is fleet.primary):
             session.dispatch(agent, match["rest"], voice=voice)
@@ -430,6 +440,10 @@ def mcp(session, arguments):
     session.log("Jarvis", session.services.command(arguments))
 
 
+def browser(session, arguments):
+    session.log("Jarvis", session.browser.command(arguments))
+
+
 def phone(session, arguments):
     session.phone.command(" ".join(arguments).lower())
 
@@ -455,5 +469,5 @@ COMMANDS = {
     "/spawn": spawn, "/focus": focus, "/stop": stop, "/agents": agents, "/status": agents,
     "/fork": fork, "/resume": resume, "/merge": merge, "/discard": discard,
     "/workspace": workspace, "/workspaces": workspace, "/projects": projects_folder, "/phone": phone,
-    "/mcp": mcp,
+    "/mcp": mcp, "/browser": browser,
 }

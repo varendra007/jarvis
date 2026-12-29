@@ -346,6 +346,8 @@ class Conductor:
         """Stop what an agent is doing. Returns what was queued for it and so was never sent."""
         if agent.role == "research":  # A question being looked into twice stops too.
             self.session.research.cancel()
+        if agent.role == "browser":  # The steps under way stop, and what was being asked about them.
+            self.session.browser.cancel()
         dropped = self.unsent(agent)
         pair = self.session.pairs.of(agent)
         if pair:  # Stopping the work stops both.
@@ -364,6 +366,7 @@ class Conductor:
 
     def interrupt_all(self):
         self.session.research.cancel()
+        self.session.browser.cancel()
         for agent in self.fleet:
             self.session.remove_requests(agent)
             self.interrupt(agent)

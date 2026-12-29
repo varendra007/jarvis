@@ -1,0 +1,42 @@
+#!/bin/sh
+# Let the Jarvis extension in your Chrome talk to Jarvis on this Mac.
+#
+#   ./setup-browser            write the relay and tell Chrome about it
+#   ./setup-browser uninstall  remove both
+#
+# Then load extension/jarvis in chrome://extensions (or press its reload button if it is there already).
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+home=${JARVIS_HOME:-$HOME/.jarvis}
+hosts=${JARVIS_NATIVE_HOSTS:-$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts}
+host="$home/browser-host"
+manifest="$hosts/local.jarvis.browser.json"
+
+case ${1:-install} in
+    uninstall)
+        rm -f "$host" "$manifest"
+        printf '%s\n' 'The browser relay is removed. Remove the extension in chrome://extensions too.'
+        exit 0 ;;
+    install) ;;
+    *)
+        printf 'Usage: %s [install|uninstall]\n' "$0" >&2
+        exit 2 ;;
+esac
+
+python=$(command -v python3)
+mkdir -p "$home" "$hosts"
+chmod 700 "$home"
+printf '#!/bin/sh\nexec "%s" "%s/jarvis/browser_host.py" "%s/browser.sock"\n' "$python" "$root" "$home" > "$host"
+chmod 700 "$host"
+
+# The ID is the one the key in the extension's manifest gives; only that extension may start the relay.
+"$python" - "$manifest" "$host" <<'PYTHON'
+import json, sys
+path, host = sys.argv[1:]
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump({"name": "local.jarvis.browser", "description": "Jarvis on this Mac", "path": host, "type": "stdio",
+               "allowed_origins": ["chrome-extension://gngflcjofnhfbbimbgpggelngjejbpdi/"]}, handle, indent=2)
+PYTHON
+
+printf 'Set up. Now open chrome://extensions, turn on Developer mode, and load (or reload):\n  %s/extension/jarvis\n' "$root"
