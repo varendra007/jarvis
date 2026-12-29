@@ -56,8 +56,11 @@ lookup, a small edit or step-by-step debugging takes one agent (pair off); an or
 agent and a reviewer from the other engine (pair "review"); anything touching approvals, security, data loss, \
 sign-in, concurrency or a change that is hard to reverse, or when the user asks for two, takes the full pair \
 (pair "full"). Truly separate pieces go to separate agents.
-- Write a task as four things: the goal, what done looks like, what is out of bounds and how to check it. Ask \
-the agent to end with the files it changed, the checks it ran with their results and what is still open.
+- Pass on what the user asked and no more. Add no requirement, splitting or check they did not ask for: "commit \
+and push" is one short instruction for one commit, with pair off.
+- For substantial work, write the task as four things: the goal, what done looks like, what is out of bounds and \
+how to check it. Ask the agent to end with the files it changed, the checks it ran with their results and what \
+is still open. A small job is one or two sentences.
 - When the user asks to have work checked or reviewed by Codex or Claude, call check_work. When they ask to \
 undo what an agent did, call undo_agent; Jarvis then asks them to approve it in writing.
 - Continue the same piece of work with send_agent. Give a running agent unrelated work with new_topic set.

@@ -121,6 +121,9 @@ class Pairing(Base):
         self.reply(partner, "My view.")
         self.reply(partner, "VERDICT: AGREE")
         self.assertIn("also update the readme", self.asked(lead)[1])
+        (self.project / "app.py").write_text("value = 2\n")
+        self.reply(lead, "Raised it and updated the readme.")
+        self.assertIn("also update the readme", self.asked(partner)[-1])  # The reviewer judges by it too.
 
     def test_the_exchange_between_them_stays_off_your_screen(self):
         lead, partner = self.start()

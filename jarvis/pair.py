@@ -203,6 +203,7 @@ class Pair:
         self.waiting = set()  # Agent ids whose reply this step needs.
         self.plan = self.view = self.report = self.summary = ""
         self.held = []  # What you said meanwhile, for the lead's next step.
+        self.added = []  # All of it once passed on, so that the reviewer judges by it too.
         self.partner_since = 0.0
         # What became of the second look, told on screen at the end.
         self.checked = False  # The reviewer answered.
@@ -336,10 +337,14 @@ class Pairs:
         if pair.held:
             text += "\n\nThe user added this while you worked. It counts for more than anything else here:\n"
             text += "\n".join(f"- {words}" for words in pair.held)
+            pair.added += pair.held
             pair.held = []
         self.send(pair.lead, text, shown, voiced)
 
     def ask_partner(self, pair, text):
+        if pair.added:
+            text = ("The user added this after the task began. It counts for more than the task, so work that "
+                    "follows it is not a fault:\n" + "\n".join(f"- {words}" for words in pair.added) + "\n\n" + text)
         pair.partner_since = time.monotonic()
         self.send(pair.partner, text)
 
