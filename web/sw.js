@@ -30,7 +30,7 @@ self.addEventListener("fetch", (event) => {
 // Safari withdraws permission from a page that is woken and shows nothing.
 self.addEventListener("push", (event) => {
   event.waitUntil(self.registration.showNotification("Jarvis", {
-    body: "An agent is waiting for you.", tag: "waiting", renotify: true, icon: "/icon.png",
+    body: "Something is waiting for you.", tag: "waiting", renotify: true, icon: "/icon.png",
   }));
 });
 

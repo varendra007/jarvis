@@ -67,6 +67,7 @@ class Schedule:
     def __init__(self, session):
         self.session = session
         self.checked = 0.0
+        self.unsaid = []  # Reminders waiting for a moment to be said.
 
     def items(self):
         return self.session.config.read(FILE, [])
@@ -137,6 +138,28 @@ class Schedule:
         if not session.mind.hushed():
             session.announce(text)
 
+    def remind(self, text):
+        """Out loud and as a notification: on the phone when it is connected, otherwise on the Mac."""
+        session = self.session
+        session.fleet.primary.log("Jarvis", text)
+        if session.phone.connected:
+            session.phone.alert(text)
+        else:
+            session.alert(text)
+            session.phone.nudge()  # In case it can still be woken. That carries no words.
+        if not session.mind.hushed():
+            self.unsaid.append(text)
+            self.say()
+        if not session.args.demo:
+            session.memory.journal(f"Reminder given: {text}")
+
+    def say(self):
+        """Say what is due, without waiting for a pending approval, but never over you or into a call."""
+        session = self.session
+        if self.unsaid and not (session.busy_hearing() or session.mic_in_use):
+            session.heads_up(" ".join(self.unsaid))
+            self.unsaid.clear()
+
     def free(self):
         """Whether Jarvis itself can take on something now."""
         session = self.session
@@ -150,6 +173,7 @@ class Schedule:
             return
         self.checked = now
         session = self.session
+        self.say()
         items = self.items()
         for item in list(items):
             if item["after"]:
@@ -180,7 +204,7 @@ class Schedule:
             if late <= LATE:
                 self.tell(session.mind.briefing())
         elif item["action"] == "remind":
-            self.tell(f"From earlier, a reminder: {what}" if late > 120 else f"Reminder: {what}")
+            self.remind(f"From earlier, a reminder: {what}" if late > 120 else f"Reminder: {what}")
         elif late > LATE:
             self.tell(f"I did not do this, due {spoken_time(item['due'])}, because I was not running: {what}")
         elif not brain:

@@ -660,6 +660,10 @@ class Phone:
     def tell(self, text):
         self.send({"type": "notice", "text": text})
 
+    def alert(self, text):
+        """Something you asked to be told: the page also posts it as a notification."""
+        self.send({"type": "notice", "text": text, "alert": True})
+
     def hear(self, data, agent=None, heard=()):
         """A recording from the phone. It is turned into words here and then taken like anything said."""
         config = whisper_config()

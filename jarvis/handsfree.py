@@ -154,6 +154,11 @@ def tell(text, tty, program):
         mac.notify(text)
 
 
+def alert(text):
+    with suppress(mac.MacError, OSError):
+        mac.notify(text)
+
+
 def clap_enabled(home):
     """Whether the double clap is on. Read each time, because the menu bar app changes it."""
     if not home:

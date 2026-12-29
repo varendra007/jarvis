@@ -107,6 +107,16 @@ const bytesOf = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 
 const canNotify = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 
+async function alertYou(text) {
+  if (!canNotify() || Notification.permission !== "granted") return;
+  try {
+    const registration = await navigator.serviceWorker.ready;
+    await registration.showNotification("Jarvis", { body: text, tag: "reminder", renotify: true, icon: "/icon.png" });
+  } catch {
+    // It is on screen and spoken all the same.
+  }
+}
+
 async function subscribe() {
   if (!model.pushKey || model.notifying || !canNotify() || Notification.permission !== "granted") return;
   const wanted = bytesOf(model.pushKey.replace(/-/g, "+").replace(/_/g, "/"));
@@ -262,6 +272,7 @@ async function received(message) {
       break;
     case "notice":
       tell(message.text || "");
+      if (message.alert) alertYou(message.text || "");
       break;
     case "error":
       model.mac.starting = false;

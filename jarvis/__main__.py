@@ -130,6 +130,7 @@ def main():
     if not args.demo and not args.mic_test:
         session.notifier = lambda text: threading.Thread(
             target=handsfree.tell, args=(text, tty, program), daemon=True).start()
+        session.alerter = lambda text: threading.Thread(target=handsfree.alert, args=(text,), daemon=True).start()
     if program in handsfree.TERMINALS:
 
         def fill():  # It waits on the window server, so not on the thread that draws.

@@ -3,6 +3,7 @@ from datetime import datetime
 
 from jarvis.bridge import Call
 from jarvis.conductor import Refusal
+from jarvis.engines import Approval
 from jarvis.schedule import following, when
 
 from support import FakeSession, arguments, folder
@@ -68,6 +69,34 @@ class Later(unittest.TestCase):
         self.assertEqual(self.session.spoken().count("Reminder: stretch"), 1)
         self.assertEqual(self.session.schedule.items(), [])
         self.assertTrue((self.home / "schedule.json").is_file())
+
+    def due(self, what):
+        self.alerts = []
+        self.session.alerter = self.alerts.append
+        self.use("schedule", what=what, in_minutes=10)
+        self.overdue()
+
+    def test_a_reminder_is_notified_with_its_words_and_said_past_a_pending_approval(self):
+        self.due("stretch")
+        worker = self.session.conductor.spawn(folder(self), "task")
+        self.session.finish_speaking()
+        self.session.enqueue(Approval("a", "Use Bash", "npm test", lambda allow: None), worker)
+        self.session.finish_speaking()
+        self.session.asked_at = float("-inf")  # The question was a while ago.
+        self.tick()
+        self.assertEqual(self.alerts, ["Reminder: stretch"])
+        self.assertIn("Reminder: stretch", self.session.spoken())
+        self.assertEqual(len(self.session.requests), 1)
+
+    def test_with_the_phone_connected_the_reminder_goes_there(self):
+        sent = []
+        self.session.phone.connected = True
+        self.session.phone.send = sent.append
+        self.due("stretch")
+        self.tick()
+        self.assertIn({"type": "notice", "text": "Reminder: stretch", "alert": True}, sent)
+        self.assertEqual(self.alerts, [])
+        self.assertNotIn("Reminder: stretch", self.session.spoken())  # Said on the phone only.
 
     def test_something_to_do_is_given_to_jarvis_when_it_is_free(self):
         self.use("schedule", what="check the build", action="do", in_minutes=10, repeat="daily")

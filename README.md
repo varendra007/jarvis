@@ -131,7 +131,7 @@ That session can only search and read the web. The Codex one is read-only but ca
 
 ## Reminders and routines
 
-**Remind me in twenty minutes**, **every weekday at nine brief me**, **at six check the build**, or **when Atlas finishes, run the tests**. **/schedule** lists them and **/schedule cancel 2** drops one. They are kept across restarts but only happen while Jarvis is running. A missed reminder is still given; something to do that is more than an hour late is reported instead. Scheduled work asks for the same approvals as any other.
+**Remind me in twenty minutes**, **every weekday at nine brief me**, **at six check the build**, or **when Atlas finishes, run the tests**. **/schedule** lists them and **/schedule cancel 2** drops one. They are kept across restarts but only happen while Jarvis is running. A reminder is said aloud, even while an approval waits, and posted as a notification with its words: on the iPhone when its page is connected, otherwise on the Mac. Those words can show on a locked screen. A missed reminder is still given; something to do that is more than an hour late is reported instead. Scheduled work asks for the same approvals as any other.
 
 ## Calendar and email
 

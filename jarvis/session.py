@@ -21,7 +21,7 @@ from .meetings import Meetings
 from .memory import Memory, Store
 from .mind import Mind
 from .pair import Pairs, Step
-from .phone import Phone
+from .phone import Phone, as_said
 from .progress import Progress
 from .research import Research
 from .schedule import Schedule
@@ -274,6 +274,7 @@ class Session:
         self.reminded = False
         self.glimpse = None  # Set by the app: a mac.Glimpse for what was there before Jarvis came forward.
         self.notifier = None  # Set by the app: posts a macOS notification.
+        self.alerter = None  # The same, posted even while you are looking at Jarvis.
         self.player = None  # Set by the app: a music.Player, which the Jarvis extension listens to.
         self.other_audio = False
         self.mic_in_use = False  # Another application has a microphone open, as in a call.
@@ -451,7 +452,10 @@ class Session:
         """Say something that cannot wait for a pending question to be answered. It asks nothing, so a reply
         to it without the name is not taken as the answer to that question."""
         self.asked_at = float("-inf")
-        if self.phone.speaks(text, False, False) or not (self.voice and self.audio):
+        if self.phone.connected:
+            self.phone.queue(as_said(text))  # Not held behind the question, as ordinary news would be.
+            return
+        if not (self.voice and self.audio):
             return
         self.urgent = text
         asked = sum(1 for job in self.audio_queue if job[1])  # Questions keep their place in front.
@@ -1040,6 +1044,11 @@ class Session:
         it can show on a locked screen."""
         if self.notifier and self.config.read("config.json", {}).get("notifications", True) is not False:
             self.notifier(text)
+
+    def alert(self, text):
+        """A notification with its words, for what you asked to be told, such as a reminder."""
+        if self.alerter and self.config.read("config.json", {}).get("notifications", True) is not False:
+            self.alerter(text)
 
     def add_request(self, request):
         if self.mic_test:
