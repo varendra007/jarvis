@@ -303,6 +303,13 @@ class Conversation(unittest.TestCase):
 
 
 class EngineText(unittest.TestCase):
+    def test_a_codex_failure_or_interruption_needs_no_error_details(self):
+        for status in ("failed", "interrupted"):
+            events = []
+            engine = Codex(Path.cwd(), lambda tag, data: events.append(tag))
+            engine.receive({"method": "turn/completed", "params": {"turn": {"status": status}}})
+            self.assertEqual(events, ["error", "done"])
+
     def test_claude_result_is_spoken_when_there_is_no_assistant_event(self):
         events = []
         engine = Claude(Path.cwd(), lambda tag, data: events.append((tag, data)))

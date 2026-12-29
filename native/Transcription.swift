@@ -161,6 +161,8 @@ enum SpeechInputError: LocalizedError {
 
 struct SpeechActivity {
     static let endPause = 2.0
+    /// Start decoding during the pause. Only the full endPause can release a request.
+    static let decodePause = 1.2
     /// Enough silence after a short command that only stops or refuses. A "yes" is never hurried,
     /// because "yes, but…" is not a yes.
     static let quickPause = 0.8

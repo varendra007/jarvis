@@ -502,14 +502,14 @@ class Pairs:
         lead.report = pair.report
         session.conductor.finished(lead, headline(pair.summary) or pair.report)
         session.notice(f"{lead.label} finished.")
-        spoken = plain(pair.summary) or from_report(pair.report) or "It's done. The details are on screen."
+        spoken = plain(pair.summary) or from_report(pair.report) or "The review details are on screen."
         if caution:
             spoken = f"{spoken.rstrip()} {caution}"
         named = len(session.fleet.workers()) > 1
         brief = headline(spoken)
-        session.fleet.primary.log("Jarvis", f"{lead.label} finished: {brief}" if named else f"Done. {brief}")
+        session.fleet.primary.log("Jarvis", f"{lead.label} reports: {brief}" if named else brief)
         session.fleet.primary.log("System", covered)
-        line = f"{lead.label} is done. {spoken}" if named else f"That's done. {spoken}"
+        line = f"{lead.label}: {spoken}" if named else spoken
         session.last_said = spoken
         session.briefings.expect([session.briefings.add(lead.label, pair.task, spoken)], line)
         session.brief_later(line)

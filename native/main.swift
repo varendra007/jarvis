@@ -28,6 +28,9 @@ final class Audio {
     private var whisperArmed = false
     private var whisperNames = ""
     private var whisperJob: WhisperJob?
+    private var predecode = false
+    private var earlyTranscript: WhisperResult?
+    private var earlyAttempted = false
     private var replay: [AVAudioPCMBuffer] = []
     private var retryingUtterance = false
     private var didReceivePCM = false
@@ -87,6 +90,7 @@ final class Audio {
     func handle(_ message: [String: Any]) {
         switch message["action"] as? String {
         case "capture":
+            predecode = message["predecode"] as? Bool ?? false
             workspaceHint = String((message["workspace"] as? String ?? "").prefix(400))
             preferredBackend = SpeechBackend(rawValue: message["backend"] as? String ?? "auto") ?? .auto
             if let paths = message["whisper"] as? [String: String], let binary = paths["binary"], let model = paths["model"],
@@ -343,6 +347,12 @@ final class Audio {
             if activity.observe(rms: rms, peak: peak, at: now) {
                 emit(["event": "speech_activity", "epoch": epoch])
             }
+            if earlyAttempted && activity.last == now {
+                // More words after a pause. The microphone stayed connected, so keep the entire request.
+                whisperJob?.cancel()
+                whisperJob = nil
+                earlyTranscript = nil
+            }
         }
     }
 
@@ -361,6 +371,8 @@ final class Audio {
         whisperArmed = false
         whisperJob?.cancel()
         whisperJob = nil
+        earlyTranscript = nil
+        earlyAttempted = false
         modernTask?.cancel()
         modernTask = nil
         task?.cancel()
@@ -513,19 +525,31 @@ final class Audio {
         if finishRequested { finishUtterance() }
     }
 
-    private func decodeWhisper(id: Int) {
+    private func decodeWhisper(id: Int, early: Bool = false) {
+        if early {
+            earlyAttempted = true  // At most one extra decode if the speaker pauses to think.
+        } else if let ready = earlyTranscript {
+            transcript(ready.text, final: true, confidence: ready.confidence)
+            commitRecognition()
+            return
+        } else if whisperJob != nil {
+            emit(["event": "speech_activity", "epoch": epoch, "wait": finalizationLimit])
+            return  // The early job is still running. Its completion will now commit the transcript.
+        }
         let elapsed = clock - recognitionStarted
         let start = max(audioSince, resumeAt, (activity.start ?? (clock - min(elapsed, 3))) - 0.35)
-        let recording = inputEndedAt.map { bridge.replay(after: start, through: $0) } ?? []
+        let end = early ? clock : inputEndedAt
+        let recording = end.map { bridge.replay(after: start, through: $0) } ?? []
         guard let config = whisperConfig, activity.voiced >= 0.12, !recording.isEmpty else {
-            commitRecognition()
+            if !early { commitRecognition() }
             return
         }
         // Decoding time grows with the recording; giving up early would discard the whole request.
         let seconds = recording.reduce(0.0) { $0 + Double($1.frameLength) / $1.format.sampleRate }
         finalizationLimit = max(14, seconds * 0.5 + 10)
-        finalizingAt = clock
-        emit(["event": "speech_activity", "epoch": epoch, "wait": finalizationLimit])
+        if !early {
+            emit(["event": "speech_activity", "epoch": epoch, "wait": finalizationLimit])
+        }
         if let spoken = activity.start, clock - spoken > CaptureBuffer.retention {
             emit(["event": "voice_note", "message":
                 "That was longer than \(Int(CaptureBuffer.retention / 60)) minutes, so the beginning was not transcribed."])
@@ -533,8 +557,15 @@ final class Audio {
         let job = WhisperJob(config, names: whisperNames)
         whisperJob = job
         job.start(recording) { result in
-            guard self.recognitionID == id else { return }
+            guard self.recognitionID == id, self.whisperJob === job else { return }
             self.whisperJob = nil
+            if self.finalizingAt == 0 {
+                // Never emit even a partial before the full pause. Retry a weak result with all the audio.
+                if case .success(let preview) = result, !preview.text.isEmpty, preview.confidence >= 0.72 {
+                    self.earlyTranscript = preview
+                }
+                return
+            }
             switch result {
             case .success(let transcript):
                 self.transcript(transcript.text, final: true, confidence: transcript.confidence)
@@ -931,6 +962,10 @@ final class Audio {
         if legacyClosed || activity.hasEnded(at: clock, minimumVoiced: minimum, pause: pause) ||
             (heardAt > 0 && activity.voiced < 0.22 && clock - heardAt >= SpeechActivity.endPause) {
             finishUtterance()
+        } else if predecode, whisperArmed, !earlyAttempted,
+                  activity.hasEnded(at: clock, pause: SpeechActivity.decodePause),
+                  let start = activity.start, clock - start < 20 {
+            decodeWhisper(id: recognitionID, early: true)
         } else if clock - recognitionStarted > 45, heardAt == 0, activity.voiced < 0.22,
                   activity.last.map({ clock - $0 >= SpeechActivity.endPause }) ?? true {
             resetRecognition(keepingPendingAudio: true)

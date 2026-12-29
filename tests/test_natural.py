@@ -66,6 +66,23 @@ class SaidAsWritten(Natural):
         self.session.finish_speaking()
         self.assertEqual(self.session.spoken(), ["It went through this time."])
 
+    def test_an_error_already_said_as_written_is_not_said_again(self):
+        self.hear("Hey Jarvis, how was the build?")
+        self.write("API Error: the service is overloaded. Try again shortly.")
+        self.session.on_engine("error", "API Error: the service is overloaded. Try again shortly.", self.brain)
+        self.done()
+        self.session.finish_speaking()
+        self.assertEqual(" ".join(self.session.spoken()),
+                         "API Error: the service is overloaded. Try again shortly.")
+
+    def test_an_error_that_was_not_written_is_still_said(self):
+        self.hear("Hey Jarvis, how was the build?")
+        self.write("Let me look. ")
+        self.session.on_engine("error", "The connection dropped.", self.brain)
+        self.done()
+        self.session.finish_speaking()
+        self.assertIn("The connection dropped.", " ".join(self.session.spoken()))
+
     def test_stop_reaches_it_while_an_agent_is_on_screen(self):
         self.hear("Hey Jarvis, start on the build")
         worker = self.session.conductor.spawn(self.session.args.cwd, "Build it", engine="claude")

@@ -135,7 +135,9 @@ That session can only search and read the web. The Codex one is read-only but ca
 
 ## Did it hear me?
 
-**/heard**, or **“did you hear me?”**, shows what Jarvis heard lately and what became of each: sent on, taken as an answer, kept, or nothing. It is kept in `~/.jarvis/heard.json` for two days and holds what was said to Jarvis, plus anything picked up while an approval or question waited. `"record_heard": false` in `~/.jarvis/config.json` turns it off.
+**/heard**, or **“did you hear me?”**, shows recent requests and what Jarvis did with them. If another app is playing sound, start with **Hey Jarvis**. A plain **Jarvis** can be ignored in that situation, and the log explains why. Unclear requests held for review can be corrected on screen or said again.
+
+Jarvis keeps this record in `~/.jarvis/heard.json` for two days. It includes what you said to Jarvis and anything picked up while an approval or question waited. Set `"record_heard": false` in `~/.jarvis/config.json` to turn it off.
 
 ## Reminders and routines
 
@@ -205,7 +207,7 @@ To keep other people’s words out, a reply without **Jarvis** counts only withi
 Claude Code runs in **auto mode**: most edits and commands go ahead without asking, and Claude's own safety check blocks risky ones. Start with `--permission-mode manual` to be asked as before, or `acceptEdits` to skip questions for file edits only. The secretary always stays read-only. Codex keeps its own approval policy.
 
 - **F2** toggles the microphone. **F3** toggles speech. **F4** opens the listening window, or finishes the phrase already being captured. **F7** toggles review for every spoken request. **F8** opens the microphone check.
-- Words heard fairly well but not clearly go to Jarvis marked “(heard unclearly)”, and it is told to check with you before acting on them. Anything less clear goes in the input field and Jarvis asks you to say it again, which you can do without its name. Or edit the words and press **Enter** to send them, or **Esc** to discard them. Start with `--confirm-voice` to review every dictated request.
+- Words heard fairly well but not clearly go to Jarvis marked “(heard unclearly)”, and it is told to check with you before acting on them. Anything less clear goes in the input field and Jarvis asks you to say it again, which you can do without its name unless other sound is playing: then start with **Hey Jarvis**. Or edit the words and press **Enter** to send them, or **Esc** to discard them. Start with `--confirm-voice` to review every dictated request.
 - **Esc** stops playback, skips a pending approval or question, or interrupts the engine when it is working silently.
 - **PgUp / PgDn** scroll the conversation or the current approval.
 - **Ctrl+D** or `/quit` exits.

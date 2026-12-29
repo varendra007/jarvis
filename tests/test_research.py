@@ -53,6 +53,43 @@ class Looking(unittest.TestCase):
         self.use("look_up", question="And the one before?")
         self.assertEqual(self.agents("research"), [first])
 
+    def test_only_the_current_completed_lookup_can_be_handed_over(self):
+        self.use("look_up", question="First?")
+        lead, = self.agents("research")
+        self.reply(lead, "Old answer.")
+        self.use("look_up", question="Second?")
+        self.assertIn("Lookup in progress: Second?", self.session.brain.context())
+        self.assertTrue(self.use("look_up", question="Third?", deep=True)[1])
+        self.assertEqual(self.session.research.question, "Second?")
+        for state in ("pending", "failed"):
+            if state == "failed":
+                self.session.on_engine("error", "Offline.", lead)
+                self.reply(lead, "Incomplete answer.")
+                self.assertIn("ended without an answer", self.session.brain.context())
+            self.assertTrue(self.use("spawn_agent", workspace=str(self.session.args.cwd),
+                                     task="Build", with_research=True)[1], state)
+        self.assertFalse(self.session.fleet.workers())
+
+    def test_a_cancelled_lookup_cannot_publish_a_late_reply(self):
+        self.use("look_up", question="First?")
+        lead, = self.agents("research")
+        self.session.research.stop()
+        self.reply(lead, "Partial result.")
+        self.assertFalse(self.session.research.answer or lead.report)
+        self.assertIsNone(self.session.briefings.latest())
+
+    def test_a_mode_switch_forgets_research(self):
+        self.use("look_up", question="Private question?")
+        self.reply(self.agents("research")[0], "Private answer.")
+        self.session.switch_mode("work")
+        self.assertFalse(self.session.research.answer or self.session.research.question)
+
+    def test_losing_the_lead_releases_the_other_researchers(self):
+        self.use("look_up", question="First?", deep=True)
+        self.session.on_process(self.agents("research")[0], "exit", 1)
+        self.assertFalse(self.session.research.running() or self.agents("partner"))
+        self.assertFalse(self.use("look_up", question="Another?")[1])
+
     def test_a_deep_question_is_looked_into_twice_and_answered_once(self):
         self.use("look_up", question="Which database should I use?", deep=True)
         lead, = self.agents("research")

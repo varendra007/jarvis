@@ -210,6 +210,7 @@ class Written(Base):
                        "Jarvis, confirm this action", "yes, delete it all"):
             self.hear(phrase)
             self.assertEqual(self.decisions, [], phrase)
+            self.assertNotIn("approved:", " ".join(self.session.heardlog.entries()[-1]["did"]))
         self.session.input("/approve", voice=True)
         self.session.input("yes", voice=True)
         self.assertEqual(self.decisions, [])

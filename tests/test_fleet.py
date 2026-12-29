@@ -182,7 +182,7 @@ class Fleet(unittest.TestCase):
         self.assertEqual(len(state.spoken()), spoken)
         state.listening = False
         state.pump_announcements()
-        self.assertEqual(state.spoken()[-1], "Atlas is done. The build passed.")
+        self.assertEqual(state.spoken()[-1], "Atlas: The build passed.")
 
     def test_a_folder_without_commits_takes_one_writer(self):
         state = self.session

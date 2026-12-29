@@ -70,7 +70,7 @@ class Pairing(Base):
         self.assertNotIn(partner, list(self.session.fleet))
         self.assertFalse(self.session.pairs.active)
         self.assertEqual(lead.report, "Raised it.")
-        self.assertIn("That's done.", self.session.spoken()[-1])
+        self.assertEqual("Raised it.", self.session.spoken()[-1])
         self.assertEqual(self.session.memory.read("durations.json", [])[0]["kind"], "pair")
 
     def test_you_are_never_told_who_does_what(self):
