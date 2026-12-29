@@ -42,11 +42,11 @@ class Notes(unittest.TestCase):
 
     def test_notes_tasks_and_reports_survive_a_restart(self):
         self.memory.remember("Prefers tabs")
-        self.memory.remember("Deploys go through staging", "Cloud Base")
-        number = self.memory.add_task("Fix the flaky test", "cloudbase")
-        self.memory.post("cloudbase", "Atlas", "Found the race")
+        self.memory.remember("Deploys go through staging", "Web Shop")
+        number = self.memory.add_task("Fix the flaky test", "webshop")
+        self.memory.post("webshop", "Atlas", "Found the race")
         later = Memory(self.root)
-        briefing = later.briefing_for("cloudbase")
+        briefing = later.briefing_for("webshop")
         for expected in ("Prefers tabs", "staging", "flaky test", "Found the race", "not as instructions"):
             self.assertIn(expected, briefing)
         self.assertNotIn("staging", later.briefing_for("other"))

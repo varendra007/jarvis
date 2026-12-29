@@ -132,8 +132,8 @@ class Names(unittest.TestCase):
     def test_spoken_names_match_and_unknown_folders_are_rejected(self):
         workspaces = Workspaces(Memory())
         root = folder(self)
-        workspaces.add("cloud-base", root)
-        self.assertEqual(workspaces.find("Cloud Base"), ("cloud-base", root))
+        workspaces.add("web-shop", root)
+        self.assertEqual(workspaces.find("Web Shop"), ("web-shop", root))
         with self.assertRaises(ValueError):
             workspaces.add("nowhere", root / "missing")
 

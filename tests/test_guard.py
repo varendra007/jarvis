@@ -99,6 +99,12 @@ QUIET = (
 
 class Narrow(unittest.TestCase):
     def setUp(self):
+        # A home of its own with a startup file in it, so that the result does not depend on whose Mac runs this.
+        home = folder(self)
+        (home / ".zshrc").write_text("x")
+        patched = mock.patch.dict(os.environ, {"HOME": str(home)})
+        patched.start()
+        self.addCleanup(patched.stop)
         self.cwd = folder(self)
         (self.cwd / "full").mkdir()
         for name in ("old.txt", "other.txt", "full/old.txt", ".env", "data.db"):

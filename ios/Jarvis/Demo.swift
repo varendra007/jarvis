@@ -19,8 +19,8 @@ enum Demo {
         model.agents = [
             AgentInfo(id: 1, name: "Jarvis", primary: true, engine: "claude", state: "ready", workspace: "jarvis",
                       context: 41_000, limit: 100_000),
-            AgentInfo(id: 2, name: "Atlas", engine: "claude", state: "working", workspace: "cloudbase",
-                      folder: "~/code/cloudbase", task: "Fix the failing tests in the billing service",
+            AgentInfo(id: 2, name: "Atlas", engine: "claude", state: "working", workspace: "webshop",
+                      folder: "~/code/webshop", task: "Fix the failing tests in the billing service",
                       doing: "running the tests again", elapsed: 252, usual: 420, context: 93_000, limit: 150_000,
                       fresh: 184_000, cached: 2_300_000, output: 31_000, compactions: 1, cpu: 23, memory: 612,
                       activity: ["Read billing/invoice.py", "Read tests/test_invoice.py",

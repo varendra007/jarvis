@@ -15,7 +15,7 @@ class Base(unittest.TestCase):
 
     def setUp(self):
         self.home = folder(self) / "home"
-        for name in ("code/jarvis", "code/cloud-base/src", "code/clients/billing", "code/archive/billing",
+        for name in ("code/jarvis", "code/web-shop/src", "code/clients/billing", "code/archive/billing",
                      "Notes", "Documents/taxes", ".ssh", "Library/Keys"):
             (self.home / name).mkdir(parents=True)
         patched = mock.patch.dict(os.environ, {"HOME": str(self.home)})
@@ -171,10 +171,10 @@ class Creating(Base):
         self.assertEqual(projects.default_folder(self.session), self.home / "Projects")
 
     def test_not_inside_someone_elses_repository(self):
-        git(self.home / "code" / "cloud-base", "init", "-q")
+        git(self.home / "code" / "web-shop", "init", "-q")
         self.assertIn("git repository", self.refused("create_project", name="app",
-                                                     location=str(self.home / "code" / "cloud-base" / "src")))
-        self.assertFalse((self.home / "code" / "cloud-base" / "src" / "app").exists())
+                                                     location=str(self.home / "code" / "web-shop" / "src")))
+        self.assertFalse((self.home / "code" / "web-shop" / "src" / "app").exists())
 
     def test_a_home_folder_kept_in_git_is_not_one_project(self):
         git(self.home, "init", "-q")
@@ -195,14 +195,14 @@ class Creating(Base):
 
 class Finding(Base):
     def test_a_spoken_name_finds_and_registers_the_folder(self):
-        self.done("find_folder", name="Cloud Base")
-        self.assertEqual(self.registered("cloud base"), self.home / "code" / "cloud-base")
-        self.assertIn("already registered", self.done("find_folder", name="cloud base"))
+        self.done("find_folder", name="Web Shop")
+        self.assertEqual(self.registered("web shop"), self.home / "code" / "web-shop")
+        self.assertIn("already registered", self.done("find_folder", name="web shop"))
 
     def test_extra_words_are_not_part_of_the_name(self):
-        self.done("find_folder", name="my cloud base folder")
-        self.assertEqual(self.registered("cloud-base"), self.home / "code" / "cloud-base")
-        self.assertIn("already registered", self.done("find_folder", name="the cloud base project"))
+        self.done("find_folder", name="my web shop folder")
+        self.assertEqual(self.registered("web-shop"), self.home / "code" / "web-shop")
+        self.assertIn("already registered", self.done("find_folder", name="the web shop project"))
 
     def test_the_top_of_the_home_folder_is_searched(self):
         self.done("find_folder", name="notes")
@@ -216,19 +216,19 @@ class Finding(Base):
         self.assertIsNone(self.registered("billing"))
 
     def test_a_near_match_is_asked_about(self):
-        text = self.done("find_folder", name="cloud bass")
-        self.assertIn(str(self.home / "code" / "cloud-base"), text)
+        text = self.done("find_folder", name="web shot")
+        self.assertIn(str(self.home / "code" / "web-shop"), text)
         self.assertIn("Ask the user", text)
-        self.assertIsNone(self.registered("cloud bass"))
+        self.assertIsNone(self.registered("web shot"))
 
     def test_an_unknown_name_is_asked_about(self):
         self.assertIn("Ask the user where it is", self.done("find_folder", name="zebra"))
 
     def test_personal_hidden_and_repository_insides_are_not_searched(self):
-        git(self.home / "code" / "cloud-base", "init", "-q")
+        git(self.home / "code" / "web-shop", "init", "-q")
         names = {path.relative_to(self.home).as_posix() for path in projects.candidates(self.session)}
         self.assertIn("Documents", names)  # Its name only.
-        for unwanted in ("Documents/taxes", ".ssh", "Library", "Library/Keys", "code/cloud-base/src"):
+        for unwanted in ("Documents/taxes", ".ssh", "Library", "Library/Keys", "code/web-shop/src"):
             self.assertNotIn(unwanted, names)
         self.assertIn("won't register", self.refused("find_folder", name="documents"))
         self.assertIsNone(self.registered("documents"))
