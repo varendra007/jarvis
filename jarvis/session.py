@@ -9,7 +9,7 @@ import unicodedata
 from collections import deque
 from pathlib import Path
 
-from . import audio, commands, consent, guard, handsfree, mac
+from . import audio, commands, consent, guard, handsfree, mac, projects
 from .agents import Agent, Fleet
 from .brain import Brain, with_rules
 from .briefing import LONGEST, Briefings, from_report, headline, pieces
@@ -409,7 +409,7 @@ class Session:
 
     def open_memory(self):
         self.memory = self.memory_for(self.mode)
-        self.workspaces = Workspaces(self.memory)
+        self.workspaces = Workspaces(self.memory, lambda: projects.in_work_folder(self) if self.saved_to else ())
         if self.saved_to and not self.workspaces.find(self.args.cwd.name):
             try:
                 self.workspaces.add(self.args.cwd.name, self.args.cwd)

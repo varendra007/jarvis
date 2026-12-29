@@ -131,13 +131,25 @@ def key(name):
 
 
 class Workspaces:
-    """Spoken names for folders. ``store`` is a memory.Store."""
+    """Spoken names for folders. ``store`` is a memory.Store. ``discover`` lists the folders in your work
+    folder, which are projects without being registered."""
 
-    def __init__(self, store):
+    def __init__(self, store, discover=lambda: ()):
         self.store = store
+        self.discover = discover
+
+    def saved(self):
+        """Those registered by name."""
+        return self.store.read("workspaces.json", {})
 
     def all(self):
-        return self.store.read("workspaces.json", {})
+        entries = dict(self.saved())
+        names, paths = {key(name) for name in entries}, {entry["path"] for entry in entries.values()}
+        for path in self.discover():
+            if key(path.name) and key(path.name) not in names and str(path) not in paths:
+                names.add(key(path.name))
+                entries[path.name] = {"path": str(path)}
+        return entries
 
     def add(self, name, path, **settings):
         path = Path(path).expanduser().resolve()
@@ -145,14 +157,14 @@ class Workspaces:
             raise ValueError("A workspace needs a name.")
         if not path.is_dir():
             raise ValueError(f"Not a directory: {path}")
-        entries = {label: entry for label, entry in self.all().items() if key(label) != key(name)}
-        previous = next((entry for label, entry in self.all().items() if key(label) == key(name)), {})
+        entries = {label: entry for label, entry in self.saved().items() if key(label) != key(name)}
+        previous = next((entry for label, entry in self.saved().items() if key(label) == key(name)), {})
         entries[name] = {**previous, **settings, "path": str(path)}
         self.store.write("workspaces.json", entries)
 
     def remove(self, name):
-        entries = {label: entry for label, entry in self.all().items() if key(label) != key(name)}
-        found = len(entries) != len(self.all())
+        entries = {label: entry for label, entry in self.saved().items() if key(label) != key(name)}
+        found = len(entries) != len(self.saved())
         self.store.write("workspaces.json", entries)
         return found
 

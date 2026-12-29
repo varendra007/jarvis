@@ -43,7 +43,7 @@ class Mind:
         minutes = session.config.read("config.json", {}).get("watch_minutes", 5)
         if not minutes:
             return
-        self.watcher = Watcher(lambda: session.workspaces.all(),
+        self.watcher = Watcher(lambda: session.workspaces.saved(),
                                lambda news: session.events.put(("watch", None, "news", news)),
                                interval=max(1, minutes) * 60)
         self.watcher.start()

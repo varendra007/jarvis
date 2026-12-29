@@ -375,11 +375,14 @@ def workspace(session, arguments):
 def projects_folder(session, arguments):
     if arguments:
         path = projects.set_default_folder(session, " ".join(arguments))
-        session.log("System", f"New projects go in {path}.")
+        session.log("System", f"The work folder is {path}. Every folder in it is a project, and new ones go there.")
     else:
         searched = ", ".join(str(root) for root in projects.search_roots(session)) or "none yet"
-        session.log("Jarvis", f"New projects go in {projects.default_folder(session)}. "
-                              f"Folders searched by name: {searched}.")
+        found = [f"{path.name}{'' if (path / '.git').exists() else '  (no git yet)'}"
+                 for path in projects.in_work_folder(session)]
+        session.log("Jarvis", "\n".join([f"Work folder: {projects.default_folder(session)}",
+                                         *(found or ["No projects in it yet."]),
+                                         f"Folders searched by name: {searched}."]))
 
 
 def mode(session, arguments):

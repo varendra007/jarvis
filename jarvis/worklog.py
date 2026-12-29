@@ -191,7 +191,7 @@ class Worklog:
         self.live = {}  # Work going on, by agent id.
         self.past = {}  # The last finished work of each agent still here.
         self.places = {}  # Place, or None outside git, by folder.
-        self.wanted = None  # The folder on screen.
+        self.wanted = {}  # Folders on screen, and when each was last asked for.
         self.looking = False
         self.due = 0.0
 
@@ -261,8 +261,8 @@ class Worklog:
             if sight.commits:
                 more = "+" if len(sight.commits) == COMMITS else ""
                 done.append(f"{len(sight.commits)}{more} commit{'' if len(sight.commits) == 1 else 's'} made")
-            opening = "Stopped part way. So far, on" if work.outcome == "stopped" else "On"
-            lines.append(f"{opening} {sight.where()}: {' and '.join(done)}.")
+            opening = "Stopped part way. So far, in" if work.outcome == "stopped" else "In"
+            lines.append(f"{opening} {work.workspace}, on {sight.where()}: {' and '.join(done)}.")
         if work.seconds is not None and work.outcome == "done":
             lines.append(f"It took {lasting(work.seconds)}.")
         lines = [" ".join(lines)]
@@ -301,38 +301,54 @@ class Worklog:
             del self.past[key]
         if self.looking or time.monotonic() < self.due:
             return
-        works, folder = [work for work in self.live.values() if work.root], self.wanted
-        if not works and folder is None:
+        works = [work for work in self.live.values() if work.root]
+        self.wanted = {folder: at for folder, at in self.wanted.items() if time.monotonic() - at < RESTING}
+        folders = list(self.wanted)
+        if not works and not folders:
             return
         self.looking = True
 
         def run():
             begun = time.monotonic()
-            here, seen = None, []
+            here, seen = {}, []
             try:
-                here = place(folder) if folder is not None else None
+                here = {folder: place(folder) for folder in folders}
                 seen = [(work, work.look()) for work in works]
             finally:
                 cost = time.monotonic() - begun
-                session.events.put(("later", None, "worklog", lambda: self.seen(folder, here, seen, cost)))
+                session.events.put(("later", None, "worklog", lambda: self.seen(here, seen, cost)))
 
         session.in_background(run)
 
-    def seen(self, folder, here, seen, cost):
+    def seen(self, here, seen, cost):
         self.looking = False
         # A large repository is looked at less often, so that looking stays a small part of its load.
         self.due = time.monotonic() + max(WORKING if self.live else RESTING, 10 * cost)
-        if folder is not None:
-            self.places = {folder: here}
+        self.places = here
         for work, sight in seen:
             if sight and not work.outcome:
                 work.sight = sight
 
     def place(self, folder):
-        """Where the folder on screen stands, as last seen."""
-        if folder != self.wanted:
-            self.wanted, self.due = folder, 0.0
+        """Where a folder on screen stands, as last seen."""
+        if folder not in self.wanted:
+            self.due = 0.0
+        self.wanted[folder] = time.monotonic()
         return self.places.get(folder)
+
+    def branch(self, agent):
+        """The branch an agent works on, "no git", or "" before the first look."""
+        work = self.live.get(agent.id) or self.past.get(agent.id)
+        found = self.place(agent.cwd)
+        if agent.worktree:
+            target = work.sight.target if work and work.sight else ""
+            return f"copy of {target}" if target else "own copy"
+        return found.branch if found else "no git" if agent.cwd in self.places else ""
+
+    def on(self, agent):
+        """" on main", for a sentence about an agent; "" when there is no branch to name."""
+        found = self.places.get(agent.cwd)
+        return f" on {self.branch(agent)}" if found else ""
 
     def shown(self):
         """The work to show: the focused agent's own or, beside Jarvis, the latest under way or finished."""
@@ -358,13 +374,10 @@ class Worklog:
         return f"So far that's {' and '.join(parts)} on {sight.where()}."
 
     def brief(self, agent):
-        """The branch and count for an agent's row, or ""."""
+        """How many files an agent's work has changed, for its row, or ""."""
         work = self.live.get(agent.id)
-        if not work or not work.sight:
-            return ""
-        count = len(work.sight.files)
-        return f"⎇ {work.sight.target + ' (copy)' if work.sight.target else work.sight.place.branch}" + (
-            f" · {plural(count, 'file')}" if count else "")
+        count = len(work.sight.files) if work and work.sight else 0
+        return plural(count, "file") if count else ""
 
     def card(self, work, limit):
         """[(text, tone, right-hand text)] for the screen, in at most ``limit`` rows."""

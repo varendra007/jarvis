@@ -1,10 +1,11 @@
 import os
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from jarvis import brain, projects
 from jarvis.bridge import Call
-from jarvis.workspaces import git
+from jarvis.workspaces import git, key
 
 from support import FakeSession, arguments, folder
 
@@ -45,11 +46,50 @@ class Base(unittest.TestCase):
         return text
 
     def registered(self, name):
-        found = self.session.workspaces.find(name)
-        return found and found[1]
+        saved = {key(label): Path(entry["path"]) for label, entry in self.session.workspaces.saved().items()}
+        return saved.get(key(name))
 
     def workers(self):
         return self.session.fleet.workers()
+
+
+class WorkFolder(Base):
+    def setUp(self):
+        super().setUp()
+        self.shop = self.home / "Projects" / "shop-site"
+        self.shop.mkdir(parents=True)
+
+    def test_a_folder_put_there_is_a_project_at_once(self):
+        self.assertIsNone(self.registered("shop site"))
+        self.assertIn("shop-site", self.session.brain.context())
+        self.assertIn("shop site", self.session.vocabulary())
+        self.done("spawn_agent", workspace="shop site", task="Fix it.")
+        self.assertEqual(self.workers()[0].cwd, self.shop)
+        self.assertEqual(self.registered("shop site"), self.shop)  # Used, so remembered.
+
+    def test_a_folder_taken_away_is_no_longer_one(self):
+        self.shop.rmdir()
+        self.assertIsNone(self.session.workspaces.find("shop-site"))
+
+    def test_a_registered_name_wins_and_private_links_are_left_out(self):
+        (self.home / "Projects" / "billing").mkdir()
+        (self.home / "Projects" / "keys").symlink_to(self.home / ".ssh")
+        self.session.workspaces.add("billing", self.home / "code" / "clients" / "billing")
+        self.assertEqual(self.session.workspaces.find("billing")[1], self.home / "code" / "clients" / "billing")
+        self.assertIsNone(self.session.workspaces.find("keys"))
+
+    def test_a_new_project_has_its_own_history(self):
+        self.done("create_project", name="app")
+        self.assertEqual(git(self.home / "Projects" / "app", "symbolic-ref", "--short", "HEAD"), "main")
+
+    def test_the_command_lists_them(self):
+        self.session.input("/projects")
+        self.assertIn("shop-site  (no git yet)", self.session.notes[-1][1])
+
+    def test_started_from_its_own_code_jarvis_works_elsewhere(self):
+        with mock.patch.object(projects, "SOURCE", self.session.args.cwd):
+            self.assertIn("Jarvis's own source, not a project", self.session.brain.context())
+            self.assertEqual(self.session.conductor.folder("./shop-site")[0], self.shop)
 
 
 class Creating(Base):
@@ -105,13 +145,16 @@ class Creating(Base):
     def test_the_place_can_be_said_or_configured(self):
         self.done("create_project", name="one", location=str(self.home / "code"))
         self.assertTrue((self.home / "code" / "one").is_dir())
-        self.done("create_project", name="two", location="one")  # A registered name.
-        self.assertTrue((self.home / "code" / "one" / "two").is_dir())
+        self.session.workspaces.add("clients", self.home / "code" / "clients")
+        self.done("create_project", name="two", location="clients")  # A registered name.
+        self.assertTrue((self.home / "code" / "clients" / "two").is_dir())
+        # The first project has its own history now, so another is not put inside it.
+        self.assertIn("git repository", self.refused("create_project", name="in", location="one"))
         self.session.input("/projects ~/work")
         self.done("create_project", name="three")
         self.assertTrue((self.home / "work" / "three").is_dir())
         self.assertEqual(self.session.config.read("config.json", {})["projects_folder"], str(self.home / "work"))
-        self.assertIn(f"New projects go in: {self.home / 'work'}", self.session.brain.context())
+        self.assertIn(f"new projects go: {self.home / 'work'}", self.session.brain.context())
 
     def test_a_mode_may_have_its_own_place(self):
         self.session.config.write("config.json", {"projects_folder": "~/work",

@@ -103,7 +103,7 @@ class Working(Base):
         for part in ("⎇ ", "change it", "Working through it", "Set the value", "1 file changed  +1 −1", "M app.py"):
             self.assertIn(part, text)
         self.assertIn("1 changed file and 1 commit", self.session.progress.report())
-        self.assertIn("1 file", self.log.brief(agent))
+        self.assertEqual(self.log.brief(agent), "1 file")
 
     def test_the_card_keeps_to_its_height(self):
         self.begin()
@@ -145,7 +145,7 @@ class Summing(Base):
         summary, = self.summaries()
         branch = run(self.where, "branch", "--show-current").strip()
         self.assertTrue(summary.startswith("Fixed the value."), summary)
-        for part in (f"On {branch}: 1 file changed (+1 −1).", "It took about a minute.", "· app.py +1 −1",
+        for part in (f"In {self.where.name}, on {branch}: 1 file changed (+1 −1).", "It took about a minute.", "· app.py +1 −1",
                      "Checked: unit tests: 12 passed", "Nothing is committed yet."):
             self.assertIn(part, summary)
         self.assertNotIn("Still open", summary)
@@ -163,7 +163,7 @@ class Summing(Base):
         self.session.conductor.interrupt(agent)
         self.session.on_engine("done", None, agent)
         self.session.update()
-        self.assertIn("Stopped part way. So far, on", self.summaries()[0])
+        self.assertIn(f"Stopped part way. So far, in {self.where.name}, on ", self.summaries()[0])
         self.assertEqual(self.log.live, {})
 
     def test_work_whose_engine_went_away_is_closed(self):
@@ -180,7 +180,7 @@ class Summing(Base):
         self.end(nova)
         branch = run(self.where, "branch", "--show-current").strip()
         summary, = self.summaries()
-        self.assertIn(f"On a separate copy of {branch}: 1 file", summary)
+        self.assertIn(f"on a separate copy of {branch}: 1 file", summary)
         self.assertIn(f"Say “merge {nova.label}” to bring it into {branch}.", summary)
 
     def test_outside_git_only_the_report_is_told(self):
@@ -199,7 +199,7 @@ class Summing(Base):
         self.session.update()
         self.session.update()
         self.assertEqual(len(self.summaries()), 1)
-        self.assertTrue(self.summaries()[0].startswith("On "))
+        self.assertTrue(self.summaries()[0].startswith("In "))
 
 
 class Screen(Base):
@@ -223,17 +223,37 @@ class Screen(Base):
         return "\n".join("".join(row).rstrip() for row in grid)
 
     def test_the_branch_and_the_card_are_drawn_when_there_is_room(self):
-        self.begin()
+        agent = self.begin()
         (self.where / "app.py").write_text("value = 2\n")
+        branch = run(self.where, "branch", "--show-current").strip()
         wide = self.draw(40, 130)
-        self.assertIn("2 uncommitted", wide.splitlines()[2])
-        self.assertIn("Work · ", wide)
+        name = agent.workspace
+        self.assertIn(f"Atlas → {name} ⎇ {branch}", wide.splitlines()[2])
+        self.assertIn(f"{name} ⎇ {branch}", wide.splitlines()[3])
+        self.assertIn(f"Work · Atlas on {name}", wide)
         self.assertIn("M app.py", wide)
+        self.assertIn(f"on {branch}, is working", self.session.conductor.status())
+        self.session.conductor.focus(agent)
+        self.assertIn("2 uncommitted", self.draw(40, 130).splitlines()[2])
         for size in ((18, 48), (24, 80), (20, 100)):
             self.assertIn("⎇ ", self.draw(*size).splitlines()[2])
 
     def test_nothing_is_added_before_any_work(self):
-        self.assertNotIn("Work · ", self.draw(40, 130))
+        screen = self.draw(40, 130)
+        self.assertNotIn("Work · ", screen)
+        # Jarvis was started in a repository, but nobody is working on it.
+        self.assertIn("no project open", screen.splitlines()[2])
+        self.assertNotIn("⎇", screen)
+
+    def test_each_agent_shows_its_own_project(self):
+        other = folder(self)
+        run(other, "init", "-q", "-b", "shipping")
+        self.begin()
+        self.session.conductor.spawn(other, "pack it", pair=False)
+        self.session.conductor.spawn(folder(self), "plain", pair=False)
+        rows = self.draw(40, 150).splitlines()[3:6]
+        self.assertIn(f"{other.name} ⎇ shipping", rows[1])
+        self.assertIn("(no git)", rows[2])
 
 
 if __name__ == "__main__":

@@ -10,9 +10,10 @@ import re
 from pathlib import Path
 
 from .conductor import Refusal
-from .workspaces import key, repository
+from .workspaces import GitError, git, key, repository
 
 DEFAULT = "~/Projects"
+SOURCE = Path(__file__).resolve().parent.parent  # Jarvis's own code: a project only when Jarvis itself is worked on.
 # Whole folders that hold too much that is personal. Folders inside them are fine.
 PERSONAL = {"desktop", "documents", "downloads", "movies", "music", "pictures", "public"}
 SYSTEM = ("/applications", "/library", "/system", "/bin", "/etc", "/private/etc", "/sbin", "/usr", "/opt")
@@ -89,6 +90,24 @@ def configured(value):
 def default_folder(session):
     """Where a new project goes when you don't say."""
     return configured(setting(session, "projects_folder") or DEFAULT)
+
+
+def in_work_folder(session):
+    """The projects in the work folder: each folder directly inside it, put there by you or by Jarvis."""
+    root = default_folder(session)
+    if private(root):
+        return []
+    return [path for path in (child.resolve() for child in children(root)) if not too_much(path)]
+
+
+def from_source(session):
+    """Whether Jarvis was started from its own code, as Jarvis Wake does."""
+    return session.args.cwd == SOURCE
+
+
+def base(session):
+    """The folder a relative path starts from."""
+    return default_folder(session) if from_source(session) else session.args.cwd
 
 
 def set_default_folder(session, value):
@@ -270,6 +289,10 @@ def create(session, name, *, location="", starting_agent=False):
                               "new project. Stop it first, or put the project somewhere else.")
         folder.mkdir(parents=True, exist_ok=True)
         session.workspaces.add(slug, folder)
+        try:  # Its own history from the start, apart from every other project's.
+            git(folder, "init", "--quiet", "--initial-branch=main")
+        except GitError as error:
+            session.log("System", f"{slug} has no git history: {error}")
     except (OSError, ValueError) as error:
         raise Refusal(f"I couldn't create the project: {error}") from error
     session.log("System", f"New project {slug}: {folder}")

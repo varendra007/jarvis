@@ -47,12 +47,15 @@ class Conductor:
         return agent
 
     def folder(self, name):
-        """(folder, workspace name) for a registered name or a path."""
+        """(folder, workspace name) for a project's name or a path."""
+        from . import projects  # It uses Refusal from here.
         found = self.workspaces.find(name)
         if found and found[1].is_dir():
+            if found[0] not in self.workspaces.saved():  # Used from now on, so remembered and watched.
+                self.workspaces.add(*found)
             return found[1], found[0]
         path = Path(name).expanduser()
-        path = (path if path.is_absolute() else self.session.args.cwd / path).resolve()
+        path = (path if path.is_absolute() else projects.base(self.session) / path).resolve()
         if name and path.is_dir():
             return path, self.workspaces.name_for(path)
         known = ", ".join(self.workspaces.all()) or "none"
@@ -463,8 +466,8 @@ class Conductor:
         others = [agent for agent in self.fleet.visible() if agent.id != self.fleet.primary_id]
         if not others:
             return "No agents are running."
-        return " ".join(f"{agent.label}, in {agent.workspace or agent.cwd.name}, is {self.state(agent)}."
-                        for agent in others)
+        return " ".join(f"{agent.label}, in {agent.workspace or agent.cwd.name}{self.session.worklog.on(agent)}, "
+                        f"is {self.state(agent)}." for agent in others)
 
     def remember(self, agent):
         """Keep enough about a conversation to resume or merge it later."""

@@ -45,6 +45,10 @@ Each agent is its own Codex or Claude Code process with its own folder, conversa
 - **Stop Atlas** interrupts it, **dismiss Atlas** closes it, and **Jarvis stop all** interrupts everyone.
 - Approvals from all agents share one queue, and Jarvis takes them one at a time: it asks, waits for your decision, says what it did with it, then says who is next. It names the agent and folder, notifies you of a request only when its turn comes, and ignores an approval for half a second after a new request replaces the one on screen. Nothing you say is dropped meanwhile: a note, a reminder or a new job goes to Jarvis, which says it has it and asks again, and a question you have not heard yet stays off the screen until you stop talking.
 
+### Your work folder
+
+Your projects live in one work folder, `~/Projects` unless `/projects ~/somewhere` changes it. Every folder directly inside it is a project: copy, clone or link one in and ask for work on it by name, with nothing to register. Each keeps its own git history, and a project Jarvis creates starts one. `/projects` lists them and marks those without git. Jarvis's own code is a separate place, used only when you ask for Jarvis itself to be fixed.
+
 ### Any folder
 
 Jarvis works outside the folder you launch it from. Say **make a new project called invoice tool and build a CSV importer**, or **work on my billing folder**.
@@ -70,8 +74,8 @@ You deal with Jarvis, not with the steps behind it. It says what it is doing as 
 
 ### What it is doing to the project
 
-- **The branch** is beside the folder at the top, with commits to push or pull and how many files are uncommitted.
-- **The Work card** appears under the conversation in a window at least 90 columns wide with enough height. It shows the branch, the task, the stage and time, and the commits and files as they change, the last one touched first. With several agents it shows the focused one, or the latest while you are with Jarvis; each agent’s row has its branch too.
+- **Who works where** is at the top: your work folder, then each agent with its project and that project's branch, such as `Atlas → billing ⎇ main`. On an agent's own view it is the project's folder and branch, with commits to push or pull and how many files are uncommitted.
+- **The Work card** appears under the conversation in a window at least 90 columns wide with enough height. It shows the branch, the task, the stage and time, and the commits and files as they change, the last one touched first. With several agents it shows the focused one, or the latest while you are with Jarvis; each agent’s row names its project and branch too.
 - **The summary** closes the work in the conversation: how it came out, the files and commits on which branch, what was checked, what is still open, and whether anything is left to commit, push or merge. Work you stop part way says what it left behind. An answer that changed nothing gets no summary.
 
 Files are those that changed in the folder since the request began, so edits you make meanwhile are counted too. Jarvis only reads git for this, every few seconds and less often in a large repository.

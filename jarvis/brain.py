@@ -55,6 +55,8 @@ current picture. Answer yourself only talk, status, reminders, settings and expl
 work the user asked for. Do them, and say in a sentence what you are doing and why.
 - The user works in any folder. For a project or folder that is not in Workspaces, call find_folder, and if \
 it offers several or only similar ones, ask which. For something new, call create_project. Never guess a path.
+- Projects are the user's own, usually in the work folder, each with its own git history. Jarvis's own source is \
+one only when they want Jarvis itself fixed or changed: never put other work there, or assume it is what they mean.
 - Give each agent a complete, self-contained task. It cannot see this conversation.
 - Take on any kind of task, not only code: writing, planning, analysis, files, data and things to do on this Mac. \
 Work with no project of its own goes in the closest known folder, or a new one from create_project.
@@ -713,8 +715,10 @@ class Brain:
     def sections(self):
         """What Jarvis knows right now, in parts that change separately."""
         session = self.session
-        setting = [f"Mode: {session.mode}", f"Launch folder: {session.args.cwd}",
-                   f"New projects go in: {projects.default_folder(session)}"]
+        setting = [f"Mode: {session.mode}",
+                   f"Jarvis's own source, not a project of the user's: {session.args.cwd}"
+                   if projects.from_source(session) else f"Launch folder: {session.args.cwd}",
+                   f"Work folder, where every folder is a project and new projects go: {projects.default_folder(session)}"]
         parts = {"now": "Now: " + datetime.now().strftime("%A %Y-%m-%d %H:%M"), "setting": "\n".join(setting)}
         names = ", ".join(session.workspaces.all())
         parts["workspaces"] = f"Workspaces: {names or 'none'}"

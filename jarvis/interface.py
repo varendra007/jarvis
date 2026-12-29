@@ -7,8 +7,9 @@ import unicodedata
 from datetime import datetime
 from functools import lru_cache
 from itertools import chain, islice
+from pathlib import Path
 
-from . import consent
+from . import consent, projects
 from .engines import ENGINES, Questions
 from .visuals import Orb, waveform
 
@@ -209,19 +210,37 @@ class Terminal:
             focused = agent is state.fleet.focused
             name = f"{mark} {agent.label}"
             self.put(y + row, x, name, "tag" if focused else tone, focused)
-            where = clip(agent.workspace or "", 22)
-            self.put(y + row, x + 14, where, "dim", limit=width - 14)
-            self.put(y + row, x + 38, doing, tone, limit=width - 38)
+            where = self.project(agent) if agent.role == "worker" else agent.workspace
+            self.put(y + row, x + 14, clip(where, 34), "time", limit=width - 14)
+            self.put(y + row, x + 50, doing, tone, limit=width - 50)
 
-    def whereabouts(self, y, x, width, folder):
-        """The folder, with its branch and what is uncommitted there."""
-        found = self.session.worklog.place(folder)
+    def whereabouts(self, y, x, width, agent):
+        """The project in front of you, with its branch and what is uncommitted there. Jarvis itself is on no
+        project, so beside it are the work folder and who is working where."""
+        state = self.session
+        if agent.role in {"brain", "secretary"}:
+            workers = [worker for worker in state.fleet.visible() if worker.role == "worker"]
+            folder = str(projects.default_folder(state)).replace(str(Path.home()), "~", 1)
+            text = f"⌂  Work folder {folder}"
+            self.put(y, x, text, "dim", limit=width)
+            busy = " · ".join(f"{worker.label} → {self.project(worker)}" for worker in workers)
+            self.put(y, x + cells(text) + 3, busy or "no project open", "time" if busy else "dim",
+                     limit=width - cells(text) - 3)
+            return
+        folder = agent.cwd
+        found = state.worklog.place(folder)
         branch = clip(found.line(), width // 2) if found else ""
         room = width - (cells(branch) + 3 if branch else 0)
         name = clip("⌂  " + str(folder), room)
         self.put(y, x, name, "dim")
         if branch:
             self.put(y, x + cells(name) + 3, branch, "time")
+
+    def project(self, agent):
+        """"billing ⎇ main", or only the name until the branch is known."""
+        branch = self.session.worklog.branch(agent)
+        return " ".join(filter(None, (agent.workspace or agent.cwd.name,
+                                      branch and (f"({branch})" if branch == "no git" else f"⎇ {branch}"))))
 
     def work(self, top, left, bottom, right):
         """A card under the conversation with the work under way or just done. Returns the row the
@@ -233,7 +252,7 @@ class Terminal:
             return bottom
         rows = state.worklog.card(found, min(room, 12))
         start = bottom - len(rows) - 1
-        self.frame(start, left, bottom, right, "frame", f"Work · {found.workspace}", "surface")
+        self.frame(start, left, bottom, right, "frame", f"Work · {found.agent.label} on {found.workspace}", "surface")
         x, width = left + 3, right - left - 5
         for y, (text, tone, counts) in enumerate(rows, start + 1):
             space = width - (cells(counts) + 2 if counts else 0)
@@ -369,8 +388,7 @@ class Terminal:
         self.put(1, left + 1, "◈  J A R V I S", "brand", True)
         self.put(1, right - len(clock), clock, "time")
         self.put(1, max(left + 17, right - len(clock) - len(header) - 3), header, "tag", limit=right - left - 27)
-        folder = state.args.cwd if focused.role in {"solo", "brain", "secretary"} else focused.cwd
-        self.whereabouts(2, left + 1, right - left - 2, folder)
+        self.whereabouts(2, left + 1, right - left - 2, focused)
         top, bottom = 4, h - 7
         workers = [agent for agent in state.fleet.visible() if agent.id != state.fleet.primary_id]
         if workers and h >= 30 and w >= 90:
