@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import audio, commands, consent, handsfree, mac
 from .agents import Agent, Fleet
-from .brain import Brain
+from .brain import Brain, with_rules
 from .conductor import Conductor, Refusal
 from .engines import ENGINES, Approval, Options, Questions, user_said
 from .gate import Gate
@@ -752,6 +752,8 @@ class Session:
         if agent.role not in {"secretary", "research", "partner"}:  # Those stay locked down.
             agent.options = agent.options or Options(compact_at=self.compact_at(agent.role))
             agent.options.permission_mode = getattr(self.args, "permission_mode", "auto")
+            if agent.role != "brain":  # Jarvis itself has its persona.
+                agent.options.instructions = with_rules(agent.options.instructions)
         engine = ENGINES[agent.engine_key][1](
             agent.cwd, lambda event, data: self.on_engine(event, data, agent), agent.options)
         agent.engine = engine

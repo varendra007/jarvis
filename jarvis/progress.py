@@ -26,7 +26,7 @@ def activity(item):
     item = str(item)
     if item in {"Read", "Grep", "Glob", "LS", "NotebookRead"} or item.startswith("Reading without asking"):
         return "reading through the code"
-    if item in {"Edit", "Write", "MultiEdit", "NotebookEdit"} or item.startswith("Edit "):
+    if item in {"Edit", "Write", "MultiEdit", "NotebookEdit"} or item.startswith(("Edit ", "Writing without asking")):
         return "making changes"
     if item in {"WebSearch", "WebFetch"}:
         return "looking something up"
