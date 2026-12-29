@@ -54,8 +54,15 @@ def addressed(text):
     return rest or None
 
 
+def literally(text):
+    """Whether this starts with the “=” that sends words to a question, which is never a yes or a no."""
+    return (addressed(text) or text).lstrip().startswith("=")
+
+
 def plain_reply(text):
     """True or False when the whole reply is nothing but yes, or nothing but no. None otherwise."""
+    if literally(text):
+        return None
     tokens = [word for word in words(text).split() if word not in FILLERS]
     kinds, start = set(), 0
     while start < len(tokens):  # Longest first, so that "do not run it" is not "do not" then "run it".

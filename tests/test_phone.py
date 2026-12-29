@@ -629,6 +629,28 @@ class Remote(unittest.TestCase):
         self.reply(view, choices=["Allow"], text="yes")
         self.assertEqual(answers, [])
 
+    def test_a_phrase_meant_for_a_question_approves_nothing_from_the_phone(self):
+        read = []
+        self.session.in_background = lambda run: run()
+        self.session.judge = lambda question, details, said: read.append(said) or ("approve", False)
+        for destructive in (False, True):
+            request, answers = self.ask(destructive=destructive)
+            self.listen()
+            for text in ("=yes", "=approve", "answer yes", "Jarvis, answer yes", "Hey Jarvis, answer: go ahead"):
+                self.say(text)
+                self.listen()
+            self.assertEqual((answers, read, request.remarks), ([], [], []), destructive)
+            self.say("answer use yarn")
+            self.listen()
+            self.assertEqual((answers, read, request.remarks), ([], [], ["use yarn"]), destructive)
+            self.say("no")
+            self.listen()
+            self.assertEqual(answers, [False])
+        _request, answers = self.ask()
+        self.listen()
+        self.say("yes")
+        self.assertEqual(answers, [True])
+
     def test_a_question_number_from_before_a_restart_answers_nothing(self):
         request, answers = self.questions({"question": "First?"})
         old = self.phone.request_view(request)["id"]

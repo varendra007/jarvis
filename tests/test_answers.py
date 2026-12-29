@@ -5,6 +5,8 @@ from unittest.mock import MagicMock, patch
 
 from jarvis.engines import Approval, Questions
 from jarvis.interface import Terminal
+from jarvis.session import approval_reply
+from jarvis import consent
 from tests.support import FakeSession, arguments, folder
 
 
@@ -232,6 +234,148 @@ class AmongAgents(Base):
         self.approval(destructive=True)
         self.say("Jarvis, answer yes")
         self.assertEqual(self.decisions, [])
+
+
+FOR_A_QUESTION = ("=yes", "=approve", "==yes", "Jarvis, =yes", "answer yes", "Jarvis, answer yes",
+                  "Hey Jarvis, answer: go ahead")
+
+
+class Read(Base):
+    """An approval, with a reader of longer replies that says whatever the test tells it to."""
+
+    def setUp(self):
+        super().setUp()
+        self.read, self.jobs, self.passed = [], [], []
+        self.verdict = ("approve", False)
+        self.session.judge = self.judge
+        self.session.dispatch = lambda agent, text, **more: self.passed.append(text)
+
+    def judge(self, question, details, reply):
+        self.read.append(reply)
+        if isinstance(self.verdict, Exception):
+            raise self.verdict
+        return self.verdict
+
+    def held(self):
+        """Readings wait until the test lets them finish."""
+        self.session.in_background = self.jobs.append
+
+    def finish(self):
+        for job in self.jobs:
+            job()
+        self.jobs.clear()
+        self.session.update()
+
+    def typed(self, text):
+        self.session.input(text)
+        self.session.update()
+
+    def spoken(self, text):
+        self.session.finish_speaking()
+        self.session.approval_voice_at = 0.0
+        self.session.utterance(text, confidence=0.95, final=True)
+        self.session.update()
+
+
+class AnswerPhrasesAtApprovals(Read):
+    """“=” and “answer” send words to a question, so at an approval they decide nothing."""
+
+    def test_they_approve_nothing_typed_or_spoken(self):
+        for destructive in (False, True):
+            for send in ("typed", "spoken"):
+                for text in FOR_A_QUESTION:
+                    self.setUp()
+                    self.approval(destructive)
+                    getattr(self, send)(text)
+                    self.assertEqual((self.decisions, self.read, self.session.requests[0].remarks),
+                                     ([], [], []), (destructive, send, text))
+
+    def test_a_plain_yes_still_approves(self):
+        for send, text in (("typed", "yes"), ("spoken", "Jarvis, yes")):
+            self.setUp()
+            self.approval()
+            getattr(self, send)(text)
+            self.assertEqual(self.decisions, [True], send)
+
+    def test_the_words_after_it_go_with_your_decision(self):
+        for send in ("typed", "spoken"):
+            self.setUp()
+            self.approval()
+            getattr(self, send)("Jarvis, answer yes but keep the lockfile")
+            self.assertEqual(self.decisions, [])
+            getattr(self, send)("Jarvis, no")
+            self.assertEqual(self.decisions, [False])
+            self.assertIn("“yes but keep the lockfile”", self.passed[0])
+
+    def test_a_reading_still_under_way_cannot_approve_after_one(self):
+        self.approval()
+        self.held()
+        self.typed("that one looks fine to me")
+        self.typed("=yes")
+        self.finish()
+        self.assertEqual(self.decisions, [])
+        self.assertEqual(self.session.requests[0].remarks, ["that one looks fine to me"])
+
+
+class CommentaryIsKept(Read):
+    """Words that did not settle an approval still go with the decision that does."""
+
+    WORDS = "fine by me but mind the lockfile"
+
+    def settled(self, decision, *earlier):
+        self.typed(decision)
+        self.assertEqual(self.decisions, [decision == "yes"])
+        for words in earlier or (self.WORDS,):
+            self.assertIn(words, self.passed[0])
+
+    def test_after_a_reading_that_is_unclear_fails_or_has_no_reader(self):
+        for case in ("unclear", "failed", "no reader"):
+            for decision in ("yes", "no"):
+                self.setUp()
+                self.verdict = OSError() if case == "failed" else ("unclear", True)
+                if case == "no reader":
+                    self.session.judge = None
+                self.approval()
+                self.typed(self.WORDS)
+                self.assertEqual(self.decisions, [], case)
+                self.settled(decision)
+
+    def test_when_another_reply_or_your_decision_overtakes_the_reading(self):
+        for decision in ("yes", "no"):
+            self.setUp()
+            self.approval()
+            self.held()
+            self.typed(self.WORDS)
+            self.settled(decision)
+            self.finish()
+            self.assertEqual(len(self.passed), 1)
+
+            self.setUp()
+            self.verdict = ("unclear", True)
+            self.approval()
+            self.held()
+            self.typed(self.WORDS)
+            self.typed("and leave the config alone")
+            self.finish()
+            self.settled(decision, self.WORDS, "and leave the config alone")
+
+
+class OtherScripts(Read):
+    def test_a_condition_in_another_script_is_not_a_plain_yes(self):
+        for text in ("Yes, लेकिन अभी नहीं", "yes, но не сейчас", "ok 但是不要"):
+            self.assertIsNone(approval_reply(text), text)
+            self.assertIsNone(consent.plain_reply(text), text)
+            self.setUp()
+            self.approval(destructive=True)
+            self.typed(text)
+            self.assertEqual(self.decisions, [], text)
+
+    def test_a_plain_yes_in_other_words_still_counts(self):
+        for text in ("ठीक है", "sí, adelante", "yes 👍️", "Yes."):
+            self.setUp()
+            self.approval()
+            self.typed(text)
+            self.assertEqual((self.decisions, self.read), ([True], []), text)
 
 
 class Engines(unittest.TestCase):

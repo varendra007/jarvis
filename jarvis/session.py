@@ -140,8 +140,22 @@ def as_jarvis(text):
     return ALIKE.sub(r"\1\2Jarvis", text)
 
 
+def for_a_question(text):
+    """What follows “=” or “answer”, the ways words are sent to a question. None when neither starts it.
+
+    Such words are never a yes or a no to an approval, however they go on.
+    """
+    said = (consent.addressed(text) or text).strip()
+    match = DICTATED.match(said)
+    if not match and not said.startswith("="):
+        return None
+    return said[match.end() if match else 0:].lstrip("= ").strip()
+
+
 def approval_reply(text):
     # Match whole answers so a quotation, caveat, or mixed answer stays pending.
+    if consent.literally(text) or any(not c.isascii() and unicodedata.category(c)[0] in "LN" for c in text):
+        return None  # words() would drop other scripts, and with them whatever a yes depended on.
     text = text.lower().replace("’", "'").replace("don't", "do not").replace("that's", "that is")
     phrase = re.sub(r"\bdon t\b", "do not", words(text))
     phrase = re.sub(r"^(?:(?:hey jarvis|jarvis) )+", "", phrase)
@@ -247,6 +261,7 @@ class Session:
         self.screen_locked = False
         self.judge = None  # Set by the app: consent.judge, which reads longer replies to approvals.
         self.judging = 0
+        self.unread = None  # (request, words) of a reply still being read, kept if nothing comes of it.
         self.in_background = lambda run: threading.Thread(target=run, daemon=True).start()
         self.asked_at = float("-inf")
         self.asked_words = ""
@@ -1085,6 +1100,9 @@ class Session:
     def answer_approval(self, text):
         """A typed reply. Writing may approve anything."""
         request = self.requests[0]
+        if for_a_question(text) is not None:
+            self.refuse_for_a_question(request, text)
+            return
         decision = approval_reply(text)
         if decision is None:
             decision = consent.plain_reply(text)
@@ -1123,6 +1141,10 @@ class Session:
         # Jarvis's own question, heard back.
         if len(consent.words(said).split()) >= 4 and f" {consent.words(said)} " in f" {self.asked_words} ":
             return
+        if for_a_question(said) is not None:
+            self.refuse_for_a_question(request, text)
+            self.remind("Please answer with just yes or no.")
+            return
         decision = consent.plain_reply(said)
         self.judging += 1  # A newer reply replaces one still being read.
         if decision is None:
@@ -1132,13 +1154,27 @@ class Session:
         else:
             self.decide(decision)
 
+    def refuse_for_a_question(self, request, text):
+        """Words meant for a question decide nothing at an approval, though real words are kept."""
+        self.judging += 1  # Nothing still being read is to decide it after this.
+        if self.unread and self.unread[0] is request:
+            self.set_aside(*self.unread)
+        self.unread = None
+        kept = " I’ll pass that on." if self.set_aside_rest(request, for_a_question(text)) else ""
+        self.approval_feedback = f'Heard “{text}”.{kept} This is an approval: answer yes or no, without “=” or “answer”.'
+
     def judge_reply(self, request, said, *, written=False):
         """Have a longer reply read. Nothing is allowed while in doubt."""
+        if self.unread and self.unread[0] is request:  # This one replaces it, so keep what it said.
+            self.set_aside(*self.unread)
+            self.unread = None
         if not self.judge:
+            self.set_aside(request, said)
             self.approval_feedback = f'Heard “{said}”. Answer with just yes or no.'
             self.remind("Please answer with just yes or no.")
             return
         self.approval_feedback = "Checking what you meant…"
+        self.unread = request, said
         self.read_reply(request.question, request.details, said,
                         lambda verdict: self.judged(request, said, written, verdict))
 
@@ -1161,6 +1197,7 @@ class Session:
     def judged(self, request, said, written, verdict):
         if not self.requests or self.requests[0] is not request:
             return
+        self.unread = None
         meaning, remark = verdict
         if meaning == "approve" and request.can_allow:
             self.decide(True, written=written, note=said if remark else "")
@@ -1173,6 +1210,7 @@ class Session:
         elif meaning == "decline":
             self.decide(False, note=said if remark else "")
         else:
+            self.set_aside(request, said)  # Still waiting, and what you said goes with whatever you decide.
             self.approval_feedback = f'Heard “{said}”. Is that a yes or a no?'
             self.remind("I didn't take that as a yes or a no.")
 
@@ -1184,6 +1222,12 @@ class Session:
         if said not in request.remarks:
             request.remarks.append(said)
         return True
+
+    def set_aside_rest(self, request, rest):
+        """Keep what followed “=” or “answer”, unless that is only a yes or a no."""
+        if not consent.words(rest) or approval_reply(rest) is not None or consent.plain_reply(rest) is not None:
+            return False
+        return self.set_aside(request, rest)
 
     def pass_on(self, agent, request, allowed):
         """Tell whoever asked what you said, when the answer itself could not carry it."""
@@ -1204,6 +1248,9 @@ class Session:
                 self.try_engine(lambda: request.respond(None), agent)
                 self.ask(after, request.owner)
             return
+        if self.unread and self.unread[0] is request:  # Decided before your longer reply was read.
+            self.set_aside(*self.unread)
+            self.unread = None
         if note:  # Kept even when this attempt is not enough to decide it.
             self.set_aside(request, note)
         if allow and not request.can_allow:

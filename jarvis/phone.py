@@ -668,7 +668,7 @@ class Phone:
 
     def say(self, text, agent=None, heard=None):
         """What was said on the phone. Tapping to talk there is as good as saying Jarvis's name."""
-        from .session import CANCEL, ENGINE_PREFIX, HALT, STOP, WAKE, approval_reply, as_jarvis, engine_choice, words
+        from .session import CANCEL, ENGINE_PREFIX, HALT, STOP, WAKE, approval_reply, as_jarvis, engine_choice, for_a_question, words
         session = self.session
         if heard is None:  # Words you were asked to check go by what you had heard when you spoke them.
             checked, self.unsure = self.unsure, None
@@ -734,8 +734,10 @@ class Phone:
                 else:
                     words_ = NEEDS_TAP if request.can_allow else DECLINE_ONLY
                     # More than a yes, about a question you have heard: it goes with your answer.
+                    rest = for_a_question(text)
                     kept = (yes_or_no is None and includes(heard, self.awaited())
-                            and session.set_aside(request, text))
+                            and (session.set_aside(request, text) if rest is None
+                                 else session.set_aside_rest(request, rest)))
                     self.tell(f"{words_} I’ll pass on what you said." if kept else words_)
                     self.queue(words_, question=True)
             elif (question or yes_or_no is not False) and not includes(heard, self.awaited()):
