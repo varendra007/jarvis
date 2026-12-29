@@ -51,7 +51,25 @@ class Controlling(unittest.TestCase):
     def said(self, call):
         return call.content[0]["text"] if call.done.is_set() else None
 
+    def must_ask(self):
+        self.session.config.write("config.json", {"control": "ask"})
+
     def grant(self):
+        call = self.use("take_control", reason="Make a note.")
+        self.assertIn("You have the keyboard and mouse", self.said(call))
+        self.assertFalse(self.session.requests)
+
+    def test_your_request_is_enough_to_take_them(self):
+        self.grant()
+        self.assertTrue(self.session.hands.granted)
+
+    def test_nothing_is_taken_while_the_screen_is_locked(self):
+        self.session.screen_locked = True
+        self.assertIn("locked", self.said(self.use("take_control", reason="x")))
+        self.assertFalse(self.session.hands.granted)
+
+    def test_you_can_still_choose_to_be_asked_first(self):
+        self.must_ask()
         call = self.use("take_control", reason="Make a note.")
         self.assertIsNone(self.said(call))
         request = self.session.requests[0]
@@ -67,6 +85,7 @@ class Controlling(unittest.TestCase):
         self.assertEqual(self.desk.requests, [])
 
     def test_saying_no_leaves_them_with_you(self):
+        self.must_ask()
         call = self.use("take_control", reason="tidy up")
         self.session.finish_speaking()
         self.session.decide(False)
@@ -169,7 +188,7 @@ class Controlling(unittest.TestCase):
         self.assertIn("do not ask again", self.said(call))
         self.assertFalse(self.session.requests)
         self.session.brain.message("carry on please")
-        self.assertIsNone(self.said(self.use("take_control", reason="carry on")))
+        self.assertIn("You have the keyboard and mouse", self.said(self.use("take_control", reason="carry on")))
 
     def test_stopping_drops_a_question_about_deleting(self):
         self.grant()
@@ -187,6 +206,7 @@ class Controlling(unittest.TestCase):
         self.assertFalse(self.session.hands.granted)
 
     def test_stopping_while_you_are_asked_drops_the_question(self):
+        self.must_ask()
         call = self.use("take_control", reason="tidy up")
         self.session.utterance("Jarvis, stop", confidence=0.95)
         self.assertFalse(self.session.requests)

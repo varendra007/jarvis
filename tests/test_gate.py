@@ -25,11 +25,10 @@ class Gating(unittest.TestCase):
             verdict = self.check(**action)
             self.assertEqual((verdict.refused, verdict.ask), ("", ""), action)
 
-    def test_socials_and_messaging_are_read_only(self):
+    def test_public_social_networks_are_read_only(self):
         for place in (dict(app="Safari", bundle="com.apple.Safari", url="https://www.linkedin.com/feed/"),
                       dict(app="Google Chrome", bundle="com.google.Chrome", url="https://x.com/home"),
-                      dict(app="Slack", bundle="com.tinyspeck.slackmacgap"),
-                      dict(app="Google Chrome", bundle="com.google.Chrome", url="https://mail.google.com/mail/u/0")):
+                      dict(app="\u200eLinkedIn", bundle="com.linkedin.app")):
             for attempt in (dict(kind="click", label="Like"), dict(kind="type", text="nice"),
                             dict(kind="key", keys="return"), dict(kind="key", keys="l")):
                 self.assertIn("read-only", self.check(**attempt, **place).refused, (place, attempt))
@@ -46,8 +45,8 @@ class Gating(unittest.TestCase):
         self.assertIn("could not be read", verdict.refused)
 
     def test_the_read_only_list_is_yours_to_change(self):
-        self.session.config.write("config.json", {"writable": ["Slack", "reddit.com"], "read_only": ["bank.example"]})
-        self.assertEqual(self.check("type", text="hi", app="Slack", bundle="com.tinyspeck.slackmacgap").refused, "")
+        self.session.config.write("config.json", {"writable": ["reddit.com"], "read_only": ["bank.example", "WhatsApp"]})
+        self.assertIn("read-only", self.check("type", text="hi", app="\u200eWhatsApp", bundle="net.whatsapp.WhatsApp").refused)
         self.assertEqual(self.check("click", label="Reply", **dict(SAFARI, url="https://reddit.com/r/x")).refused, "")
         self.assertIn("read-only", self.check("click", label="Next",
                                               **dict(SAFARI, url="https://my.bank.example/")).refused)
@@ -63,13 +62,35 @@ class Gating(unittest.TestCase):
         self.assertIn("passwords", verdict.refused)
 
     def test_what_sends_spends_or_destroys_is_asked_about(self):
-        for attempt in (dict(kind="click", label="Delete All"), dict(kind="click", label="Send"),
+        for attempt in (dict(kind="click", label="Delete All"), dict(kind="click", label="\u200eSend"),
                         dict(kind="click", label="Pay now"), dict(kind="click", label="Allow"),
                         dict(kind="key", keys="cmd+delete"), dict(kind="key", keys="cmd+return"),
                         dict(kind="key", keys="return", default_button="Delete"),
                         dict(kind="key", keys="space", label="Erase disk")):
             self.assertTrue(self.check(**attempt, **NOTES).ask, attempt)
         self.assertEqual(self.check("key", keys="return", default_button="OK", **NOTES).ask, "")
+
+    def test_sending_what_you_asked_for_needs_no_second_yes(self):
+        whatsapp = {"app": "\u200eWhatsApp", "bundle": "net.whatsapp.WhatsApp"}
+        sends = (dict(kind="click", label="\u200eSend"), dict(kind="type", text="Hi\n"), dict(kind="key", keys="return"))
+        for said in (["Can you send hi to Harsita?"], ["say hi to Harshitha"], ["reply that I'm late"],
+                     ["message Sam hello", "carry on"]):
+            self.session.brain.recent.clear()
+            self.session.brain.recent.extend(said)
+            for attempt in sends:
+                verdict = self.check(**attempt, **whatsapp)
+                self.assertEqual((verdict.refused, verdict.ask), ("", ""), (said, attempt))
+        for said in ([], ["what did the message from Harsita say?"], ["read my messages"],
+                     ["send Sam a note", "no, don't send it yet"]):
+            self.session.brain.recent.clear()
+            self.session.brain.recent.extend(said)
+            for attempt in sends:
+                self.assertIn("had not asked", self.check(**attempt, **whatsapp).ask, (said, attempt))
+
+    def test_asking_to_send_never_covers_deleting_or_paying(self):
+        self.session.brain.recent.append("send hi to Sam")
+        for label in ("Delete chat", "Pay now", "Allow"):
+            self.assertTrue(self.check("click", label=label, **NOTES).ask, label)
 
     def test_a_destructive_command_typed_into_an_editor_is_asked_about(self):
         editor = {"app": "Code", "bundle": "com.microsoft.VSCode"}

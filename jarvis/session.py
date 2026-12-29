@@ -997,6 +997,7 @@ class Session:
             return
         if agent.role == "brain":
             self.brain.asked = text
+            self.brain.recent.append(str(text))
             text = self.brain.message(text)
         if (agent.turn_voice_replies == "summary" and agent.role != "partner"
                 and (self.voice or self.phone.connected or agent.role == "worker") and voiced):

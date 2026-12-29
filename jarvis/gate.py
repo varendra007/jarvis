@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from urllib.parse import urlparse
@@ -18,18 +19,16 @@ from . import consent
 LOG = "actions.json"
 KEPT = 500
 
-# Where you let Jarvis read and nothing else: social networks, messaging and mail.
+# Where you let Jarvis read and nothing else: public social networks, and the Mac's own settings.
 # ``"writable"`` in config.json takes entries out, ``"read_only"`` adds your own.
-READ_ONLY_APPS = (
-    "Slack", "WhatsApp", "Messages", "Telegram", "Discord", "Signal", "Mail", "Microsoft Teams", "Microsoft Outlook",
-    "X", "Twitter", "LinkedIn", "Instagram", "Facebook", "Messenger", "System Settings",
-)
+READ_ONLY_APPS = ("X", "Twitter", "LinkedIn", "Instagram", "Facebook", "System Settings")
 READ_ONLY_SITES = (
-    "x.com", "twitter.com", "linkedin.com", "instagram.com", "facebook.com", "messenger.com", "threads.net",
-    "threads.com", "reddit.com", "tiktok.com", "snapchat.com", "bsky.app", "mastodon.social", "whatsapp.com",
-    "telegram.org", "slack.com", "discord.com", "mail.google.com", "outlook.live.com", "outlook.office.com",
-    "teams.microsoft.com",
+    "x.com", "twitter.com", "linkedin.com", "instagram.com", "facebook.com", "threads.net", "threads.com",
+    "reddit.com", "tiktok.com", "snapchat.com", "bsky.app", "mastodon.social",
 )
+# Where return sends what has been typed.
+CHAT_APPS = ("slack", "whatsapp", "messages", "telegram", "discord", "signal", "microsoft teams", "messenger")
+CHAT_SITES = ("whatsapp.com", "telegram.org", "slack.com", "discord.com", "teams.microsoft.com", "messenger.com")
 # Never touched. What is typed into a terminal runs without any of the checks on agents' commands, and
 # the terminal Jarvis runs in holds its approvals.
 NO_TOUCH_BUNDLES = (
@@ -51,13 +50,21 @@ BROWSERS = (
 EDITORS = ("com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92", "dev.zed.Zed", "com.apple.dt.Xcode",
            "com.jetbrains.", "com.exafunction.windsurf")
 
-# Buttons and links that send, spend, grant or destroy. Pressing one is approved in writing.
+# Buttons and links that spend, grant or destroy. Pressing one is approved in writing.
 WEIGHTY = re.compile(
-    r"\b(send|post|publish|tweet|repost|delete|remove|erase|discard|trash|empty|format|reset|uninstall|unsubscribe|"
+    r"\b(delete|remove|erase|discard|trash|empty|format|reset|uninstall|unsubscribe|"
     r"pay|buy|purchase|order now|place order|checkout|check out|transfer|merge|deploy|terminate|destroy|drop|revoke|"
     r"authori[sz]e|allow|grant|sign out|log out|don.t save|replace)\b", re.I)
-WEIGHTY_KEYS = {"cmd+delete", "cmd+forwarddelete", "cmd+shift+delete", "cmd+option+delete", "cmd+return",
-                "cmd+enter", "cmd+shift+d", "cmd+q"}
+WEIGHTY_KEYS = {"cmd+delete", "cmd+forwarddelete", "cmd+shift+delete", "cmd+option+delete", "cmd+q"}
+# What sends. Asked about only when you had not asked for anything to be sent.
+SENDS = re.compile(r"\b(send|post|publish|tweet|repost)\b", re.I)
+SEND_KEYS = {"cmd+return", "cmd+enter", "cmd+shift+d"}
+# Your own words asking for something to be sent: "say hi to Sam", not "what did the message say".
+ASKED_TO_SEND = re.compile(
+    r"\b(send|reply|respond|forward|post|publish|tweet|share|ping|wish)\b|"
+    r"\b(message|text|email|mail|tell|say|write)\s+(?!(?:me|us|that|from|says?|said)\b)\w", re.I)
+NOT_TO_SEND = re.compile(r"\b(?:don.?t|do not|without|never)\s+(?:\w+ )?(?:send|reply|post|publish|sending)", re.I)
+RECENT = 3  # Of your requests, so that "carry on" still counts for what you asked just before.
 # What still works where Jarvis only reads: moving through a page, and leaving it.
 READING_KEYS = {"up", "down", "pageup", "pagedown", "home", "end", "cmd+t", "cmd+w", "cmd+[", "cmd+]"}
 
@@ -77,6 +84,12 @@ class Action:
     keys: str = ""  # Such as "cmd+t".
     request: str = ""  # Your words that led to this.
     expect: str = ""  # Text the window should show once it has worked.
+
+    def __post_init__(self):
+        # Some names carry invisible marks (WhatsApp's does), which would slip past every list.
+        for name in ("app", "label", "default_button"):
+            value = "".join(c for c in str(getattr(self, name)) if unicodedata.category(c) != "Cf")
+            setattr(self, name, value.strip())
 
     @property
     def site(self):
@@ -133,7 +146,7 @@ class Gate:
     def __init__(self, session):
         self.session = session
         self.own = None  # Found the first time it is needed.
-        self.rules = [self.secrets, self.no_touch, self.read_only, self.weighty]
+        self.rules = [self.secrets, self.no_touch, self.read_only, self.weighty, self.unasked]
 
     def listed(self, key, defaults):
         config = self.session.config.read("config.json", {})
@@ -185,13 +198,43 @@ class Gate:
             return ask(f"It presses “{action.label[:60]}”.")
         if action.kind == "key":
             if action.keys in WEIGHTY_KEYS:
-                return ask(f"{action.keys} can send or delete.")
+                return ask(f"{action.keys} can delete or quit.")
             if action.keys.split("+")[-1] in {"return", "enter", "space"}:
                 for label in (action.label, action.default_button):
                     if label and len(label) <= 40 and WEIGHTY.search(label):
                         return ask(f"{action.keys} would press “{label}”.")
         if action.kind == "type" and bundled(action.bundle, EDITORS) and consent.destructive("Type", action.text):
             return ask("It types what looks like a destructive command into an editor, which may have a terminal.")
+
+    def sending(self, action):
+        """What would send something, in words, or ""."""
+        site = action.site
+        chat = action.app.lower() in CHAT_APPS or any(site == name or site.endswith("." + name) for name in CHAT_SITES)
+        if action.kind == "click" and SENDS.search(action.label):
+            return f"It presses “{action.label[:60]}”."
+        if action.kind == "type" and chat and "\n" in action.text:
+            return "It sends what it types."
+        if action.kind == "key":
+            last = action.keys.split("+")[-1]
+            if action.keys in SEND_KEYS or (chat and action.keys in {"return", "enter"}):
+                return f"{action.keys} sends."
+            if last in {"return", "enter", "space"}:
+                for label in (action.label, action.default_button):
+                    if label and len(label) <= 40 and SENDS.search(label):
+                        return f"{action.keys} would press “{label}”."
+        return ""
+
+    def asked_to_send(self):
+        recent = list(self.session.brain.recent)[-RECENT:] if self.session.brain else []
+        if not recent or NOT_TO_SEND.search(recent[-1]):
+            return False
+        return any(ASKED_TO_SEND.search(words) for words in recent)
+
+    def unasked(self, action):
+        """Sending needs no second yes when you asked for it. When you did not, it may be what a window said."""
+        reason = self.sending(action)
+        if reason and not self.asked_to_send():
+            return ask(f"{reason} You had not asked me to send anything.")
 
     # Deciding and recording -------------------------------------------------------
 

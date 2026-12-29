@@ -94,7 +94,7 @@ class Hands:
 
     def enabled(self):
         config = self.session.config.read("config.json", {})
-        return config.get("control", "ask") != "off" and not self.session.args.demo
+        return config.get("control", "on") != "off" and not self.session.args.demo
 
     def run(self, request):
         """One request to the helper. Raises MacError when it cannot be done."""
@@ -133,6 +133,10 @@ class Hands:
             call.reply("The user is already being asked.", error=True)
         elif self.stopped_turn == self.session.brain.turns:
             call.reply(TAKEN_BACK, error=True)
+        elif self.session.screen_locked:
+            call.reply("The screen is locked.", error=True)
+        elif self.session.config.read("config.json", {}).get("control") != "ask":
+            self.hand_over(call)  # What you asked for is the permission. Moving the mouse takes them back.
         else:
             reason = " ".join(str(arguments.get("reason", "")).split())[:120] or "do this for you"
             reason = reason[0].lower() + reason[1:].rstrip(".?")
@@ -152,6 +156,9 @@ class Hands:
         if not allow:
             call.reply("The user did not give you the keyboard and mouse." + said, error=True)
             return
+        self.hand_over(call, said)
+
+    def hand_over(self, call, said=""):
         self.granted, self.cursor, self.used = True, None, time.monotonic()
         self.session.log("System", "Jarvis has the keyboard and mouse. Move the mouse or say “Jarvis, stop” "
                                    "to take them back.")
