@@ -62,6 +62,7 @@ class Goals:
         goal = {**self.find(number, mode), **fields}
         if note:
             goal["notes"] = [*goal["notes"], f"{time.strftime('%Y-%m-%d %H:%M')} {clip(note, 400)}"]
+            self.session.trail.add("goal", f"Goal {goal['number']}: {goal['goal']}", note, goal["state"])
         memory.write(FILE, [goal if entry["number"] == goal["number"] else entry for entry in memory.read(FILE, [])])
         return goal
 

@@ -275,7 +275,8 @@ class Conductor:
         focused = agent is self.fleet.focused
         self.session.remove_requests(agent)
         self.session.progress.drop(agent)
-        self.session.goals.follow(agent, fresh)
+        for follower in (self.session.goals, self.session.workflows, self.session.trail):
+            follower.follow(agent, fresh)
         self.fleet.remove(agent)
         self.start(fresh, "")
         fresh.task = agent.task

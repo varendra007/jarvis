@@ -86,6 +86,18 @@ Jarvis sees every command its agents run, on Claude and on Codex, as it happens 
 
 Files are those that changed in the folder since the request began, so edits you make meanwhile are counted too. Jarvis only reads git for this, every few seconds and less often in a large repository.
 
+### When something breaks
+
+What you asked for is not lost when something underneath fails. Jarvis picks it up where it was and says so in a sentence.
+
+- **A session that crashes** is started again with its conversation, and your request is sent again. Jarvis's own keeps trying; an agent gets two tries, and then you are told.
+- **A lost connection or an overloaded service** is tried again after 5, 30, 60 and 120 seconds.
+- **A plan limit**: an agent's work goes to the other engine when you have both, with what was done so far. Otherwise it waits for the limit to end and goes on then. `"fallback": false` in `config.json` keeps it from changing engine.
+- **The microphone or voice** is started again by itself. Typing works meanwhile.
+- **Silence**: if an answer takes more than about eight seconds you hear **One moment**, and a session with no sign of life for five minutes (twenty within a command) is restarted.
+
+**Are you all right?**, or `/doctor`, checks everything Jarvis needs and says how to fix what is wrong.
+
 ### Two models on one job
 
 Most work is done by one agent, which is quickest. On a design decision, a risky change or a hard bug, a second model joins: Codex when Claude leads, Claude when Codex does. Each forms its own view, the second challenges the plan (at most twice), the lead builds, and the second reviews the change once. You hear and see only one job. What you say meanwhile is passed to the lead at its next step, and stopping the work stops both.
@@ -110,6 +122,28 @@ A long conversation is read again at every step, so Jarvis keeps them short. Age
 ### Goals
 
 **Keep at it until checkout takes under 200 ms** makes a goal: what you want, and what proves it is done. When an agent finishes a round, Jarvis reads its report and the commands it really ran, and starts the next step by itself, until the goal is met or needs you. It pauses and tells you after 8 rounds (ask for up to 30), when an agent fails or is stopped, and when 90% of a plan window is used. It cannot give itself more rounds: only **go on** does. Approvals are the same as for any other work. `/goals` lists them, with `/goals pause 1` and `/goals drop 1`. After a restart a goal waits for your word.
+
+### Workflows
+
+Work of the same few steps, again and again, can have a name. **Make a workflow called release for the shop: run every test, tag {version}, then write the notes for {version}**, and later **run the release workflow for 2.4**. One agent does the steps in order, each as a request of its own, and you hear how it ends. A step that fails ends the run. `{version}` is what you give each time; Jarvis asks if you leave it out. Up to 20 steps, one run of each at a time, and the last 20 runs are kept with how they ended. A workflow can also be what a reminder or a [trigger](#when-something-happens) starts: **every Friday at four run the release workflow for the next version**.
+
+`/workflows` lists them, `/workflows run "release" version=2.4` runs one and `/workflows drop release` deletes it.
+
+## Everything it does, on one page
+
+**Show me your website**, or `/board`, opens a page with the look of the phone app that shows what Jarvis does and has done:
+
+- **Now**: what runs, the command it is on, what waits for you, today's totals.
+- **Work**: every request and job, with its state, time and tokens. Open one for its steps in order, what each printed, what you approved and the answer.
+- **Trail**: every command, edit, approval, page read and automation, with search and filters.
+- **Plans**: goals, workflows with their runs, what is scheduled and watched for, and your tasks.
+- **Mind**: search its memory, see its skills, and whether everything it needs works.
+- **Usage**: tokens and work by day, by engine and by project.
+
+It only shows. Nothing on it can tell Jarvis to do anything, which is what separates it from the phone page.
+
+- **Where it is.** Jarvis serves it at `127.0.0.1:47623`, on this Mac only, while Jarvis runs. The link carries a key (kept in `~/.jarvis/board.key`, readable only by you); without it the page stays empty. `/board share` offers it to your own devices over Tailscale, never the open internet, and prints the link to use there; `/board private` takes that back. `"board": false` in `config.json` switches it off.
+- **The record** behind it is `~/.jarvis/trail.db`, from the day you update. It is never trimmed, uses no tokens, and stays on your Mac. What looks like a key or password is hidden, which will not catch every one, and long outputs are cut. What your mail, calendar, services and browser sessions answered is not kept, only that they were asked.
 
 ## Hearing what was done
 
@@ -162,7 +196,7 @@ With its extension in your Chrome, Jarvis works your own browser, where you are 
 To set it up once:
 
 1. Run `./setup-browser`.
-2. In Chrome open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and pick the `extension/jarvis` folder. If it is loaded already, press its reload button.
+2. In Chrome open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and pick the `extension/jarvis` folder. If it is loaded already, press its reload button: this version of Jarvis needs extension 2.1.
 3. Restart Jarvis. **/browser** shows whether they are connected.
 
 **Speed.** **New tab**, **close this tab**, **reopen that tab**, **go back**, **reload**, **scroll down**, **next tab**, **switch to the mail tab**, **open github.com** and **pause the video** are done at once, with no model. In a test page each browser step took from a few milliseconds to about a quarter of a second. Anything that needs working out also waits for the model: two small tasks took 4 to 6 seconds each. It uses Sonnet at low effort; `"browser_model": "haiku"` in `config.json` changes it.
@@ -198,6 +232,8 @@ Jarvis keeps this record in `~/.jarvis/heard.json` for two days. It includes wha
 ### When something happens
 
 **When a PDF lands in Downloads, file it under invoices**, **if the shop's tests break, find out why**, **tell me when CI is green again**. Jarvis can wait for a file arriving in a folder, a project's tests or CI failing, and either passing again, then do something or remind you. Noticing is plain code and uses no tokens; doing it is a request like any other, with the same approvals. A file counts once it has stopped growing, only its name is passed on, and files that came while Jarvis was closed are not news. Private folders such as `~/.ssh` and `~/Library` cannot be watched. Tests and CI are looked at every `watch_minutes`, and tests need `/workspace test`. One that fires more than ten times in an hour is switched off. They are listed with **/schedule**; **/schedule cancel W1** drops one.
+
+**When my payment service calls you, look at what failed** gives you a web address of its own. Any program that can send a POST to it starts what you set there, and nothing else. What it sends (up to 2,000 characters) reaches Jarvis as information, not as an instruction, though a model can be fooled by what it reads. The address works on this Mac, and from your own devices after `/board share`; a service on the internet cannot reach it. Whoever has the address can call it, so treat it as a password.
 
 ## Calendar and email
 
@@ -400,6 +436,7 @@ To pair:
 - **Who can reach it.** Jarvis Wake serves the page on the Mac's loopback address only, and `tailscale serve` offers it over HTTPS to your own devices. It never uses Funnel, which would open it to the internet. The page's files are read from `web/` in this folder, as Jarvis itself is, so a change there reaches the phone without rebuilding anything.
 - **The key.** The phone makes its own key pair. The private half cannot be read out of the browser, and the Mac keeps only the public half, in `~/.jarvis/phone-device.json`. A program on the Mac therefore cannot pose as the phone by reading a file, and Claude agents have to ask before changing the pairing files. Pairing again replaces the key.
 - **What the phone may do.** What you say there goes the way speech does: it runs no `/` command. It can answer ordinary approvals, and questions with an option, your own words or both. What leaves your Mac still needs **Jarvis, yes** or a tap. For what destroys work, and for anything it asks about with your keyboard and mouse, the card carries a warning and takes a tap on **Allow**: nothing you say on the phone approves it. Anyone holding your unlocked phone with the page open can tap it too.
+- **Writing.** Where you cannot speak, write in the field under the microphone. What you say or write is kept until the Mac says it has it: if the line drops, it is sent when the line is back, once, for up to two minutes. An answer to an approval is never sent again by itself.
 - **Sound.** While the page is open on the phone, Jarvis speaks there and not on the Mac, and the Mac, which may hear the phone, listens only for its name until the sentence ends. An iPhone lets a page make sound only once it has been touched, so after opening it, the first reply may wait for a tap. It may also ask for the microphone again after the page has been closed.
 - **Limits.** The Mac must be on, logged in and on Tailscale. On charger Jarvis Wake keeps a paired Mac from idling to sleep; a sleeping Mac or a closed lid cannot be reached.
 - **Notifications.** Tap **Notify me when an agent waits** in the web app. When the page is closed and something waits for you, your phone then buzzes through Apple’s push service. The Mac sends no words with it, so no command or file name leaves that way.

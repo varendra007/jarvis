@@ -72,6 +72,7 @@ class Talks:
                 failed = agent.reply_failed or agent.silence_output or not reply
                 self.go_on(talk, "" if failed else reply)
             agent.doing = None
+            self.session.trail.ended(agent, "done" if reply else "failed", reply)
             self.settle(agent)
             return True
         found = ASKS.search(agent.turn_text[-1].strip()) if agent.turn_text else None

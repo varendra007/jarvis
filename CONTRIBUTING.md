@@ -21,7 +21,7 @@ The tests need no Claude or Codex account.
 |---|---|
 | `jarvis/` | The app: terminal screen, voice, agents, approvals |
 | `native/` | Swift helpers: speech, screen, keyboard and mouse, menu bar app, orb |
-| `web/` | The phone web app |
+| `web/` | The phone web app, and the website that shows what Jarvis does (`board.*`) |
 | `ios/` | The native iPhone app |
 | `extension/` | The Chrome extension |
 | `tests/` | Python tests and Swift checks |

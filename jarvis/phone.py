@@ -77,46 +77,46 @@ def tailscale_json(*arguments):
     return value if isinstance(value, dict) else {}
 
 
-def served():
+def served(https=HTTPS_PORT):
     """What Tailscale already offers on our port, as the addresses it passes on to, and whether that is public."""
     config = tailscale_json("serve", "status")
     targets = [handler.get("Proxy") or handler.get("Path") or "text"
-               for address, site in (config.get("Web") or {}).items() if address.endswith(f":{HTTPS_PORT}")
+               for address, site in (config.get("Web") or {}).items() if address.endswith(f":{https}")
                for handler in (site.get("Handlers") or {}).values()]
-    if not targets and str(HTTPS_PORT) in (config.get("TCP") or {}):
+    if not targets and str(https) in (config.get("TCP") or {}):
         targets = ["something"]
-    public = any(on for address, on in (config.get("AllowFunnel") or {}).items() if address.endswith(f":{HTTPS_PORT}"))
+    public = any(on for address, on in (config.get("AllowFunnel") or {}).items() if address.endswith(f":{https}"))
     return targets, public
 
 
-def publish():
+def publish(port=WEB_PORT, https=HTTPS_PORT, again="/phone pair"):
     """Have Tailscale offer the page to your own devices, over HTTPS. Returns the address to open."""
     status = tailscale_json("status")
     name = str((status.get("Self") or {}).get("DNSName", "")).rstrip(".")
     if status.get("BackendState") != "Running" or not name:
-        raise mac.MacError("Tailscale is not running on this Mac. Turn it on, then /phone pair again.")
+        raise mac.MacError(f"Tailscale is not running on this Mac. Turn it on, then {again} again.")
     if not status.get("CertDomains"):
-        raise mac.MacError(f"Turn on HTTPS certificates in Tailscale's admin console, {CERTIFICATES}, then /phone "
-                           f"pair again. This Mac's Tailscale name, {name}, then appears in a public log, so rename "
+        raise mac.MacError(f"Turn on HTTPS certificates in Tailscale's admin console, {CERTIFICATES}, then "
+                           f"{again} again. This Mac's Tailscale name, {name}, then appears in a public log, so rename "
                            "the Mac there first if you would rather it did not.")
-    ours = f"http://127.0.0.1:{WEB_PORT}"
-    targets, public = served()
+    ours = f"http://127.0.0.1:{port}"
+    targets, public = served(https)
     if public:
-        raise mac.MacError(f"Tailscale Funnel is open on port {HTTPS_PORT}, which is the whole internet. "
-                           f"Turn it off (tailscale funnel --https={HTTPS_PORT} off), then /phone pair again.")
+        raise mac.MacError(f"Tailscale Funnel is open on port {https}, which is the whole internet. "
+                           f"Turn it off (tailscale funnel --https={https} off), then {again} again.")
     if any(target != ours for target in targets):
-        raise mac.MacError(f"Tailscale is already serving something else on port {HTTPS_PORT}.")
+        raise mac.MacError(f"Tailscale is already serving something else on port {https}.")
     if not targets:
-        tailscale("serve", "--bg", f"--https={HTTPS_PORT}", ours, timeout=30)
-    return f"https://{name}:{HTTPS_PORT}"
+        tailscale("serve", "--bg", f"--https={https}", ours, timeout=30)
+    return f"https://{name}:{https}"
 
 
-def unpublish():
+def unpublish(port=WEB_PORT, https=HTTPS_PORT):
     """Take the page down, and nothing else that Tailscale serves."""
     with suppress(mac.MacError, OSError):
-        targets, _public = served()
-        if targets == [f"http://127.0.0.1:{WEB_PORT}"]:
-            tailscale("serve", f"--https={HTTPS_PORT}", "off", timeout=30)
+        targets, _public = served(https)
+        if targets == [f"http://127.0.0.1:{port}"]:
+            tailscale("serve", f"--https={https}", "off", timeout=30)
 
 
 def local_name():

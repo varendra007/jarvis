@@ -43,6 +43,16 @@ class Goals(unittest.TestCase):
     def goal(self):
         return self.goals.find(1)
 
+    def test_a_round_done_by_a_pair_counts_as_well(self):
+        self.use("set_goal", goal="Make checkout fast", done_when="p95 is under 200 ms", workspace="shop")
+        self.use("spawn_agent", workspace="shop", task="measure checkout", goal=1, pair="review")
+        for _ in range(8):
+            for agent in list(self.session.fleet):
+                if agent.busy and agent.role != "brain":
+                    self.report(agent, "It takes 900 ms.\nVERDICT: AGREE")
+        self.assertEqual(self.goal()["rounds"], 1)
+        self.assertEqual(self.goals.links, {})
+
     def test_a_finished_round_brings_the_next_decision_by_itself(self):
         agent = self.start()
         self.report(agent, "It takes 900 ms, mostly in tax lookup.")

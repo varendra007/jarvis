@@ -267,7 +267,7 @@ TOOLS = [
          repeat=text("daily, weekdays, weekly, or 'every N' minutes."),
          after_agent=text("Instead of a time: once this agent finishes its work.")),
     tool("watch_for", "Do or say something each time an event happens, while Jarvis runs.", ("event", "what"),
-         event=text("file: one arrives in a folder. The others are about a project: its tests or CI fail, or pass again.",
+         event=text("file: one arrives in a folder. call: its own web address is called by another program. The others are about a project: its tests or CI fail, or pass again.",
                     enum=list(EVENTS)),
          what=text("The complete task, or the reminder's words, understandable on its own."),
          action=text("do has you carry it out (default), remind says it.", enum=["do", "remind"]),
@@ -291,6 +291,17 @@ TOOLS = [
          steps=text("The steps, complete, in Markdown, with what to check at the end.")),
     tool("change_skill", "Drop a skill (its file is kept), bring back a dropped one, or keep a learned one as the user's own.",
          ("name", "what"), name=text("Its name."), what=text("What to do.", enum=["drop", "restore", "keep"])),
+    tool("save_workflow", "Keep work of several steps under a name, to run again with one word. Replaces one of the same name. "
+         "Only when the user wants that.", ("name", "steps"), name=text("A few words."),
+         steps={"type": "array", "items": {"type": "string"}, "description": "Each a complete task with what to check. "
+                "Write {name} for what is given anew each time, such as {version}."},
+         workspace=text("The project it runs in.")),
+    tool("run_workflow", "Run a workflow: one agent does its steps in order and the user hears how it ends.", ("name",),
+         name=text("Its name."), values={"type": "object", "description": "What each {name} in its steps stands for.",
+                                         "additionalProperties": {"type": "string"}},
+         workspace=text("Another project than its own.")),
+    tool("list_workflows", "The workflows with their steps and last runs, or drop one.", drop=text("Name of one to delete.")),
+    tool("show_website", "Open the website that shows everything you do and have done: tasks, steps, plans and tokens."),
     tool("look_back", "What the user asked for and what was done, day by day, for a stand-up or a review.",
          days={"type": "integer", "description": "How many days, today included. Default 7, most 31."}),
     tool("list_shortcuts", "The user's shortcuts from the Shortcuts app on this Mac."),
@@ -765,6 +776,28 @@ def list_goals(session, _):
     return session.goals.listing()
 
 
+def save_workflow(session, arguments):
+    flow = session.workflows.save(arguments["name"], arguments["steps"], arguments.get("workspace", ""))
+    return "Saved. " + session.workflows.describe(flow)
+
+
+def run_workflow(session, arguments):
+    agent, flow = session.workflows.start(arguments["name"], arguments.get("values"), arguments.get("workspace", ""))
+    return f"{agent.label} is running “{flow['name']}”, {len(flow['steps'])} steps. The user hears how it ends."
+
+
+def list_workflows(session, arguments):
+    if arguments.get("drop"):
+        return f"Deleted: {session.workflows.drop(arguments['drop'])}"
+    return session.workflows.listing()
+
+
+def show_website(session, _):
+    if not session.board.server:
+        raise Refusal("The website is not running here.")
+    return on_mac(mac.open_url, session.board.link())
+
+
 def use_skill(session, arguments):
     steps = skills.read(session, arguments["name"])
     session.learning.used(arguments["name"])
@@ -809,6 +842,7 @@ def save_skill(session, arguments):
         changed = skills.save(session, arguments["name"], arguments["when"], arguments["steps"])
     except OSError as error:
         raise Refusal(f"It could not be saved: {error}") from error
+    session.trail.add("skill", f"Saved: {arguments['name']}", arguments["when"], "saved")
     return "Changed; the earlier version is kept." if changed else "Learnt."
 
 
@@ -998,7 +1032,7 @@ HANDLERS = {item.__name__: item for item in (
     remember, approval_history, recall, add_task, list_tasks, finish_task, switch_mode, system_status, open_app, open_url,
     open_path, notify, ask_secretary, release_control, converse, stop_conversation, recent_actions, look_up,
     schedule, list_schedule, cancel_schedule, watch_for, set_goal, update_goal, list_goals, use_skill, save_skill,
-    change_skill, look_back,
+    change_skill, look_back, save_workflow, run_workflow, list_workflows, show_website,
     list_shortcuts, read_clipboard, copy_text,
     jarvis_setting, music, briefing, past_work, status_report, use_service, list_services, use_browser)}
 

@@ -14,6 +14,7 @@ from . import audio, commands, consent, effort, guard, handsfree, mac, projects
 from .agents import Agent, Fleet
 from .brain import Brain, with_rules
 from .briefing import LONGEST, Briefings, from_report, headline, pieces
+from .board import Board
 from .browser import Browser
 from .conductor import Conductor, Refusal
 from .deeds import Deeds
@@ -39,8 +40,10 @@ from .screensaver import ASK as MUSIC_QUESTION, ScreenSaver
 from .speech import SpokenReply, gist, plain
 from .talks import Question, Talks
 from .triggers import Triggers
+from .trail import Trail
 from .undo import Undo
 from .usage import Ledger
+from .workflows import Workflows
 from .worklog import Worklog
 from .vault import FOR_AGENTS, Vault
 from .workspaces import Workspaces
@@ -261,6 +264,8 @@ class Session:
         self.ledger = Ledger()
         self.progress = Progress(self)
         self.steady = Steady(self)
+        self.workflows = Workflows(self)
+        self.board = Board(self)
         self.pairs = Pairs(self)
         self.talks = Talks(self)
         self.undo = Undo(self)
@@ -283,6 +288,7 @@ class Session:
         self.saved_to = getattr(args, "home", None)
         self.home = Path(self.saved_to or Path.home() / ".jarvis")
         self.config = Store(self.saved_to)
+        self.trail = Trail(self, self.saved_to)
         self.briefings = Briefings(self.config)
         self.last_said = ""
         self.mode = getattr(args, "mode", "") or self.config.read("config.json", {}).get("mode", "home")
@@ -1140,6 +1146,7 @@ class Session:
         again = isinstance(text, Resent)
         agent.doing = text.of if again and isinstance(text.of, Step) else text if isinstance(text, Step) and not again else None
         agent.sent = text.of if again else text
+        self.trail.began(agent, agent.sent)
         agent.used_tools = agent.in_tool = False
         agent.turn_at = agent.heard_at = time.monotonic()
         internal = isinstance(text, Step)  # Part of working on something, not a request of yours.
@@ -1631,6 +1638,8 @@ class Session:
         # What a service is sent can hold other people's words, and the brain can ask what you approved.
         what = request.title if own or agent.role == "services" else f"{request.title}: {request.details}"
         self.memory.decided("Jarvis" if own else agent.label, what, allow)
+        self.trail.add("approval", request.title, "" if own or agent.role == "services" else request.details,
+                       "allowed" if allow else "declined", None if own else agent)
         self.try_engine(lambda: request.respond(allow), agent)
         if request.note and not request.delivered:
             self.pass_on(agent, request, allow)
@@ -2036,6 +2045,7 @@ class Session:
                 self.brain.saved(self.memory_for(agent.mode), context=data)
         elif event == "usage":
             self.ledger.add(agent, data)
+            self.trail.spent(agent, data)
             self.progress.spent(agent, data)
         elif event == "servers":
             if agent.role == "services":
@@ -2083,6 +2093,7 @@ class Session:
             if not agent.ready:
                 agent.failed = True
             agent.log("Engine", data)
+            self.trail.add("error", str(data).splitlines()[0] if str(data) else "Error", data, "failed", agent)
             agent.activity.append("Engine reported an error")
             reopening = agent.role == "brain" and agent.options and agent.options.resume and not agent.report
             if agent.role == "worker":
@@ -2110,6 +2121,7 @@ class Session:
             summarized = agent.spoken_reply and agent.spoken_reply.summary
             body = agent.partial.rstrip() if summarized else agent.partial
             agent.turn_text.append(body.strip())
+            self.trail.note(agent, body)
             agent.log(agent.name or "Jarvis", body)
             if agent.role in {"secretary", "services", "browser", "research"} and agent is not self.fleet.focused:
                 # Shown here; never part of the brain's own conversation.
@@ -2125,6 +2137,7 @@ class Session:
             self.drop_narration()  # The answer replaces it.
         self.remove_requests(agent)
         if self.research.turn_done(agent):
+            self.trail.ended(agent, "failed" if agent.reply_failed else "done", "\n\n".join(agent.turn_text))
             self.capture()
             return
         if self.talks.turn_done(agent):  # One agent asked another, or answered.
@@ -2145,6 +2158,8 @@ class Session:
             if not (agent.last_reply or agent.turn_text or isinstance(agent.doing, Step)):
                 self.steady.answered(agent, agent.used_tools)
         self.keep_exchange(agent)
+        self.trail.ended(agent, "done" if not ended_early else "stopped" if agent.silence_output else "failed",
+                         "\n\n".join(agent.turn_text) if agent.role == "brain" else agent.last_reply or agent.partial)
         self.worklog.finish(agent, "stopped" if ended_early else "done", agent.last_reply,
                             agent.spoken_reply.summary if agent.spoken_reply else "")
         if ended_early:
@@ -2203,6 +2218,7 @@ class Session:
         if agent.role == "worker" and not agent.pending_prompts:
             self.schedule.agent_finished(agent, agent.reply_failed or agent.silence_output)
             self.goals.agent_finished(agent, agent.reply_failed or agent.silence_output)
+            self.workflows.agent_finished(agent, agent.reply_failed or agent.silence_output)
             self.deeds.file(agent)
         if agent.role == "brain" and self.next_mode:
             name, self.next_mode = self.next_mode, ""
@@ -2287,6 +2303,7 @@ class Session:
                 return
             agent.ready = agent.busy = False
             agent.failed = True
+            self.trail.ended(agent, "failed", "Its session stopped unexpectedly.")
             self.remove_requests(agent)
             if agent.role == "brain":
                 self.hands.release(by_you=False)
@@ -2311,6 +2328,7 @@ class Session:
             if agent.role == "worker":
                 self.schedule.agent_finished(agent, True)
                 self.goals.agent_finished(agent, True)
+                self.workflows.agent_finished(agent, True)
             hint = "Use /engine to reconnect." if agent.role == "solo" else "It can be resumed."
             agent.log("Engine", f"Engine exited ({data}). {hint}")
             if agent.activity:
@@ -2392,6 +2410,8 @@ class Session:
         self.learning.update()
         self.progress.update()
         self.steady.update()
+        self.workflows.update()
+        self.trail.update()
         self.worklog.update()
         self.mind.update()
         if now - self.level_at > 0.1:
@@ -2445,5 +2465,7 @@ class Session:
             agent.close()
         if self.audio:
             self.audio.close()
+        self.board.close()
+        self.trail.close()
         for vault in filter(None, self.vaults.values()):
             vault.close()

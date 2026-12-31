@@ -352,6 +352,7 @@ class Learning:
                 session.log("System", f"Could not save a skill: {error}")
                 continue
             memory.journal(f"{'Improved' if there else 'Learned'} the skill {name}")
+            session.trail.add("skill", f"{'Improved' if there else 'Learned'}: {name}", f"{one['when']}\n\nFrom {why}", "learned")
             session.log("System", f"{'Improved' if there else 'Learned'} a skill, “{name}”, from {why}. "
                                   f"/skills shows it, and /skills drop {name} forgets it.")
             news.append(f"I've {'improved' if there else 'picked up'} how you like this done: {name}")

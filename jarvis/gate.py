@@ -165,6 +165,7 @@ class Gate:
     def __init__(self, session):
         self.session = session
         self.own = None  # Found the first time it is needed.
+        self.trailed = {}  # Entry id: its number in the trail.
         self.rules = [self.secrets, self.no_touch, self.browsers, self.read_only, self.weighty, self.uncalled,
                       self.unasked]
 
@@ -316,11 +317,17 @@ class Gate:
                  "site": action.site, "target": action.target(), "asked": " ".join(action.request.split())[:200],
                  "outcome": outcome, **({"web": True} if action.through else {})}
         memory.write(LOG, [*memory.read(LOG, []), entry][-KEPT:])
+        self.trailed[entry["id"]] = self.session.trail.add(
+            "action", f"{action.kind} {entry['target']}".strip(), entry["site"] or entry["app"], outcome.split(":")[0][:80],
+            self.session.browser.running() if action.through else None)
         return entry["id"]
 
     def settle(self, entry_id, outcome):
         """Say what became of something already recorded."""
         memory = self.session.memory
+        number = self.trailed.pop(entry_id, None)
+        if number:
+            self.session.trail.write("UPDATE event SET state = ? WHERE id = ?", outcome.split(":")[0][:80], number)
         memory.write(LOG, [{**item, "outcome": outcome} if item.get("id") == entry_id else item
                            for item in memory.read(LOG, [])])
 

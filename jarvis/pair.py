@@ -502,6 +502,8 @@ class Pairs:
         session.worklog.finish(lead, report=pair.report, said=pair.summary, told=True)
         session.progress.finish(lead, self.verdict(pair))
         lead.report = pair.report
+        session.trail.add("system", f"Second look: {covered}", agent=lead)
+        session.trail.ended(lead, "done", pair.report)
         session.conductor.finished(lead, headline(pair.summary) or pair.report)
         session.notice(f"{lead.label} finished.")
         spoken = plain(pair.summary) or from_report(pair.report) or "The review details are on screen."
@@ -517,6 +519,7 @@ class Pairs:
         session.brief_later(line)
         if not pair.held:
             session.schedule.agent_finished(lead, False)
+            session.goals.agent_finished(lead, False)
         if pair.held:  # Said too late for any step.
             session.dispatch(lead, "\n".join(pair.held))
 

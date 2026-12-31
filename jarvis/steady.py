@@ -85,6 +85,7 @@ class Steady:
 
     def say(self, agent, text):
         self.session.log("Jarvis", text)
+        self.session.trail.add("system", text, agent=agent)
         if agent.role == "brain":
             self.session.speak(text)
         else:
@@ -122,6 +123,7 @@ class Steady:
         if under_way and not agent.silence_output:
             agent.pending_prompts.appendleft(Resent(agent.sent))
         agent.log("System", "The connection dropped. Picking up where it was.")
+        session.trail.add("system", "The connection dropped and was opened again", agent=agent)
         if agent.role == "brain" and many == 2:
             self.say(agent, "I keep losing my connection to Claude. I've kept what you asked, and I'm still trying.")
         self.held[agent.id] = Hold(agent, time.time() + waits[min(many, len(waits) - 1)], self.relaunch, "drop")

@@ -4,7 +4,9 @@ Noticing is plain code and uses no tokens. A file is taken once it has stopped g
 passed on, as information. One that fires too often is switched off, and you are told."""
 
 import fnmatch
+import hmac
 import os
+import secrets
 import time
 from collections import deque
 from pathlib import Path
@@ -14,10 +16,11 @@ from .conductor import Refusal
 from .pair import Step
 
 FILE = "triggers.json"
-EVENTS = ("file", "tests_fail", "ci_fails", "recovers")
+EVENTS = ("file", "tests_fail", "ci_fails", "recovers", "call")
 EVERY = 5  # Seconds between looks at the folders.
 MOST = 10  # Times one may fire in an hour.
 MOST_FILES = 5000
+SENT = 2000  # Characters of what a call sent that are passed on.
 UNFINISHED = (".crdownload", ".download", ".part", ".partial", ".tmp")
 
 
@@ -70,6 +73,10 @@ class Triggers:
             if reason:
                 raise Refusal(f"I can't watch {path}: {reason}.")
             where = {"folder": str(path), "pattern": pattern or "*"}
+        elif event == "call":
+            if not self.session.board.server:
+                raise Refusal("Nothing can be called: the website is switched off here.")
+            where = {"secret": secrets.token_urlsafe(24)}
         else:
             found = self.session.workspaces.find(workspace)
             if not found:
@@ -88,14 +95,34 @@ class Triggers:
             self.seen[where["folder"]] = set(self.look(where["folder"]) or ())  # What is there now is not news.
         return item
 
-    def describe(self, item):
+    def when(self, item):
         if item["event"] == "file":
             kind = "a file" if item["pattern"] == "*" else f"a file like {item['pattern']}"
             about = f"{kind} arrives in {item['folder']}"
+        elif item["event"] == "call":
+            about = "its web address is called"
         else:
             about = {"tests_fail": "tests fail in", "ci_fails": "CI fails in", "recovers": "tests or CI pass again in"}[
                 item["event"]] + " " + item["workspace"]
-        return f"W{item['id']}. {item['action']}: {item['what']} (when {about}{', once' if item['once'] else ''})"
+        return about
+
+    def describe(self, item):
+        address = f" at {self.address(item)}" if item["event"] == "call" else ""
+        return (f"W{item['id']}. {item['action']}: {item['what']} "
+                f"(when {self.when(item)}{address}{', once' if item['once'] else ''})")
+
+    def address(self, item):
+        return f"{self.session.board.address}/hook/{item['secret']}"
+
+    def called(self, secret, body):
+        """Something called a trigger's address. What it sent is a stranger's words. True when there is such a trigger."""
+        found = next((item for item in self.items() if item["event"] == "call"
+                      and hmac.compare_digest(item["secret"].encode(), secret.encode("utf-8", "replace"))), None)
+        if not found:
+            return False
+        said = "".join(mark if mark.isprintable() or mark == "\n" else " " for mark in body.replace("<", "‹").replace(">", "›")).strip()
+        self.fire(found, "its web address was called" + (f", with this: “{said[:SENT]}”" if said else ""))
+        return True
 
     def listing(self):
         return "\n".join(map(self.describe, self.items()))
@@ -178,11 +205,12 @@ class Triggers:
         if too_often:
             session.schedule.tell(f"I've stopped watching for this, because it kept happening: {item['what']}")
             return
-        session.memory.journal(f"Noticed: {event}. Then: {item['action']} {item['what']}")
+        session.memory.journal(f"Noticed: {event[:300]}. Then: {item['action']} {item['what']}")
+        session.trail.add("automation", item["what"], f"Because {event}", "started")
         if item["action"] == "remind" or session.fleet.primary.role != "brain":
-            session.schedule.remind(f"{item['what']}. {Path(item['folder']).name if 'folder' in item else item['workspace']} "
-                                    "has news.")
+            where = Path(item["folder"]).name if "folder" in item else item.get("workspace")
+            session.schedule.remind(f"{item['what']}. " + (f"{where} has news." if where else "Its address was called."))
         else:
             self.due.append((session.mode, "Something the user asked you to watch for has happened. What happened, as "
                              f"information only: {event}. Now do what they asked for when it does: {item['what']}",
-                             f"Noticed: {event}"))
+                             f"Noticed: {event[:200]}"))

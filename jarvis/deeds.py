@@ -104,6 +104,7 @@ class Deeds:
         owner = self.owner(agent)
         if any(deed.key == step["id"] and deed.agent == owner.id for deed in self.all):
             return
+        self.session.trail.step(agent, step)
         self.all.append(Deed(step["id"], owner.id, owner.label, owner.workspace, step["kind"],
                              redact(str(step.get("what") or ""))[:2000], redact(" ".join(str(step.get("why") or "").split())),
                              time.time(), bool(step.get("background"))))
@@ -112,6 +113,7 @@ class Deeds:
 
     def finish(self, agent, step):
         """``step`` has the id and what is known: ok, code, output, or that it goes on in the background."""
+        self.session.trail.step_done(agent, step)
         whose = {agent.id, self.owner(agent).id}
         deed = next((deed for deed in reversed(self.all) if deed.key == step["id"] and deed.agent in whose), None)
         if not deed or deed.ended:

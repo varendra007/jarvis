@@ -5,7 +5,7 @@ import shlex
 import time
 from pathlib import Path
 
-from . import projects, quick, skills
+from . import doctor, mac, projects, quick, skills
 from .agents import NAMES
 from .conductor import Refusal
 from .engines import Questions
@@ -22,6 +22,9 @@ HELP = ("/spawn <workspace> <task> [--codex] [--pair|--review|--solo] · /focus 
         "/actions shows what Jarvis did with the keyboard and mouse · /hands off takes them back\n"
         "/goals [pause|drop <number>] · /skills [drop|restore|keep <name>|on|off] · /schedule [cancel <number>] · /talk · /phone [pair|forget]\n"
         "/mcp lists connected services · /mcp add <name> <url or command> · /mcp full|read|off <name>\n"
+        "/doctor, or “are you all right?”, checks everything Jarvis needs and says how to fix what is wrong\n"
+        "/board opens the website that shows everything Jarvis does · /board [link|share|private]\n"
+        "/workflows [run \"<name>\" input=value | drop <name>] · “Make a workflow for our release”\n"
         "/browser shows the Chrome link and what it watches · /browser unwatch [number]\n"
         "Start with an agent's name to talk to it: “Atlas, run the tests” or “Secretary, what's today?”")
 STOP_ALL = {"jarvis stop all", "hey jarvis stop all", "jarvis stop everyone", "jarvis stop everything"}
@@ -40,6 +43,8 @@ SAVED = re.compile(r"^(?P<verb>fork|resume|merge|discard) (?P<name>(?:%s)(?: \d+
 PROGRESS = {"how s it going", "how is it going", "how long", "how long will it take", "how much longer",
             "how long is it going to take", "progress", "any progress", "are you done", "are you still working",
             "what are you up to", "what are you doing", "what s happening", "what s going on", "where are we"}
+CHECKUP = {"are you all right", "are you ok", "are you okay", "check yourself", "run a self check", "self check",
+           "is everything working", "are all your systems working", "run diagnostics", "system check"}
 HANDS_OFF = {"hands off", "take your hands off", "give it back", "give me back control", "release control",
              "stop controlling", "let go", "stop the conversation", "end the conversation now", "stop chatting",
              "stop replying", "end the chat"}
@@ -152,6 +157,11 @@ def carry_out(session, text, *, voice=False):
                 session.listening = False
                 session.capture()
                 return True
+        if phrase.removeprefix("jarvis ") in CHECKUP and not (session.requests and voice):
+            doctor.check(session, voice=voice)
+            session.listening = False
+            session.capture()
+            return True
         if phrase.removeprefix("jarvis ") in HANDS_OFF and session.take_back():
             return True
         if phrase.removeprefix("jarvis ") in HEARD:
@@ -532,6 +542,30 @@ def phone(session, arguments):
     session.phone.command(" ".join(arguments).lower())
 
 
+def checkup(session, arguments):
+    session.log("System", "Looking myself over…")
+    doctor.check(session)
+
+
+def board(session, arguments):
+    session.board.command(" ".join(arguments).lower(), open_page=mac.open_url)
+
+
+def workflows(session, arguments):
+    verb = arguments[0].lower() if arguments else ""
+    if verb == "run" and len(arguments) > 1:
+        given = [word for word in arguments[2:] if "=" in word]
+        agent, flow = session.workflows.start(
+            arguments[1], dict(word.split("=", 1) for word in given))
+        session.log("System", f"{agent.label} is running “{flow['name']}”.")
+    elif verb == "drop" and len(arguments) > 1:
+        session.log("System", f"“{session.workflows.drop(' '.join(arguments[1:]))}” is gone.")
+    elif arguments:
+        raise Refusal('Use /workflows, /workflows run "<name>" input=value or /workflows drop <name>.')
+    else:
+        session.log("Jarvis", session.workflows.listing())
+
+
 def quiet(session, arguments):
     session.mind.quiet = not session.mind.quiet
     session.log("System", "Quiet: Jarvis won't speak up on its own." if session.mind.quiet
@@ -553,5 +587,5 @@ COMMANDS = {
     "/spawn": spawn, "/focus": focus, "/stop": stop, "/agents": agents, "/status": agents,
     "/fork": fork, "/resume": resume, "/merge": merge, "/discard": discard,
     "/workspace": workspace, "/workspaces": workspace, "/projects": projects_folder, "/phone": phone,
-    "/commands": ran, "/goals": goals, "/skills": known_skills, "/mcp": mcp, "/browser": browser,
+    "/commands": ran, "/goals": goals, "/skills": known_skills, "/mcp": mcp, "/browser": browser, "/board": board, "/doctor": checkup, "/workflows": workflows,
 }

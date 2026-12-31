@@ -33,11 +33,14 @@
 - A second agent in the same repository gets its own git worktree. Merge, fork, resume, check or undo its work by asking.
 - Always knows what they run: ask **what's running?** and hear which command, for how long and how the last one ended.
 - **Keep at it until the tests pass**: a goal goes on round after round by itself, until it is proven done or needs you.
+- **Run the release workflow for 2.4**: steps you name once run in order, with their history kept.
 - For substantial work, one model leads and the other challenges the plan and reviews the change.
 
 **Stay in control**
 - Destroying work is approved in writing or by a tap, never by voice.
 - Keyboard and mouse control is asked for, shown on screen as **HANDS ON**, gated and logged.
+- **Show me your website**: one page with every task, step, approval, automation and token, live and searchable.
+- When a session crashes, the line drops or a plan runs out, it picks your request up again by itself.
 - Token and plan usage per agent, and a record of what you approved.
 
 **Beyond code**
@@ -46,7 +49,7 @@
 - Researches the web, with sources. Reads your calendar and mail.
 - Connects to any MCP server: Slack, Jira, documents and more.
 - Reminders, routines, spoken briefings, meeting warnings and music.
-- **When a PDF lands in Downloads, file it**: acts when a file arrives, or a project's tests or CI break.
+- **When a PDF lands in Downloads, file it**: acts when a file arrives, a project's tests or CI break, or another program calls its address.
 - Runs your own Shortcuts, so lights, scenes and Focus modes are a sentence away.
 - Timers, the time, the volume and your list are answered on the spot, without a model.
 
@@ -101,7 +104,7 @@ ln -s "$PWD/run-jarvis" "$HOME/.local/bin/jarvis"
 
 Jarvis runs agents that can execute commands, and it can use your keyboard and mouse. Claude Code runs in auto mode by default; start with `--permission-mode manual` to be asked about everything. Approvals are judged from the text of a command, so they are a guardrail, not a sandbox. The optional browser extension can reach any site you are signed in to, and acts only when you ask. Read [SECURITY.md](SECURITY.md).
 
-**Privacy.** Speech is turned into text on your Mac, and Jarvis has no server of its own. What you ask, what the agents read, and any page or screen capture they need for it go to Anthropic or OpenAI through your own account. Memory and logs stay in `~/.jarvis` and `~/Projects/Jarvis-Memory`.
+**Privacy.** Speech is turned into text on your Mac, and Jarvis has no server of its own. What you ask, what the agents read, and any page or screen capture they need for it go to Anthropic or OpenAI through your own account. Memory, logs and the record of everything it did stay in `~/.jarvis` and `~/Projects/Jarvis-Memory`.
 
 **Cost.** Every agent, and Jarvis itself, uses your Claude or Codex plan.
 
