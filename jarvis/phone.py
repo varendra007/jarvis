@@ -1044,7 +1044,8 @@ class Phone:
         waiting = list(session.requests)
         if self.hearing and waiting and getattr(waiting[0], "phone_id", None) is None:
             waiting = []  # A new one is not put in front of you while you are talking.
-        return {"type": "state", "mode": session.mode, "agents": agents,
+        board = {"line": session.cards.summary(), "cards": session.cards.glance()}
+        return {"type": "state", "mode": session.mode, "agents": agents, "board": board,
                 # One at a time, as on the Mac. The rest are only named.
                 "requests": [self.request_view(request) for request in waiting[:1]],
                 "later": [session.asker_name(request) for request in waiting[1:]],

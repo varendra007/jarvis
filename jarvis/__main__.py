@@ -125,6 +125,7 @@ def main():
         session.browser.start(args.home)
         session.board.start(args.home)
         session.workflows.restore()
+        session.cards.restore()
     if args.music and not args.demo and not args.mic_test:
         try:
             session.player = music.Player()

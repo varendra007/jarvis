@@ -42,13 +42,15 @@ function clock(seconds) {
 
 const STATE_COLOUR = { working: "mint", waiting: "amber", starting: "azure", offline: "ash", ready: "teal" };
 const colourOf = (state) => STATE_COLOUR[state] || "teal";
+const CARD_COLOUR = { needs: "amber", review: "azure", running: "mint", next: "teal" };
+const CARD_WORDS = { needs: "needs you", review: "review", running: "running", next: "up next" };
 
 // What the phone knows ------------------------------------------------------------
 
 const model = {
   paired: false, // This phone holds a key that a Mac accepted.
   link: "offline", // offline, connecting or online.
-  macName: "Mac", mac: {}, mode: "", agents: [], requests: [], later: [],
+  macName: "Mac", mac: {}, mode: "", agents: [], requests: [], later: [], board: null,
   talk: "idle", // idle, listening, thinking or speaking.
   said: "", heard: "", notice: "", unsure: null,
   open: null, // The agent whose screen is up.
@@ -61,7 +63,7 @@ const model = {
 const running = () => model.link === "online" && Boolean(model.mac.running) && model.mac.linked === true;
 
 function clearState() {
-  Object.assign(model, { mac: {}, agents: [], requests: [], later: [], talk: "idle", said: "", heard: "", unsure: null });
+  Object.assign(model, { mac: {}, agents: [], requests: [], later: [], board: null, talk: "idle", said: "", heard: "", unsure: null });
 }
 
 let noticeTimer;
@@ -275,11 +277,12 @@ async function received(message) {
     case "mac":
       message.receipts = model.mac.receipts; // Whether Jarvis there says what it has got.
       model.mac = message;
-      if (!message.running || message.linked !== true) Object.assign(model, { agents: [], requests: [], later: [] });
+      if (!message.running || message.linked !== true) Object.assign(model, { agents: [], requests: [], later: [], board: null });
       break;
     case "state":
       Object.assign(model, {
         mode: message.mode, agents: message.agents, requests: message.requests, later: message.later || [],
+        board: message.board || null,
         pushKey: message.push_key || "",
       });
       if (message.receipts && !model.mac.receipts) {
@@ -847,6 +850,7 @@ function homeScreen() {
   const decisions = h("div", { class: "stack" });
   const later = h("div", { class: "stack" });
   const agents = h("div", { class: "stack" });
+  const board = h("div", { class: "stack" });
   const talked = h("div", { class: "stack" });
   const offline = h("div", { class: "offline" });
   const system = h("div", { class: "stack" });
@@ -854,7 +858,7 @@ function homeScreen() {
   const bottom = talkBar("Jarvis", null);
   const root = h("main", { class: "home" },
     h("header", null, h("div", null, h("h1", null, "J·A·R·V·I·S"), under), dot),
-    hero, unsure, decisions, later, spoken, talked, agents, offline, system, foot, bottom); // What waits on you is first.
+    hero, unsure, decisions, later, spoken, talked, agents, board, offline, system, foot, bottom); // What waits on you is first.
 
   return {
     name: "home", root,
@@ -919,6 +923,15 @@ function homeScreen() {
               h("span", { class: "caption" }, agent.state), h("span", { class: "go" }, "›")),
             h("span", { class: "doing" }, agent.doing || agent.task),
             agent.elapsed !== undefined && agent.usual ? bar(agent.elapsed / agent.usual, colourOf(agent.state)) : null)))
+        : []);
+
+      const cards = (model.board && model.board.cards) || [];
+      slot(board, [live, model.board], () => live && model.board && model.board.line
+        ? panel("Board", model.board.line, "azure", cards.map((card) => h("div", { class: `card ${CARD_COLOUR[card.state] || "teal"}` },
+          h("span", { class: "top" }, h("b", null, `#${card.number}`), h("span", { class: "where" }, card.workspace),
+            h("span", { class: "caption" }, CARD_WORDS[card.state] || card.state)),
+          h("span", { class: "title" }, card.title),
+          card.doing ? h("span", { class: "doing" }, card.doing) : null)))
         : []);
 
       const headline = model.link === "connecting" ? "Reaching your Mac…" : model.link !== "online" ? "Cannot reach your Mac"

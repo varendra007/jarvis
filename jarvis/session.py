@@ -15,6 +15,7 @@ from .agents import Agent, Fleet
 from .brain import Brain, with_rules
 from .briefing import LONGEST, Briefings, from_report, headline, pieces
 from .board import Board
+from .cards import Cards
 from .browser import Browser
 from .conductor import Conductor, Refusal
 from .deeds import Deeds
@@ -266,6 +267,7 @@ class Session:
         self.steady = Steady(self)
         self.workflows = Workflows(self)
         self.board = Board(self)
+        self.cards = Cards(self)
         self.pairs = Pairs(self)
         self.talks = Talks(self)
         self.undo = Undo(self)
@@ -1147,6 +1149,7 @@ class Session:
         agent.doing = text.of if again and isinstance(text.of, Step) else text if isinstance(text, Step) and not again else None
         agent.sent = text.of if again else text
         self.trail.began(agent, agent.sent)
+        self.cards.began(agent, agent.sent)
         agent.used_tools = agent.in_tool = False
         agent.turn_at = agent.heard_at = time.monotonic()
         internal = isinstance(text, Step)  # Part of working on something, not a request of yours.
@@ -2411,6 +2414,7 @@ class Session:
         self.progress.update()
         self.steady.update()
         self.workflows.update()
+        self.cards.update()
         self.trail.update()
         self.worklog.update()
         self.mind.update()

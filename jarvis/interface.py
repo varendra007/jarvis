@@ -208,7 +208,8 @@ class Terminal:
             else:
                 mark = "○"
             focused = agent is state.fleet.focused
-            name = f"{mark} {agent.label}"
+            number = state.cards.number_of(agent)
+            name = f"{mark} {agent.label}" + (f" #{number}" if number else "")
             self.put(y + row, x, name, "tag" if focused else tone, focused)
             where = self.project(agent) if agent.role == "worker" else agent.workspace
             self.put(y + row, x + 14, clip(where, 34), "time", limit=width - 14)
@@ -396,6 +397,11 @@ class Terminal:
             top = 3 + len(workers)
         elif len(state.fleet.visible()) > 1:
             self.strip(3, left + 1, right - left - 1)
+        cards = state.cards.summary() if h >= 30 and w >= 90 else ""
+        if cards:  # One line under the agents, or under the folder when there are none.
+            row = top if workers else 3
+            self.put(row, left + 1, f"▤  Board   {cards}", "time", limit=right - left - 2)
+            top = max(top, row + 1)
         wide = w >= 90
         compact = not wide and h < 24
         if wide:

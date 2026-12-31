@@ -129,6 +129,17 @@ Work of the same few steps, again and again, can have a name. **Make a workflow 
 
 `/workflows` lists them, `/workflows run "release" version=2.4` runs one and `/workflows drop release` deletes it.
 
+## The board
+
+Every job an agent does is a card, and cards move by themselves: **Inbox → Up next → Running → Needs you → Review → Done**, or **Dropped**. You don't have to make or move any.
+
+- **Running** and **Needs you** follow what the agent is doing. **Review** means the work sits in a copy of its own that has not been merged.
+- **Keep or queue something.** “Add a health check to the shop” goes in the inbox; “queue it after the login fix” starts it by itself when an agent is free and card one is done. “Make that urgent”, “drop the second one” and “what's stuck?” work the same way, by voice or from the phone.
+- **Queued cards** go one at a time into a project: a second one there waits instead of working on a copy. One that Jarvis started and whose session is lost is tried once more, then put to you. **Pause the queue** stops anything starting by itself, and so does a nearly used up plan.
+- **Your tasks** are cards in the inbox. Ticking off either ticks off both.
+
+The terminal shows the counts under the agents, and the phone lists what needs you, what runs and what is next. Cards are kept in `cards.json` in the folder of each mode.
+
 ## Everything it does, on one page
 
 **Show me your website**, or `/board`, opens a page with the look of the phone app that shows what Jarvis does and has done:

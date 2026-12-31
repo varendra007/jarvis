@@ -87,6 +87,15 @@ class Trail:
             self.changed += 1
             return done.lastrowid
 
+    def touch(self):
+        """Something a page shows has changed that is not kept here."""
+        self.changed += 1
+
+    def some(self, keys):
+        """These pieces of work, oldest first."""
+        keys = list(keys)[-200:]
+        return self.read(f"SELECT * FROM work WHERE id IN ({', '.join('?' * len(keys))}) ORDER BY began", *keys) if keys else []
+
     def update(self):
         for key in [key for key in self.open if not self.session.fleet.get(key)]:  # It was closed.
             for step in [step for step in self.steps if step[0] == key]:
