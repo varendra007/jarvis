@@ -21,6 +21,29 @@ def user_said(allowed, note):
             "Take that into account, and ask again if you still need to.")
 
 
+class Fault(str):
+    """An error of the engine's service, not of the work. ``kind`` is "limit", "auth" or "line": it could not be
+    reached or could not answer now."""
+
+    def __new__(cls, text, kind=""):
+        fault = super().__new__(cls, text)
+        fault.kind = kind
+        return fault
+
+
+FAULTS = {"rate_limit": "limit", "authentication_failed": "auth", "oauth_org_not_allowed": "auth",
+          "overloaded": "line", "server_error": "line", "unknown": "line",  # Claude Code's names, then Codex's.
+          "usageLimitExceeded": "limit", "unauthorized": "auth", "serverOverloaded": "line",
+          "internalServerError": "line", "httpConnectionFailed": "line", "responseStreamConnectionFailed": "line",
+          "responseStreamDisconnected": "line", "responseTooManyFailedAttempts": "line"}
+
+
+def codex_fault(error):
+    info = error.get("codexErrorInfo")
+    name = next(iter(info), "") if isinstance(info, dict) else info
+    return FAULTS.get(name, "") if isinstance(name, str) else ""
+
+
 EXIT = re.compile(r"exit code (-?\d+)", re.I)
 
 
@@ -493,7 +516,8 @@ class Codex(Engine):
             turn = params["turn"]
             error = turn.get("error") or {}
             if error or turn.get("status") in {"failed", "interrupted"}:
-                self.emit("error", error.get("message") or f"Codex turn {turn.get('status') or 'failed'}.")
+                self.emit("error", Fault(error.get("message") or f"Codex turn {turn.get('status') or 'failed'}.",
+                                         codex_fault(error)))
             self.emit("done", None)
         elif method == "serverRequest/resolved":
             self.emit("resolved", params.get("requestId"))
@@ -625,6 +649,7 @@ class Claude(Engine):
         self.streamed = {}
         self.turn_text = []
         self.effort = self.options.effort  # What the running process was last told.
+        self.fault = ""  # Why its service failed in this turn.
 
     def control(self, subtype, **fields):
         key = f"jarvis-{next(self.ids)}"
@@ -706,6 +731,8 @@ class Claude(Engine):
                     self.emit("done", None)
         elif kind == "system":
             session = message.get("session_id")
+            if message.get("subtype") == "api_retry":
+                self.emit("retrying", {"attempt": message.get("attempt"), "why": message.get("error")})
             if message.get("subtype") == "compact_boundary":
                 self.emit("compacted", None)
             if message.get("subtype") == "task_started" and message.get("is_backgrounded"):
@@ -733,6 +760,9 @@ class Claude(Engine):
                 part = delta.get("text", "")
                 self.streamed.setdefault(event.get("index", 0), []).append(part)
                 self.text(part)
+        elif kind == "assistant" and message.get("error") and message.get("message", {}).get("model") == "<synthetic>":
+            # Its service failed. The words are Claude Code's own, not an answer.
+            self.fault = str(message["error"])
         elif kind == "assistant":
             # A block's position here can differ from its stream index (thinking blocks come
             # in their own events), so match the streamed text blocks in order.
@@ -769,10 +799,11 @@ class Claude(Engine):
                     "output": used.get("output_tokens") or 0,
                 })
             result = message.get("result")
-            if message.get("is_error") or str(message.get("subtype", "")).startswith("error"):
+            fault, self.fault = self.fault, ""
+            if fault or message.get("is_error") or str(message.get("subtype", "")).startswith("error"):
                 error = describe(result or message.get("errors") or "Claude Code reported an error.")
                 # Claude can stream the error as ordinary prose before identifying it as an error.
-                self.emit("error", error)
+                self.emit("error", Fault(error, FAULTS.get(fault, "")))
             elif isinstance(result, str) and not self.turn_text:
                 self.text(result)
             self.emit("done", None)

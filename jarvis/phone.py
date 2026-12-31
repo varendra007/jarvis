@@ -380,6 +380,7 @@ class Phone:
         self.recordings = {}  # Number of one under way: (what had been played when it began, when to give up).
         self.reading = 0  # Recordings being turned into words.
         self.saying_note = False
+        self.got = deque(maxlen=200)  # Keys of what has arrived: the phone sends again what it is not sure of.
         self.unsure = None  # (words, what had been played) while the phone asks whether it heard right.
         self.repeated = deque(maxlen=20)  # What has been read once more because a yes came too early.
         self.answering = False  # A reply to what you just asked is never held back.
@@ -527,6 +528,12 @@ class Phone:
             return
         if not self.connected:
             return
+        key = message.get("key")
+        if isinstance(key, str) and key:
+            self.send({"type": "got", "key": key[:64]})
+            if key in self.got:
+                return
+            self.got.append(key)
         if kind == "say":
             self.say(str(message.get("text", "")), message.get("agent"))
         elif kind == "recording":
@@ -1041,7 +1048,7 @@ class Phone:
                 # One at a time, as on the Mac. The rest are only named.
                 "requests": [self.request_view(request) for request in waiting[:1]],
                 "later": [session.asker_name(request) for request in waiting[1:]],
-                "feedback": session.approval_feedback, "push_key": self.push_key}
+                "feedback": session.approval_feedback, "push_key": self.push_key, "receipts": True}
 
     # Pairing -------------------------------------------------------------------
 

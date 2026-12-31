@@ -59,6 +59,9 @@ class Talks:
         self.open = {}  # By the id of the agent that asked. It counts as busy until it is answered.
         self.count = {}
 
+    def involves(self, agent):
+        return any(agent in (talk.asker, talk.answerer) for talk in self.open.values())
+
     def turn_done(self, agent):
         """An agent's turn ended. True when it asked or answered something, which is not news for you."""
         if isinstance(agent.doing, Question):

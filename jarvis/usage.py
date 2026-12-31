@@ -79,6 +79,12 @@ class Ledger:
                  if window.get("reached") or (window.get("used") or 0) >= NEARLY]
         return f"Heads up on your {NAMES.get(engine, engine)} plan: {'; '.join(close)}." if close else ""
 
+    def ends(self, engine, now=None):
+        """When what is used up can be used again, or None when that was not said."""
+        now = now or time.time()
+        return max((window["resets"] for window in self.windows(engine, now)
+                    if window.get("reached") and window.get("resets")), default=None)
+
     def of(self, agent):
         if agent.id not in self.counts:
             self.counts[agent.id] = Count(agent.label, agent.engine_key)

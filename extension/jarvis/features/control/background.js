@@ -23,7 +23,33 @@
     return tab;
   }
 
-  const chosen = async (id) => id ? chrome.tabs.get(Number(id)) : current();
+  async function chosen(id) {
+    const tab = id ? await chrome.tabs.get(Number(id)).catch(() => null) : await current();
+    if (!tab) throw new Error("That tab is no longer open. See tabs for those that are.");
+    if (!tab.discarded) return tab;
+    await chrome.tabs.reload(tab.id);  // Chrome put it to sleep to save memory: nothing in it answers until it is back.
+    await sleep(100);
+    await loaded(tab.id);
+    return chrome.tabs.get(tab.id);
+  }
+
+  // Why a page cannot be worked, in words that say what to do about it.
+  async function unreachable(tabId, error) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab) return new Error("That tab is no longer open. See tabs for those that are.");
+    const url = tab.url || tab.pendingUrl || "";
+    if (/error page/i.test(error.message)) {
+      return new Error(`${url} did not load: the site is down, the address is wrong, or this Mac is offline.`);
+    }
+    if (/^(chrome|chrome-extension|devtools|about|edge|brave):/.test(url) || /chromewebstore\.google\.com|chrome\.google\.com\/webstore/.test(url)
+        || !url) {
+      return new Error("This is one of Chrome's own pages or an empty tab, which extensions cannot work. Open a web address.");
+    }
+    if (url.startsWith("file:")) {
+      return new Error("This is a file on the Mac. The user can turn on “Allow access to file URLs” for Jarvis in chrome://extensions.");
+    }
+    return error;
+  }
 
   async function loaded(tabId, most = 12000) {
     const until = Date.now() + most;
@@ -53,9 +79,10 @@
   async function run(tabId, frame, name, args = {}, most = ANSWER) {
     const target = frame === "all" ? { tabId, allFrames: true } : { tabId, frameIds: [frame] };
     const results = await within((async () => {
-      await chrome.scripting.executeScript({ target, files: FILES });
+      // At once: a page that is still waiting for some picture or script can be worked already.
+      await chrome.scripting.executeScript({ target, files: FILES, injectImmediately: true });
       return chrome.scripting.executeScript({
-        target,
+        target, injectImmediately: true,
         func: async (name, args) => {
           try {
             return { ok: true, value: await window.__jarvis[name](args) };
@@ -65,7 +92,9 @@
         },
         args: [name, args],
       });
-    })(), most, "The page did not answer. A pop-up may be open: see dialog.");
+    })(), most, "The page did not answer. A pop-up may be open: see dialog.").catch(async (error) => {
+      throw await unreachable(tabId, error);
+    });
     if (frame === "all") {
       return results.filter((item) => item.result?.ok).map((item) => ({ frame: item.frameId, ...item.result.value }));
     }
@@ -82,8 +111,10 @@
     return { frame: Number(match[1] || 0), target: match[2] };
   }
 
-  async function snapshot({ tab }) {
+  async function snapshot({ tab, fresh }) {
     const at = await chosen(tab);
+    if (at.status !== "complete") await loaded(at.id, 5000);
+    if (fresh) await run(at.id, 0, "ready", {});  // Many pages draw themselves only after they have loaded.
     const frames = await run(at.id, "all", "snapshot");
     frames.sort((a, b) => a.frame - b.frame);
     const main = frames.find((item) => item.frame === 0);
@@ -171,6 +202,15 @@
         const seconds = Math.min(Number(step.seconds) || 10, 60);
         done = await run(at.id, frame, "waitFor", { text: step.text, gone: step.gone, seconds },
                          seconds * 1000 + 3000);
+      } else if (step.do === "type" && step.real) {
+        // Editors that draw their own text, such as online documents, take only what the keyboard sends.
+        if (target) {
+          await self.jarvisDeep.click(at.id, await run(at.id, frame, "box", { target }));
+          await sleep(80);  // Such editors move the keyboard to a hidden field of theirs, a moment after the click.
+        }
+        const now = await run(at.id, frame, "probe", {});
+        if (now.secure) throw new Error("That is a password field. Jarvis does not type passwords.");
+        await self.jarvisDeep.type(at.id, String(step.text ?? ""), { replace: !step.append && !!step.replace });
       } else {
         done = await run(at.id, frame, step.do, { target, text: step.text, option: step.option, on: step.on,
                                                   append: step.append, keys: step.keys, double: step.double,
@@ -178,7 +218,8 @@
       }
       await sleep(step.do === "scroll" || step.do === "hover" ? 0 : 40);
       await loaded(at.id);
-      await run(at.id, 0, "settle", {}).catch(() => loaded(at.id));
+      // Only a press is likely to have the site's server answer. The page gets a moment for that.
+      await run(at.id, 0, "settle", { first: step.do === "click" || step.do === "press" ? 700 : 0 }).catch(() => loaded(at.id));
     } finally {
       chrome.tabs.onCreated.removeListener(watch);
       if (armed) dialog = await inPage(at.id, frame, disarm);
@@ -369,11 +410,13 @@
 
   function connect() {
     if (port) return;
+    const since = Date.now();
     port = chrome.runtime.connectNative(HOST);
     port.onMessage.addListener(receive);
     port.onDisconnect.addListener(() => {
       void chrome.runtime.lastError;  // Not set up on this Mac: the alarm tries again.
       port = null;
+      if (Date.now() - since > 5000) setTimeout(connect, 1000);  // It worked until now, so do not wait for the alarm.
     });
   }
 

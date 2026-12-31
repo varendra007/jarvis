@@ -2,7 +2,7 @@
 // The Mac is always asked first. Nothing about your agents passes through here: that is all on the socket.
 "use strict";
 
-const CACHE = "jarvis-page-2";
+const CACHE = "jarvis-page-3";
 const FILES = ["/", "/app.js", "/orb.js", "/style.css", "/manifest.webmanifest", "/icon.png"];
 
 self.addEventListener("install", (event) => {

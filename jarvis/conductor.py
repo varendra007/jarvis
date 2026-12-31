@@ -266,6 +266,27 @@ class Conductor:
         self.session.capture(force=True)  # The recognizer learns the new name.
         return agent
 
+    def swap(self, agent, engine, task):
+        """The same work on the other engine: same name, folder, copy and record, and whatever waits for it."""
+        fresh = Agent(engine, agent.cwd, role="worker", name=agent.name, workspace=agent.workspace)
+        fresh.worktree, fresh.record, fresh.task = agent.worktree, agent.record, agent.task
+        fresh.options = Options(session_id=str(uuid4()) if engine == "claude" else "",
+                                effort=self.session.effort_for(agent.task or str(task), "worker"))
+        focused = agent is self.fleet.focused
+        self.session.remove_requests(agent)
+        self.session.progress.drop(agent)
+        self.session.goals.follow(agent, fresh)
+        self.fleet.remove(agent)
+        self.start(fresh, "")
+        fresh.task = agent.task
+        if fresh.ready:
+            self.session.send_prompt(fresh, task)
+        else:
+            fresh.pending_prompts.append(task)
+        if focused:
+            self.focus(fresh)
+        return fresh
+
     def secretary(self):
         """The calendar and mail session, started the first time it is needed."""
         existing = next((agent for agent in self.fleet if agent.role == "secretary"), None)
@@ -353,6 +374,8 @@ class Conductor:
         if agent.role == "browser":  # The steps under way stop, and what was being asked about them.
             self.session.browser.cancel()
         dropped = self.unsent(agent)
+        if self.session.steady.cancel(agent):
+            return dropped
         pair = self.session.pairs.of(agent)
         if pair:  # Stopping the work stops both.
             self.session.pairs.cancel(pair)

@@ -128,6 +128,11 @@ class Goals:
 
     # Going on by itself --------------------------------------------------------
 
+    def follow(self, agent, fresh):
+        """Another agent goes on with this one's work."""
+        if agent.id in self.links:
+            self.links[fresh.id] = self.links.pop(agent.id)
+
     def agent_finished(self, agent, failed):
         link = self.links.pop(agent.id, None)
         if not link:

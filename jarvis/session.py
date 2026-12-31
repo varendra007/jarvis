@@ -27,6 +27,7 @@ from .meetings import Meetings
 from .memory import Memory, Store
 from .mind import Mind
 from .pair import Pairs, Step
+from .steady import Resent, Steady
 from .phone import Phone, as_said
 from .progress import Progress
 from .learn import Learning
@@ -245,6 +246,7 @@ class Session:
         return self.fleet.primary.engine_key
 
     def __init__(self, args, binary):
+        self.binary = binary
         self.args = args
         self.events = queue.Queue()
         self.wave = deque([0.0] * 100, maxlen=100)
@@ -258,6 +260,7 @@ class Session:
         self.brain = Brain(self)
         self.ledger = Ledger()
         self.progress = Progress(self)
+        self.steady = Steady(self)
         self.pairs = Pairs(self)
         self.talks = Talks(self)
         self.undo = Undo(self)
@@ -360,7 +363,7 @@ class Session:
         self.epoch = 0
         self.last_sample = 0.0
         if binary:
-            self.audio = audio.start(binary, self.incoming("audio"))
+            self.start_audio()
         if self.mic_test:
             self.log("Audio", "Microphone check. Recognition stays in this window.")
         elif args.engine:
@@ -372,6 +375,10 @@ class Session:
         if not self.mic_test:
             self.mind.start()
         self.capture()
+
+    def start_audio(self):
+        self.audio = audio.start(self.binary, self.incoming("audio"))
+        self.audio_problem = ""
 
     def memory_for(self, mode):
         if mode not in self.memories:
@@ -528,19 +535,33 @@ class Session:
             return
         try:
             self.audio.send(message)
-        except OSError:
-            self.audio = None
-            self.audio_problem = "Audio helper disconnected."
-            self.mic = self.voice = self.speaking = self.capturing = False
-            self.playing = None
+        except OSError:  # It has gone. Its end arrives as an event too, and what was waiting to be said waits on.
+            if self.audio:
+                self.log("System", "Audio helper disconnected.")
+            self.sound_gone()
+
+    def sound_gone(self):
+        """There is no microphone and no voice until the audio helper runs again."""
+        helper, self.audio = self.audio, None
+        if not helper:
+            return False
+        back = self.steady.sound_lost()
+        self.audio_problem = "The microphone and the voice stopped. Starting them again." if back else "Audio helper disconnected."
+        self.mic = self.voice = self.speaking = self.capturing = self.transcribing = False
+        if self.playing and self.playing[1] and back:  # You did not hear the end of it.
+            self.audio_queue.appendleft((self.playing[1], self.playing[2], None))
+        self.playing = None
+        if not back:
             self.audio_queue.clear()
-            self.log("System", self.audio_problem)
+            self.announcements.clear()
+        return back
 
     def speak(self, text, *, prompt=False, path=None):
         note = not prompt and bool(self.narration) and text == self.narration
         if self.phone.speaks(text, prompt, note):  # The app is open on your phone, so it is said there only.
             return
-        if not self.voice or not self.audio or not (text or path):
+        speaks = self.voice and self.audio or self.steady.sound and self.steady.wanted[1]  # Said once it is back.
+        if not speaks or not (text or path):
             return
         job = (text, prompt, path)
         if prompt:
@@ -755,7 +776,7 @@ class Session:
 
     def announce(self, text):
         """Say something from a background agent once you are not busy talking."""
-        if text and ((self.voice and self.audio) or self.phone.connected):  # The phone has a voice of its own.
+        if text and ((self.voice and self.audio) or self.steady.sound or self.phone.connected):  # The phone has a voice of its own.
             self.announcements.append(text)
             self.pump_announcements()
 
@@ -962,7 +983,7 @@ class Session:
             agent.options.model = self.model()
         engine = ENGINES[agent.engine_key][1](
             agent.cwd, lambda event, data: self.on_engine(event, data, agent), agent.options)
-        agent.engine = engine
+        agent.engine, agent.began_at = engine, time.monotonic()
         try:
             engine.start(self.incoming("engine", agent.id))
         except OSError as error:
@@ -1101,10 +1122,10 @@ class Session:
             self.log("System", "Waiting for the engine. Use /engine to retry or switch."
                      if agent.role == "solo" else f"{agent.label} is offline.")
         elif not agent.ready or agent.busy:
-            if agent.ready and focused and not voice:
-                self.log("System", "The engine is busy. Press Esc to interrupt.")
-                return
             agent.pending_prompts.append(text)
+            kept = self.steady.waiting(agent)
+            if kept:
+                self.speak(kept)
             self.heardlog.did(f"queued for {agent.label}")
             self.log("You", "Queued follow-up: " + text if focused else f"Queued for {agent.label}: {text}")
             self.listening = False
@@ -1116,7 +1137,11 @@ class Session:
         focused = agent is self.fleet.focused
         if agent.role == "brain":
             self.mind.proposal = None  # A new turn moves the conversation on.
-        agent.doing = text if isinstance(text, Step) else None
+        again = isinstance(text, Resent)
+        agent.doing = text.of if again and isinstance(text.of, Step) else text if isinstance(text, Step) and not again else None
+        agent.sent = text.of if again else text
+        agent.used_tools = agent.in_tool = False
+        agent.turn_at = agent.heard_at = time.monotonic()
         internal = isinstance(text, Step)  # Part of working on something, not a request of yours.
         shown = text.shown if internal else text
         voiced = text.voiced if internal else True
@@ -1136,7 +1161,7 @@ class Session:
         agent.busy = True
         agent.voice_turn = voice
         agent.aside = isinstance(text, Aside)
-        if agent.role in {"services", "browser"}:  # Typed or said to it directly, the request is your own words.
+        if agent.role in {"services", "browser"} and not again:  # Typed or said to it directly, the request is your own words.
             agent.words = getattr(text, "words", [str(text)])
         if focused and not internal:
             self.followup_pending = False
@@ -1155,14 +1180,15 @@ class Session:
             agent.report = ""  # New work. A colleague's question leaves what it had reported.
         agent.silence_output = False
         self.capture()
-        if agent.role in {"worker", "research"}:
+        if agent.role in {"worker", "research"} and not (again and agent.id in self.progress.jobs):
             self.progress.start(agent, "research" if agent.role == "research" else "solo")
         if self.args.demo:
             agent.demo_at = time.monotonic() + 0.7
             return
         if agent.role == "brain":
-            self.brain.asked = text
-            self.brain.recent.append(str(text))
+            if not again:
+                self.brain.asked = text
+                self.brain.recent.append(str(text))
             text = self.brain.message(text)
         if (agent.turn_voice_replies == "summary" and agent.role not in {"partner", "brain"}
                 and (self.voice or self.phone.connected or agent.role == "worker") and voiced):
@@ -2046,7 +2072,11 @@ class Session:
             self.remove_requests(agent, data)
         elif event == "unheard":
             self.dispatch(agent, data, voice=True)
+        elif event == "retrying":
+            self.steady.retrying(agent, data)
         elif event == "error":
+            if self.steady.fault(agent, data):
+                return
             agent.reply_failed = True
             if agent.role == "brain":
                 self.brain.told.clear()  # What was just sent may never have arrived.
@@ -2087,6 +2117,8 @@ class Session:
         agent.partial = ""
 
     def finish_turn(self, agent):
+        if self.steady.keeps(agent):  # It is about to be sent again.
+            return
         agent.busy = False
         agent.progress = ""
         if agent is self.fleet.focused:
@@ -2108,6 +2140,10 @@ class Session:
             return
         self.undo.settle(agent)
         ended_early = agent.reply_failed or agent.silence_output
+        if not ended_early:
+            self.steady.well(agent)
+            if not (agent.last_reply or agent.turn_text or isinstance(agent.doing, Step)):
+                self.steady.answered(agent, agent.used_tools)
         self.keep_exchange(agent)
         self.worklog.finish(agent, "stopped" if ended_early else "done", agent.last_reply,
                             agent.spoken_reply.summary if agent.spoken_reply else "")
@@ -2222,16 +2258,32 @@ class Session:
     def on_process(self, agent, event, data):
         if event == "message":
             if agent.engine:
+                agent.heard_at = time.monotonic()
+                if data.get("type") == "assistant":
+                    agent.alive = True
+                    agent.in_tool = any(isinstance(block, dict) and block.get("type") == "tool_use"
+                                        for block in (data.get("message") or {}).get("content") or [])
+                    agent.used_tools = agent.used_tools or agent.in_tool
+                elif data.get("type") in {"user", "stream_event"}:
+                    agent.in_tool = False
+                elif data.get("method") == "item/completed":
+                    agent.alive = True
                 self.try_engine(lambda: agent.engine.receive(data), agent)
         elif event == "exit":
             self.deeds.over(agent, gone=True)
-            if agent.role == "brain" and agent.options and agent.options.resume and not agent.report:
+            if agent.role == "brain" and agent.options and agent.options.resume and not (
+                    agent.report or agent.alive or self.steady.troubled(agent)):
                 # The saved conversation could not be reopened. Start a new one.
-                waiting = list(agent.pending_prompts)
+                waiting = ([agent.sent] if agent.busy and agent.sent else []) + list(agent.pending_prompts)
                 self.remove_requests(agent)
                 self.log("System", "The last conversation couldn't be reopened. Starting a new one.")
                 self.start_brain(resume=False)
                 self.fleet.primary.pending_prompts.extend(waiting)
+                return
+            if self.steady.lost(agent):
+                if agent.role == "brain":
+                    self.hands.release(by_you=False)
+                self.capture(force=True)
                 return
             agent.ready = agent.busy = False
             agent.failed = True
@@ -2265,7 +2317,7 @@ class Session:
                 agent.log("Engine", agent.activity[-1])
             if agent.role != "brain":
                 self.notice(f"{agent.label} failed.")
-            if agent.role == "worker":
+            if agent.role in {"worker", "secretary", "services", "browser"}:
                 self.announce(f"{agent.label} stopped unexpectedly.")
             self.capture(force=True)
         elif event == "stderr":
@@ -2301,12 +2353,9 @@ class Session:
                 if event == "message":
                     self.on_audio(data)
                 elif event == "exit":
-                    self.audio = None
-                    self.mic = self.voice = self.speaking = self.capturing = False
-                    self.playing = None
-                    self.audio_queue.clear()
-                    self.announcements.clear()
-                    self.log("Audio", f"Audio helper exited ({data}). Keyboard controls are active.")
+                    back = self.sound_gone() or self.steady.sound is not None
+                    self.log("Audio", f"Audio helper exited ({data}). " + (
+                        "Starting it again." if back else "Keyboard controls are active."))
         # A short noise can trigger speech_activity without enough audio for a transcript.
         # Expire it on the same clock as speech playback, including a decoder's longer wait.
         if self.transcribing and self.hearing_until and time.monotonic() >= self.hearing_until:
@@ -2342,6 +2391,7 @@ class Session:
         self.reflection.update()
         self.learning.update()
         self.progress.update()
+        self.steady.update()
         self.worklog.update()
         self.mind.update()
         if now - self.level_at > 0.1:
