@@ -157,6 +157,37 @@ function send(message) {
   if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
 }
 
+// What you said must not be lost when the line drops as you speak. It is kept until the Mac says it has it, and
+// sent again on the next line. The Mac takes each only once. An answer is never sent twice by itself: what waits
+// there may be something else by then.
+const KEEP = 120000;
+const outbox = new Map(); // key → {message, at, words}
+
+function deliver(message, words) {
+  const key = Array.from(crypto.getRandomValues(new Uint8Array(12)), (n) => n.toString(16).padStart(2, "0")).join("");
+  const entry = { message: { ...message, key }, at: Date.now(), words };
+  outbox.set(key, entry);
+  if (running()) send(entry.message);
+  else tell("The line to your Mac is down. I'll send that as soon as it is back.");
+  setTimeout(() => {
+    if (outbox.get(key) !== entry || !model.mac.receipts) return;
+    if (message.type === "answer") {
+      outbox.delete(key);
+      tell("That answer did not reach your Mac. Look again and answer once more.");
+    } else if (running() && socket) socket.close(); // It is open but nothing gets through: a new one is made.
+  }, 6000);
+}
+
+function sendAgain() {
+  for (const [key, { message, at, words }] of [...outbox]) {
+    if (message.type === "answer") outbox.delete(key);
+    else if (Date.now() - at > KEEP) {
+      outbox.delete(key);
+      tell(words ? `Your Mac was out of reach too long, so this was not sent: “${words}”` : "That recording did not reach your Mac.");
+    } else send(message);
+  }
+}
+
 function connect() {
   clearTimeout(retry);
   if (document.hidden || socket || !(model.paired || entering)) return;
@@ -238,7 +269,11 @@ async function received(message) {
         unpair("Your Mac no longer accepts this phone. Type /phone pair on the Mac.");
       }
       break;
+    case "got":
+      outbox.delete(message.key);
+      return;
     case "mac":
+      message.receipts = model.mac.receipts; // Whether Jarvis there says what it has got.
       model.mac = message;
       if (!message.running || message.linked !== true) Object.assign(model, { agents: [], requests: [], later: [] });
       break;
@@ -247,6 +282,10 @@ async function received(message) {
         mode: message.mode, agents: message.agents, requests: message.requests, later: message.later || [],
         pushKey: message.push_key || "",
       });
+      if (message.receipts && !model.mac.receipts) {
+        model.mac.receipts = true;
+        sendAgain();
+      } else if (!message.receipts) outbox.clear(); // An older Jarvis takes things as they come.
       subscribe().catch(() => undefined); // Already allowed: nothing is asked.
       break;
     case "speech":
@@ -550,7 +589,7 @@ const recorder = {
     }
     if (sound.seconds < 0.25) { send({ type: "recorded", id: taking.id }); render(); return; } // A slip.
     model.talk = "thinking";
-    send({
+    deliver({
       type: "audio", id: taking.id, data: base64(sound.bytes),
       ...(taking.agent === null ? {} : { agent: taking.agent }),
     });
@@ -578,14 +617,19 @@ function start() {
 }
 
 function answer(request, allow, text) {
-  send({ type: "answer", request: request.id, ...(allow === null ? {} : { allow }), ...(text ? { text } : {}) });
+  deliver({ type: "answer", request: request.id, ...(allow === null ? {} : { allow }), ...(text ? { text } : {}) });
+}
+
+function write(text, agent) {
+  deliver({ type: "say", text, ...(typeof agent === "number" ? { agent } : {}) }, text);
+  model.heard = text;
+  model.said = "";
 }
 
 function confirmHeard(yes) {
   const unsure = model.unsure;
   if (yes && unsure) {
-    send({ type: "say", text: unsure.text, ...(typeof unsure.agent === "number" ? { agent: unsure.agent } : {}) });
-    model.heard = unsure.text;
+    write(unsure.text, unsure.agent);
   }
   model.unsure = null;
   render();
@@ -627,7 +671,7 @@ function questionParts(request) {
   const key = JSON.stringify([request.id, request.title]);
   if (draft.key !== key) draft = { key, text: "", picked: new Set() };
   const mine = draft;
-  const reply = (choices) => send({ type: "answer", request: request.id, choices, text: mine.text.trim() });
+  const reply = (choices) => deliver({ type: "answer", request: request.id, choices, text: mine.text.trim() });
   const options = request.options.map((option) => {
     if (!request.multi) return h("button", { class: "choice", onclick: () => reply([option]) }, option);
     const button = h("button", {
@@ -713,7 +757,21 @@ function talkBar(label, agent) {
   const icon = h("span", { class: "icon" });
   const button = h("button", { class: "mic", onclick: () => talk(agent) }, h("i"), icon);
   const hint = h("span", { class: "caption" });
-  element.append(notice, button, hint);
+  // Where you cannot speak, you write.
+  const input = h("input", { class: "typed", type: "text", maxlength: 2000, "aria-label": `Write to ${label}`,
+    placeholder: "or write it", enterkeyhint: "send", autocomplete: "off" });
+  const form = h("form", { class: "write" }, input);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!text) return;
+    unlock();
+    input.value = "";
+    input.blur();
+    write(text, agent);
+    render();
+  });
+  element.append(notice, button, hint, form);
   element.update = () => {
     const live = model.talk === "listening";
     element.classList.toggle("live", live);

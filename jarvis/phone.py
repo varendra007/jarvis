@@ -77,46 +77,46 @@ def tailscale_json(*arguments):
     return value if isinstance(value, dict) else {}
 
 
-def served():
+def served(https=HTTPS_PORT):
     """What Tailscale already offers on our port, as the addresses it passes on to, and whether that is public."""
     config = tailscale_json("serve", "status")
     targets = [handler.get("Proxy") or handler.get("Path") or "text"
-               for address, site in (config.get("Web") or {}).items() if address.endswith(f":{HTTPS_PORT}")
+               for address, site in (config.get("Web") or {}).items() if address.endswith(f":{https}")
                for handler in (site.get("Handlers") or {}).values()]
-    if not targets and str(HTTPS_PORT) in (config.get("TCP") or {}):
+    if not targets and str(https) in (config.get("TCP") or {}):
         targets = ["something"]
-    public = any(on for address, on in (config.get("AllowFunnel") or {}).items() if address.endswith(f":{HTTPS_PORT}"))
+    public = any(on for address, on in (config.get("AllowFunnel") or {}).items() if address.endswith(f":{https}"))
     return targets, public
 
 
-def publish():
+def publish(port=WEB_PORT, https=HTTPS_PORT, again="/phone pair"):
     """Have Tailscale offer the page to your own devices, over HTTPS. Returns the address to open."""
     status = tailscale_json("status")
     name = str((status.get("Self") or {}).get("DNSName", "")).rstrip(".")
     if status.get("BackendState") != "Running" or not name:
-        raise mac.MacError("Tailscale is not running on this Mac. Turn it on, then /phone pair again.")
+        raise mac.MacError(f"Tailscale is not running on this Mac. Turn it on, then {again} again.")
     if not status.get("CertDomains"):
-        raise mac.MacError(f"Turn on HTTPS certificates in Tailscale's admin console, {CERTIFICATES}, then /phone "
-                           f"pair again. This Mac's Tailscale name, {name}, then appears in a public log, so rename "
+        raise mac.MacError(f"Turn on HTTPS certificates in Tailscale's admin console, {CERTIFICATES}, then "
+                           f"{again} again. This Mac's Tailscale name, {name}, then appears in a public log, so rename "
                            "the Mac there first if you would rather it did not.")
-    ours = f"http://127.0.0.1:{WEB_PORT}"
-    targets, public = served()
+    ours = f"http://127.0.0.1:{port}"
+    targets, public = served(https)
     if public:
-        raise mac.MacError(f"Tailscale Funnel is open on port {HTTPS_PORT}, which is the whole internet. "
-                           f"Turn it off (tailscale funnel --https={HTTPS_PORT} off), then /phone pair again.")
+        raise mac.MacError(f"Tailscale Funnel is open on port {https}, which is the whole internet. "
+                           f"Turn it off (tailscale funnel --https={https} off), then {again} again.")
     if any(target != ours for target in targets):
-        raise mac.MacError(f"Tailscale is already serving something else on port {HTTPS_PORT}.")
+        raise mac.MacError(f"Tailscale is already serving something else on port {https}.")
     if not targets:
-        tailscale("serve", "--bg", f"--https={HTTPS_PORT}", ours, timeout=30)
-    return f"https://{name}:{HTTPS_PORT}"
+        tailscale("serve", "--bg", f"--https={https}", ours, timeout=30)
+    return f"https://{name}:{https}"
 
 
-def unpublish():
+def unpublish(port=WEB_PORT, https=HTTPS_PORT):
     """Take the page down, and nothing else that Tailscale serves."""
     with suppress(mac.MacError, OSError):
-        targets, _public = served()
-        if targets == [f"http://127.0.0.1:{WEB_PORT}"]:
-            tailscale("serve", f"--https={HTTPS_PORT}", "off", timeout=30)
+        targets, _public = served(https)
+        if targets == [f"http://127.0.0.1:{port}"]:
+            tailscale("serve", f"--https={https}", "off", timeout=30)
 
 
 def local_name():
@@ -380,6 +380,7 @@ class Phone:
         self.recordings = {}  # Number of one under way: (what had been played when it began, when to give up).
         self.reading = 0  # Recordings being turned into words.
         self.saying_note = False
+        self.got = deque(maxlen=200)  # Keys of what has arrived: the phone sends again what it is not sure of.
         self.unsure = None  # (words, what had been played) while the phone asks whether it heard right.
         self.repeated = deque(maxlen=20)  # What has been read once more because a yes came too early.
         self.answering = False  # A reply to what you just asked is never held back.
@@ -527,6 +528,12 @@ class Phone:
             return
         if not self.connected:
             return
+        key = message.get("key")
+        if isinstance(key, str) and key:
+            self.send({"type": "got", "key": key[:64]})
+            if key in self.got:
+                return
+            self.got.append(key)
         if kind == "say":
             self.say(str(message.get("text", "")), message.get("agent"))
         elif kind == "recording":
@@ -1041,7 +1048,7 @@ class Phone:
                 # One at a time, as on the Mac. The rest are only named.
                 "requests": [self.request_view(request) for request in waiting[:1]],
                 "later": [session.asker_name(request) for request in waiting[1:]],
-                "feedback": session.approval_feedback, "push_key": self.push_key}
+                "feedback": session.approval_feedback, "push_key": self.push_key, "receipts": True}
 
     # Pairing -------------------------------------------------------------------
 

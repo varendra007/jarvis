@@ -205,6 +205,8 @@ class Schedule:
     def happen(self, item, late, brain):
         session = self.session
         what = item["what"]
+        session.trail.add("automation", what, f"Scheduled, {item['repeat']}" if item["repeat"] else "Scheduled",
+                          "missed" if late > LATE and item["action"] != "remind" else "started")
         if item["action"] == "brief":
             if late <= LATE:
                 self.tell(session.mind.briefing())

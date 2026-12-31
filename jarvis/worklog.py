@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import snapshots
 from .briefing import from_report, headline
+from .deeds import lasted
 from .memory import LABEL, handoff
 from .progress import activity, lasting
 from .workspaces import GitError, git
@@ -404,6 +405,8 @@ class Worklog:
                 usual = session.progress.usual(job.workspace, job.kind)
                 line += f" (usually {max(1, round(usual / 60))})" if usual else ""
             rows.append((line, "primary", ""))
+            rows += [("$ " + " ".join(deed.what.split()), "muted", lasted(deed.seconds()))
+                     for deed in session.deeds.running(work.agent)[-2:]]
         if not sight:
             return rows[:limit]
         for commit, subject in sight.commits[:2]:

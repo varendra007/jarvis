@@ -192,8 +192,8 @@ class Remote(unittest.TestCase):
         return request, answers
 
     def test_a_request_reaches_jarvis_and_the_reply_is_heard_on_the_phone_only(self):
-        self.say("what are my tasks")
-        self.assertIn("what are my tasks", self.asked())
+        self.say("which task comes first")
+        self.assertIn("which task comes first", self.asked())
         before = list(self.session.spoken())
         self.session.on_engine("delta", "You have none.", self.brain)
         self.session.on_engine("done", None, self.brain)
@@ -246,9 +246,9 @@ class Remote(unittest.TestCase):
         self.session.update()
 
     def test_a_recording_is_heard_on_the_mac_and_acted_on(self):
-        self.record("what are my tasks", 0.93)
-        self.assertIn({"type": "heard", "text": "what are my tasks", "sure": True, "agent": None}, self.received)
-        self.assertIn("what are my tasks", self.asked())
+        self.record("which task comes first", 0.93)
+        self.assertIn({"type": "heard", "text": "which task comes first", "sure": True, "agent": None}, self.received)
+        self.assertIn("which task comes first", self.asked())
 
     def test_words_heard_unclearly_are_shown_and_not_acted_on(self):
         _request, answers = self.ask()
@@ -266,8 +266,8 @@ class Remote(unittest.TestCase):
 
     def test_nothing_is_taken_from_a_phone_that_is_not_there(self):
         self.phone.receive({"type": "phone", "connected": False})
-        self.say("what are my tasks")
-        self.assertNotIn("what are my tasks", self.asked())
+        self.say("which task comes first")
+        self.assertNotIn("which task comes first", self.asked())
 
     def test_an_ordinary_approval_can_be_given_by_voice_or_tap(self):
         _request, answers = self.ask()

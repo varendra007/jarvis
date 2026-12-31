@@ -140,7 +140,8 @@ class Creating(Base):
     def test_names_that_are_not_folder_names_are_refused(self):
         for name in ("", "   ", "../escape", "a/b", ".hidden", "!!!", "x" * 100):
             self.refused("create_project", name=name)
-        self.assertFalse((self.home / "Projects").exists())
+        self.assertEqual([path.name for path in (self.home / "Projects").iterdir()], ["Jarvis-Memory"])
+        self.assertNotIn("jarvis-memory", [name.lower() for name in self.session.workspaces.all()])
 
     def test_the_place_can_be_said_or_configured(self):
         self.done("create_project", name="one", location=str(self.home / "code"))

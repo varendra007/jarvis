@@ -79,6 +79,55 @@ def notify(message):
          "-e", "end run", message[:240]])
 
 
+def volume(level=None, step=0):
+    """Set the Mac's volume, or move it by ``step``. Returns what to say."""
+    if level is None:
+        level = int(run(["osascript", "-e", "output volume of (get volume settings)"])) + step
+    level = max(0, min(int(level), 100))
+    run(["osascript", "-e", f"set volume output volume {level}"])
+    return f"Volume {level}."
+
+
+def battery():
+    found = run(["pmset", "-g", "batt"])
+    level = re.search(r"(\d+)%", found)
+    if not level:
+        return "This Mac has no battery."
+    left = re.search(r"(\d+):(\d\d) remaining", found)
+    if "AC Power" in found:
+        return f"{level[1]} percent, and plugged in."
+    more = f", about {int(left[1])} hours and {int(left[2])} minutes left" if left and left[0] != "0:00 remaining" else ""
+    return f"{level[1]} percent{more}."
+
+
+def clipboard():
+    return run(["pbpaste", "-Prefer", "txt"])
+
+
+def copy(text):
+    try:
+        subprocess.run(["pbcopy"], input=text, text=True, timeout=10, check=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise MacError(str(error)) from error
+
+
+def shortcuts():
+    """The names of the user's own shortcuts, from the Shortcuts app."""
+    return [line for line in run(["shortcuts", "list"]).splitlines() if line.strip()]
+
+
+def run_shortcut(name, given="", timeout=120):
+    """Run one by its exact name. Returns the text it gives back, if any."""
+    with tempfile.TemporaryDirectory(prefix="jarvis-shortcut-") as folder:
+        source, result = Path(folder) / "input.txt", Path(folder) / "output.txt"
+        arguments = ["shortcuts", "run", name, "-o", str(result)]
+        if given:
+            source.write_text(given, encoding="utf-8")
+            arguments += ["-i", str(source)]
+        run(arguments, timeout)
+        return result.read_text(encoding="utf-8", errors="replace").strip() if result.is_file() else ""
+
+
 def status():
     parts = []
     try:

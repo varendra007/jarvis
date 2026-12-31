@@ -168,7 +168,7 @@ struct SpeechActivity {
     static let quickPause = 0.8
     /// Enough after a short sentence. Pauses to think come in longer talk, which keeps the full wait.
     static let shortPause = 1.2
-    static let shortTalk = 3.0  // Seconds of voice.
+    static let shortTalk = 5.0  // Seconds of voice.
     private static let unfinished: Set<String> = [
         "and", "but", "or", "so", "because", "then", "to", "the", "a", "an", "of", "for", "with", "in", "on", "at",
         "my", "your", "that", "if", "when", "um", "uh", "like", "is", "can", "you", "please",

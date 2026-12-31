@@ -157,6 +157,7 @@ class Mind:
         if tasks:
             parts.append(f"You have {len(tasks)} open task{'s' if len(tasks) > 1 else ''}. "
                          f"The latest is: {tasks[-1]['text']}.")
+        parts += session.goals.summary() + session.reflection.mention() + session.learning.mention()
         return " ".join(parts) or "All quiet. Nothing needs you right now."
 
     def on_wake(self):
@@ -164,7 +165,9 @@ class Mind:
         if self.briefed or self.hushed() or self.session.fleet.primary.role != "brain":
             return
         self.briefed = True
-        if (self.watcher and self.watcher.current()) or self.session.memory.tasks():
+        if (self.watcher and self.watcher.current()) or self.session.memory.tasks() \
+                or self.session.goals.summary() or self.session.reflection.waiting() \
+                or self.session.learning.waiting():
             text = self.briefing()
             self.session.fleet.primary.log("Jarvis", text)
             self.session.speak(text)

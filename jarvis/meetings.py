@@ -13,10 +13,13 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import vault
 
 ROOT = Path(__file__).resolve().parent.parent
 LOOK_EVERY = 60  # Seconds between readings of the calendar.
 LEAD_MINUTES = 5
+# Words of a title that say nothing about what the meeting is about.
+PLAIN = set("meeting call sync standup catch chat weekly daily monthly review update quick team one check session your".split())
 
 
 def build():
@@ -175,6 +178,12 @@ class Meetings:
         listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
         return f" {listed} {'is' if len(names) == 1 else 'are'} still waiting on you."
 
+    def known(self, title):
+        """What long-term memory has on what the meeting is about. It is looked up here and only shown, so the title
+        still goes to no model."""
+        about = " ".join(word for word in vault.terms(title) if word not in PLAIN and not word.isdigit())
+        return self.session.recollect(about, 1300, limit=3)[0] if about else ""
+
     def deliver(self):
         session = self.session
         quiet = session.mind.hushed()
@@ -187,6 +196,9 @@ class Meetings:
         when = "is starting now" if minutes <= 0 else f"starts in {minutes} minute{'' if minutes == 1 else 's'}"
         line = f"{title} {when}.{self.waiting()}"
         session.log("Jarvis", line)
+        known = self.known(title)
+        if known:
+            session.log("Jarvis", f"From memory, for {title}:\n{known}")
         if quiet:
             return
         session.notice("A meeting starts soon.")  # No title: this can show on a locked screen.

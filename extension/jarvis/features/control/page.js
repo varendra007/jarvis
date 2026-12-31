@@ -191,9 +191,21 @@
                                              pointerType: "mouse", isPrimary: true, ...more }));
   }
 
+  // Notes a change that a step brings about before settle starts to look.
+  function noting() {
+    changedAt = 0;
+    const watching = new MutationObserver(() => {
+      changedAt = Date.now();
+      watching.disconnect();
+    });
+    watching.observe(document.documentElement, CHANGES);
+    setTimeout(() => watching.disconnect(), 1000);
+  }
+
   function click({ target, double = false }) {
     const at = element(target);
     if (at.disabled) throw new Error("That control is switched off.");
+    noting();
     at.scrollIntoView({ block: "center", inline: "center" });
     for (const type of ["pointerover", "mouseover", "pointerdown", "mousedown"]) mouse(at, type);
     at.focus?.({ preventScroll: true });
@@ -222,6 +234,10 @@
     at.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
+  const FORMS = { date: "a date as 2027-01-31", time: "a time as 14:30", month: "a month as 2027-01",
+                  week: "a week as 2027-W05", "datetime-local": "a date and time as 2027-01-31T14:30",
+                  number: "a number", color: "a colour as #ff8800" };
+
   function type({ target, text, append = false }) {
     let at = target ? element(target) : document.activeElement;
     if (at && secure(at)) throw new Error("That is a password field. Jarvis does not type passwords.");
@@ -231,6 +247,7 @@
     }
     if (!at || !(at.matches("input, textarea") || at.isContentEditable)) throw new Error("That is not a field.");
     if (secure(at)) throw new Error("That is a password field. Jarvis does not type passwords.");
+    if (at.disabled || at.readOnly) throw new Error("That field cannot be typed in.");
     at.scrollIntoView({ block: "center" });
     at.focus({ preventScroll: true });
     if (at.isContentEditable) {
@@ -242,7 +259,9 @@
       // Rich editors take this as typing; setting their text would be undone or ignored.
       if (!document.execCommand("insertText", false, text)) at.textContent = append ? at.textContent + text : text;
     } else {
-      set(at, append ? at.value + text : text);
+      const wanted = append ? at.value + text : text;
+      set(at, wanted);
+      if (wanted && !at.value && FORMS[at.type]) throw new Error(`That field takes ${FORMS[at.type]}, not “${clean(text, 40)}”.`);
     }
     return { value: value(at) || "" };
   }
@@ -278,6 +297,7 @@
     const key = KEYS[name] || name;
     const at = target ? element(target) : document.activeElement || document.body;
     if (target) at.focus?.();
+    noting();
     const init = { key, bubbles: true, cancelable: true, composed: true,
                    metaKey: parts.includes("cmd"), ctrlKey: parts.includes("ctrl"),
                    altKey: parts.includes("option"), shiftKey: parts.includes("shift") };
@@ -343,8 +363,24 @@
              length: Math.round(player.duration) || 0, volume: Math.round(player.volume * 100) };
   }
 
-  // Wait until the page has stopped changing, so that nothing waits a fixed time.
-  function settle({ quiet = 150, most = 2000 } = {}) {
+  // What a step can change that is worth waiting for. A moving picture or a running clock's width is not.
+  const CHANGES = { childList: true, subtree: true, attributes: true, characterData: true,
+                    attributeFilter: ["class", "hidden", "disabled", "open", "aria-expanded", "aria-hidden",
+                                      "aria-selected", "aria-checked", "aria-busy"] };
+
+  // Wait until a page that has just loaded has something on it.
+  async function ready({ most = 6000 } = {}) {
+    const until = Date.now() + most;
+    const bare = () => clean(document.body?.innerText, 40).length < 20 && !document.querySelector("input, button, video, img, canvas, iframe");
+    while ((document.readyState === "loading" || bare()) && Date.now() < until) await new Promise((next) => setTimeout(next, 60));
+    return settle({ most: 1200 });
+  }
+
+  // Wait until the page has stopped changing, so that nothing waits a fixed time. After a press, ``first`` is how long
+  // to give its effect to show at all: an answer from the site's server takes a moment.
+  let changedAt = 0;
+  function settle({ quiet = 150, most = 2000, first = 0 } = {}) {
+    if (first && Date.now() - changedAt > 1000) quiet = Math.max(quiet, first);
     return new Promise((done) => {
       let timer;
       const finish = () => {
@@ -354,11 +390,11 @@
         done({});
       };
       const watching = new MutationObserver(() => {
+        quiet = 150;
         clearTimeout(timer);
         timer = setTimeout(finish, quiet);
       });
-      watching.observe(document.documentElement, { childList: true, subtree: true, attributes: true,
-                                                   characterData: true });
+      watching.observe(document.documentElement, CHANGES);
       timer = setTimeout(finish, quiet);
       const limit = setTimeout(finish, most);
     });
@@ -401,6 +437,6 @@
     return { value: file.name };
   }
 
-  window.__jarvis = { snapshot, text, probe, box, click, hover, type, select, check, press, scroll, media, settle,
+  window.__jarvis = { snapshot, text, probe, box, click, hover, type, select, check, press, scroll, media, settle, ready,
                       waitFor, upload };
 })();

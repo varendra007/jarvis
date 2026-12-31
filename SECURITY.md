@@ -10,7 +10,7 @@ Especially useful are ways to:
 
 - get something destructive done without a written approval;
 - make text from a web page, mail, message or window act as your instruction;
-- reach the phone service without pairing;
+- reach the phone service without pairing, or read the website (`/board`) without its key;
 - get a secret into a log, a notification or a saved file.
 
 ## Known limits
@@ -19,5 +19,7 @@ Especially useful are ways to:
 - Jarvis does not recognise voices. Anyone near the microphone, or a video, can speak to it.
 - The keyboard and mouse gate matches app names and web addresses, so it can miss what it does not know.
 - Words in a web page or window could try to steer a model. Jarvis is told not to follow them, which is not a guarantee.
+
+- `~/.jarvis/trail.db` keeps what agents ran and answered, for good. Known patterns of keys are hidden, which will not catch every secret. Any program running as you can read it, as it can the website's key.
 
 The [guide](docs/GUIDE.md) describes each safeguard. Only the latest `main` is supported.

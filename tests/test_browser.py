@@ -306,6 +306,35 @@ class Acting(Base):
         self.assertIn("e4 field “Note” = hello", said)
         self.assertNotIn("e1 button", said)
 
+    def test_bringing_another_tab_to_the_front_does_not_move_the_work_there(self):
+        page = self.extension.answer("info", {})
+        self.use("look", tab=7)
+        front = lambda op, args: {**page, "tab": args.get("tab") or 9, "elements": ELEMENTS, "more": 0, "text": "", "scroll": {}}
+        self.extension.answers["snapshot"] = front  # You are looking at tab 9 now.
+        self.use("act", steps=[{"do": "click", "ref": "e1"}])
+        self.use("read")
+        self.assertEqual({args.get("tab") for op in ("probe", "act", "text") for args in self.extension.did(op)}, {7})
+        self.browser.ask("Now this page")  # A new request is about what you see.
+        self.browser.agent().busy = False
+        self.browser.ask("And this one")
+        self.assertIsNone(self.browser.at)
+
+    def test_a_tab_you_closed_is_not_asked_for_again(self):
+        def gone(op, args):
+            if args.get("tab"):
+                raise ValueError("That tab is no longer open. See tabs for those that are.")
+            return self.extension.answer(op, args)
+
+        self.use("look", tab=7)
+        self.extension.answers["snapshot"] = gone
+        self.assertIn("no longer open", self.said(self.use("look")))
+        self.assertIn("Basket", self.said(self.use("look")))
+
+    def test_real_typing_replaces_what_a_field_holds(self):
+        self.use("act", steps=[{"do": "type", "ref": "e4", "text": "Milk", "real": True}])
+        order, = self.extension.did("act")
+        self.assertTrue(order["real"] and order["replace"])
+
     def test_stopping_drops_what_was_being_asked(self):
         call = self.use("act", steps=[{"do": "click", "ref": "e2"}])
         self.session.take_utterance("Jarvis, stop", confidence=0.95, final=True, overlap=False)

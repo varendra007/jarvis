@@ -5,7 +5,7 @@ import shlex
 import time
 from pathlib import Path
 
-from . import projects
+from . import doctor, mac, projects, quick, skills
 from .agents import NAMES
 from .conductor import Refusal
 from .engines import Questions
@@ -13,14 +13,18 @@ from .engines import Questions
 HELP = ("/spawn <workspace> <task> [--codex] [--pair|--review|--solo] · /focus <name> · /stop <name|all> · /agents · Tab switches agent\n"
         "/fork <name> [task] · /resume [name] · /merge <name> · /discard <name>\n"
         "/workspaces · /workspace add <name> [path] · /workspace remove <name> · /projects [folder]\n"
-        "/mode <name> · /remember <fact> · /tasks [add <task> | done <number>]\n"
+        "/mode <name> · /remember <fact> · /memory [words] · /tasks [add <task> | done <number>]\n"
         "/brief · /quiet · /thoughts · /usage · /workspace test <name> <command>\n"
         "/heard, or “did you hear me?”, lists what Jarvis heard and did with it\n"
         "“What did I approve today?” lists what you allowed and refused, kept for a week\n"
+        "/commands [name], or “what's running?”, lists every command your agents run and how it ended\n"
         "/undo [name] takes back an agent's last change · /check [name] has the other model read it\n"
         "/actions shows what Jarvis did with the keyboard and mouse · /hands off takes them back\n"
-        "/schedule [cancel <number>] · /talk · /phone [pair|forget]\n"
+        "/goals [pause|drop <number>] · /skills [drop|restore|keep <name>|on|off] · /schedule [cancel <number>] · /talk · /phone [pair|forget]\n"
         "/mcp lists connected services · /mcp add <name> <url or command> · /mcp full|read|off <name>\n"
+        "/doctor, or “are you all right?”, checks everything Jarvis needs and says how to fix what is wrong\n"
+        "/board opens the website that shows everything Jarvis does · /board [link|share|private]\n"
+        "/workflows [run \"<name>\" input=value | drop <name>] · “Make a workflow for our release”\n"
         "/browser shows the Chrome link and what it watches · /browser unwatch [number]\n"
         "Start with an agent's name to talk to it: “Atlas, run the tests” or “Secretary, what's today?”")
 STOP_ALL = {"jarvis stop all", "hey jarvis stop all", "jarvis stop everyone", "jarvis stop everything"}
@@ -39,6 +43,8 @@ SAVED = re.compile(r"^(?P<verb>fork|resume|merge|discard) (?P<name>(?:%s)(?: \d+
 PROGRESS = {"how s it going", "how is it going", "how long", "how long will it take", "how much longer",
             "how long is it going to take", "progress", "any progress", "are you done", "are you still working",
             "what are you up to", "what are you doing", "what s happening", "what s going on", "where are we"}
+CHECKUP = {"are you all right", "are you ok", "are you okay", "check yourself", "run a self check", "self check",
+           "is everything working", "are all your systems working", "run diagnostics", "system check"}
 HANDS_OFF = {"hands off", "take your hands off", "give it back", "give me back control", "release control",
              "stop controlling", "let go", "stop the conversation", "end the conversation now", "stop chatting",
              "stop replying", "end the chat"}
@@ -60,6 +66,10 @@ UNDO = re.compile(
 CHECK = re.compile(
     rf"^(?:have|let|get|ask) (?P<engine>codex|claude)(?: code)? (?:to )?(?:check|review|double check) "
     rf"(?:it|that|this|the (?:change|changes|work)|(?P<name>{AGENT})(?: s (?:work|change|changes|code))?)$")
+RUNNING = re.compile(
+    r"^(?:(?:show|tell) me )?(?:what|which)(?: s| is| are)?(?: the)?(?: (?:commands?|tasks?|jobs?|processes))?(?: (?:is|are))?"
+    rf"(?: (?P<name>{AGENT}|you|they|(?:the |your |my )?agents?|claude|codex))?(?: (?:is|are))?(?: (?:currently|still))?"
+    r" (?:running|executing)(?: (?:now|right now|at the moment|currently|there|in the background))*$")
 HUSH = {"be quiet", "quiet mode", "stop interrupting", "do not disturb"}
 SPEAK_UP = {"you can speak", "you can talk", "speak up", "end quiet mode"}
 WARN_ME = {"warn me before meetings", "warn me before my meetings", "turn on meeting warnings",
@@ -147,10 +157,26 @@ def carry_out(session, text, *, voice=False):
                 session.listening = False
                 session.capture()
                 return True
+        if phrase.removeprefix("jarvis ") in CHECKUP and not (session.requests and voice):
+            doctor.check(session, voice=voice)
+            session.listening = False
+            session.capture()
+            return True
         if phrase.removeprefix("jarvis ") in HANDS_OFF and session.take_back():
             return True
         if phrase.removeprefix("jarvis ") in HEARD:
             heard(session, voice=voice)
+            session.listening = False
+            session.capture()
+            return True
+        running = None if session.requests and voice else RUNNING.match(phrase.removeprefix("jarvis "))
+        if running:
+            named = fleet.find(running["name"] or "")
+            one = named if named and named.role == "worker" else None
+            said = session.deeds.said(one)
+            session.log("Jarvis", f"{said}\n\n{session.deeds.history(one)}")
+            if voice:
+                session.tell(said)
             session.listening = False
             session.capture()
             return True
@@ -212,6 +238,10 @@ def carry_out(session, text, *, voice=False):
             session.listening = False
             session.capture()
             return True
+        if not session.requests and quick.take(session, text, phrase, lambda line: report(session, line, voice=voice)):
+            session.listening = False
+            session.capture()
+            return True
         # A short browser request is done here, without waiting for a model.
         if not (session.requests or session.hands.granted) and session.browser.instant(
                 text, phrase.removeprefix("jarvis "), lambda problem: report(session, problem, voice=voice)):
@@ -269,8 +299,8 @@ def actions(session, rest):
     report(session, session.gate.recent(), voice=False)
 
 
-def hands(session, rest):
-    if rest.strip() == "off":
+def hands(session, arguments):
+    if arguments[:1] == ["off"]:
         if not session.hands.release():
             report(session, "I don't have them.", voice=False)
     else:
@@ -278,13 +308,58 @@ def hands(session, rest):
                else "Your keyboard and mouse are yours. I ask before using them.", voice=False)
 
 
-def schedule(session, rest):
-    verb, _, which = rest.strip().partition(" ")
-    if verb == "cancel":
-        dropped = session.schedule.cancel(which)
+def scheduled(session):
+    return "\n".join(filter(None, [session.schedule.listing() if session.schedule.items() else "",
+                                   session.triggers.listing()])) or "Nothing is scheduled."
+
+
+def unschedule(session, which):
+    return session.schedule.cancel(which) or session.triggers.cancel(which)
+
+
+def goals(session, arguments):
+    verb = {"pause": "paused", "drop": "dropped"}.get(arguments[0].lower()) if arguments else None
+    if arguments and (not verb or len(arguments) != 2):
+        raise Refusal("Use /goals, /goals pause <number> or /goals drop <number>.")
+    if verb:
+        session.goals.update_state(arguments[1], verb, "by the user")
+    session.log("Jarvis", session.goals.listing())
+
+
+def known_skills(session, arguments):
+    verb, name = (arguments[0].lower() if arguments else ""), " ".join(arguments[1:])
+    if verb in ("on", "off") and not name:
+        session.learning.switch(verb == "on")
+        session.log("Jarvis", "I'll learn from how you like things done." if verb == "on" else
+                    "I won't learn skills by myself. You can still teach me.")
+        return
+    change = {"drop": skills.drop, "restore": skills.restore, "keep": skills.keep}.get(verb)
+    if arguments and not (change and name):
+        raise Refusal("Use /skills, /skills drop|restore|keep <name>, or /skills on|off.")
+    if change:
+        done = change(session, name)
+        session.log("Jarvis", {"drop": f"I won't use “{done}” again, and I won't relearn it. /skills restore brings it back.",
+                               "restore": f"“{done}” is back.", "keep": f"“{done}” is yours now: only you change it."}[verb])
+        return
+    lines = []
+    for skill in skills.every(session):
+        about = skill["learned"]
+        used = about.get("used", 0) if about else 0
+        lines.append(f"{skill['name']}: {skill['when']}" + (
+            f"\n    learned from {about['why']}, used {used} time{'' if used == 1 else 's'}" if about else ""))
+    learning = "" if session.learning.on() else " I don't learn new ones by myself: /skills on."
+    session.log("Jarvis", "\n".join([*lines, f"They are files in {skills.folder(session)}, yours to edit.{learning}"])
+                if lines else "No skills yet. Tell me how you like something done, or just work with me: I pick them up "
+                              f"from how you correct me.{learning}")
+
+
+def schedule(session, arguments):
+    if arguments[:1] == ["cancel"]:
+        which = " ".join(arguments[1:])
+        dropped = unschedule(session, which)
         report(session, f"Cancelled: {dropped}" if dropped else "That does not match exactly one.", voice=False)
     else:
-        report(session, session.schedule.listing(), voice=False)
+        report(session, scheduled(session), voice=False)
 
 
 def slash(session, text):
@@ -301,6 +376,10 @@ def slash(session, text):
     except Refusal as error:
         session.log("System", str(error))
     return True
+
+
+def ran(session, arguments):
+    session.log("Jarvis", session.deeds.history(session.conductor.agent(" ".join(arguments)) if arguments else None, limit=30))
 
 
 def undo(session, arguments):
@@ -414,6 +493,21 @@ def remember(session, arguments):
     session.log("System", "Saved.")
 
 
+def memory(session, arguments):
+    """Where long-term memory is and how much it holds, or what it holds on something."""
+    vault = session.vault
+    if not vault:
+        session.log("Jarvis", "Long-term memory is off.")
+    elif arguments:
+        session.log("Jarvis", session.recollect(" ".join(arguments), 4000, limit=10)[0] or "Nothing found.")
+    else:
+        kind = {"letters": "by words and spelling", "apple": "by words and meaning (Apple)"}.get(
+            vault.embedder.name, f"by words and meaning ({vault.embedder.name})") if vault.embedder else "getting ready"
+        session.log("Jarvis", f"{vault.size()} entries in {vault.root}, searched {kind}. Put files in its notes folder "
+                              "for me to learn, and edit profile.md to tell me who you are."
+                              + (f"\nLast problem: {vault.problem}" if vault.problem else ""))
+
+
 def tasks(session, arguments):
     if len(arguments) > 1 and arguments[0] == "add":
         session.memory.add_task(" ".join(arguments[1:]))
@@ -448,6 +542,30 @@ def phone(session, arguments):
     session.phone.command(" ".join(arguments).lower())
 
 
+def checkup(session, arguments):
+    session.log("System", "Looking myself over…")
+    doctor.check(session)
+
+
+def board(session, arguments):
+    session.board.command(" ".join(arguments).lower(), open_page=mac.open_url)
+
+
+def workflows(session, arguments):
+    verb = arguments[0].lower() if arguments else ""
+    if verb == "run" and len(arguments) > 1:
+        given = [word for word in arguments[2:] if "=" in word]
+        agent, flow = session.workflows.start(
+            arguments[1], dict(word.split("=", 1) for word in given))
+        session.log("System", f"{agent.label} is running “{flow['name']}”.")
+    elif verb == "drop" and len(arguments) > 1:
+        session.log("System", f"“{session.workflows.drop(' '.join(arguments[1:]))}” is gone.")
+    elif arguments:
+        raise Refusal('Use /workflows, /workflows run "<name>" input=value or /workflows drop <name>.')
+    else:
+        session.log("Jarvis", session.workflows.listing())
+
+
 def quiet(session, arguments):
     session.mind.quiet = not session.mind.quiet
     session.log("System", "Quiet: Jarvis won't speak up on its own." if session.mind.quiet
@@ -465,9 +583,9 @@ def thoughts(session, arguments):
 
 COMMANDS = {
     "/undo": undo, "/check": check, "/usage": usage, "/measures": measures, "/actions": actions, "/schedule": schedule, "/hands": hands, "/brief": brief, "/quiet": quiet, "/thoughts": thoughts, "/heard": heard_list,
-    "/mode": mode, "/remember": remember, "/tasks": tasks,
+    "/mode": mode, "/remember": remember, "/memory": memory, "/tasks": tasks,
     "/spawn": spawn, "/focus": focus, "/stop": stop, "/agents": agents, "/status": agents,
     "/fork": fork, "/resume": resume, "/merge": merge, "/discard": discard,
     "/workspace": workspace, "/workspaces": workspace, "/projects": projects_folder, "/phone": phone,
-    "/mcp": mcp, "/browser": browser,
+    "/commands": ran, "/goals": goals, "/skills": known_skills, "/mcp": mcp, "/browser": browser, "/board": board, "/doctor": checkup, "/workflows": workflows,
 }

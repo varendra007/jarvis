@@ -32,7 +32,7 @@ The demo runs locally with simulated engine events. For a live session, run `cla
 
 By default you talk to Jarvis itself: a Claude Code session that directs your agents. Say what you want, for example **start two agents in webshop, one to fix the tests and one to write docs**. It asks when it isn't sure which project or goal you mean, and it continues its last conversation when you restart.
 
-The brain cannot run commands or edit files. It has Jarvis's own tools for starting, checking, forking and closing agents, plus `Read` and questions to you. It runs without your Claude Code settings, hooks or connectors. It reaches [connected services](#connected-services) by asking a session of their own. Each request to it uses your Claude usage, as does every agent; `--brain-model` picks a model for it.
+The brain cannot change files or run code. It has Jarvis's own tools for starting, checking, forking and closing agents, plus `Read`, `Grep`, `Glob` and questions to you. To answer something like **what branch is webshop on** at once, without starting an agent, it can run a single command that only reads; commands that write, run code, use the network or may show keys are refused. It runs without your Claude Code settings, hooks or connectors. It reaches [connected services](#connected-services) by asking a session of their own. Each request to it uses your Claude usage, as does every agent; `--brain-model` picks a model for it; see [Tokens](#tokens) for the default.
 
 To talk to a single engine as before, use `--engine codex`, `--engine claude` or `--picker`, or `/engine` while running. Without Claude Code installed, Jarvis opens the picker.
 
@@ -74,6 +74,10 @@ Only one agent writes to a checkout. A second agent in the same git repository g
 
 You deal with Jarvis, not with the steps behind it. It says what it is doing as each stage begins, and only after ten quiet minutes says, in one line for everything under way, that it is still on it (then every half hour). Time spent waiting for your answer is not counted. On a screen at least 90 × 30 each agent has its own row: what it is doing and for how long. Once three pieces of work of a kind have finished, it also says how long that kind has usually taken. Ask **how's it going** or **how long** at any time; the answer comes from Jarvis itself and uses no tokens. **Be quiet** keeps the updates on screen only, and so does music while it plays.
 
+### What it is running
+
+Jarvis sees every command its agents run, on Claude and on Codex, as it happens and without spending tokens. Ask **what's running?**, **what is Atlas running?** or **how's it going?** and it answers at once: which command, for how long, and whether it waits for you. Anything else, such as **is it stuck?** or **did the tests pass, and what did they print?**, goes to the brain, which can look up each command, its exit code and the end of its output. Commands left running in the background, such as a dev server, are listed until they end. `/commands [name]` shows the whole list. What looks like a key or password is hidden. Outputs are kept only while Jarvis runs; long-term memory gets a line with the commands of each piece of work. What the secretary, the services and the browser do is not listed.
+
 ### What it is doing to the project
 
 - **Who works where** is at the top: your work folder, then each agent with its project and that project's branch, such as `Atlas → billing ⎇ main`. On an agent's own view it is the project's folder and branch, with commits to push or pull and how many files are uncommitted.
@@ -82,9 +86,21 @@ You deal with Jarvis, not with the steps behind it. It says what it is doing as 
 
 Files are those that changed in the folder since the request began, so edits you make meanwhile are counted too. Jarvis only reads git for this, every few seconds and less often in a large repository.
 
+### When something breaks
+
+What you asked for is not lost when something underneath fails. Jarvis picks it up where it was and says so in a sentence.
+
+- **A session that crashes** is started again with its conversation, and your request is sent again. Jarvis's own keeps trying; an agent gets two tries, and then you are told.
+- **A lost connection or an overloaded service** is tried again after 5, 30, 60 and 120 seconds.
+- **A plan limit**: an agent's work goes to the other engine when you have both, with what was done so far. Otherwise it waits for the limit to end and goes on then. `"fallback": false` in `config.json` keeps it from changing engine.
+- **The microphone or voice** is started again by itself. Typing works meanwhile.
+- **Silence**: if an answer takes more than about eight seconds you hear **One moment**, and a session with no sign of life for five minutes (twenty within a command) is restarted.
+
+**Are you all right?**, or `/doctor`, checks everything Jarvis needs and says how to fix what is wrong.
+
 ### Two models on one job
 
-On substantial work, such as a design decision, a risky change or a hard bug, a second model joins: Codex when Claude leads, Claude when Codex does. Each forms its own view, the second challenges the plan (at most twice), the lead builds, and the second reviews the change once. You hear and see only one job. What you say meanwhile is passed to the lead at its next step, and stopping the work stops both.
+Most work is done by one agent, which is quickest. On a design decision, a risky change or a hard bug, a second model joins: Codex when Claude leads, Claude when Codex does. Each forms its own view, the second challenges the plan (at most twice), the lead builds, and the second reviews the change once. You hear and see only one job. What you say meanwhile is passed to the lead at its next step, and stopping the work stops both.
 
 An agent can also ask for an opinion in the middle of its work, up to three times: a colleague from the other engine, which only reads, or another running agent whose name it was given. It goes on when the answer comes, or after ten minutes without one. The exchange is in that agent’s conversation.
 
@@ -97,9 +113,37 @@ An agent can also ask for an opinion in the middle of its work, up to three time
 
 ### Tokens
 
-A long conversation is read again at every step, so Jarvis keeps them short. Agents compact at about 150,000 tokens and the brain at 100,000 (`"compact_at": {"worker": 150000, "brain": 100000}`; `0` leaves the CLI's own limit; Claude takes nothing under 100,000). The brain starts a new conversation after a day idle (`"brain_fresh_hours": 24`) or when the saved one is over its limit, carrying its notes and the last three exchanges, and each request tells it only what changed. Unrelated work sent to a running agent starts that agent's conversation afresh. `/usage` shows each agent's context and tokens for this run; the short one-shot calls are not counted. It also shows how much of your Claude and Codex plan windows is used, when they report it: ask **how much of my plan is left**. From 80% Jarvis warns you before starting more work.
+A long conversation is read again at every step, so Jarvis keeps them short. Agents compact at about 150,000 tokens and the brain at 100,000 (`"compact_at": {"worker": 150000, "brain": 100000}`; `0` leaves the CLI's own limit; Claude takes nothing under 100,000). The brain starts a new conversation after a day idle (`"brain_fresh_hours": 24`) or when the saved one is over 50,000 tokens, since [long-term memory](#long-term-memory) holds what was said, carrying its notes and the last three exchanges, and each request tells it only what changed. Unrelated work sent to a running agent starts that agent's conversation afresh. `/usage` shows each agent's context and tokens for this run; the short one-shot calls are not counted. It also shows how much of your Claude and Codex plan windows is used, when they report it: ask **how much of my plan is left**. From 80% Jarvis warns you before starting more work.
 
-The brain gives an agent low effort for a lookup or a small mechanical change and high effort for hard debugging, design or security, and otherwise leaves the CLI's default. Set `"reviewer_effort"` to `"low"`, `"medium"` or `"high"` in `~/.jarvis/config.json` for the second model. `/measures` lists what recent jobs took: time and tokens for each step, how the review came out and whether you seemed to correct it.
+**Model.** Jarvis and every Claude agent use the latest Sonnet, whatever your account's default is. Set `"model"` in `~/.jarvis/config.json` to another name, or to `""` for your account's default. Codex keeps its own.
+
+**Effort.** Each request gets low, medium or high effort from its own words: low for a question or a small mechanical step, high for debugging, design, security and other hard work, and medium between. Choosing uses no tokens, and the level changes on the running conversation without losing what is cached. Say **think hard about this** for high, or set `"effort"` to `"low"`, `"medium"` or `"high"` to fix it, or `""` to leave it to the CLI. Set `"reviewer_effort"` to `"low"`, `"medium"` or `"high"` in `~/.jarvis/config.json` for the second model. `/measures` lists what recent jobs took: time and tokens for each step, how the review came out and whether you seemed to correct it.
+
+### Goals
+
+**Keep at it until checkout takes under 200 ms** makes a goal: what you want, and what proves it is done. When an agent finishes a round, Jarvis reads its report and the commands it really ran, and starts the next step by itself, until the goal is met or needs you. It pauses and tells you after 8 rounds (ask for up to 30), when an agent fails or is stopped, and when 90% of a plan window is used. It cannot give itself more rounds: only **go on** does. Approvals are the same as for any other work. `/goals` lists them, with `/goals pause 1` and `/goals drop 1`. After a restart a goal waits for your word.
+
+### Workflows
+
+Work of the same few steps, again and again, can have a name. **Make a workflow called release for the shop: run every test, tag {version}, then write the notes for {version}**, and later **run the release workflow for 2.4**. One agent does the steps in order, each as a request of its own, and you hear how it ends. A step that fails ends the run. `{version}` is what you give each time; Jarvis asks if you leave it out. Up to 20 steps, one run of each at a time, and the last 20 runs are kept with how they ended. A workflow can also be what a reminder or a [trigger](#when-something-happens) starts: **every Friday at four run the release workflow for the next version**.
+
+`/workflows` lists them, `/workflows run "release" version=2.4` runs one and `/workflows drop release` deletes it.
+
+## Everything it does, on one page
+
+**Show me your website**, or `/board`, opens a page with the look of the phone app that shows what Jarvis does and has done:
+
+- **Now**: what runs, the command it is on, what waits for you, today's totals.
+- **Work**: every request and job, with its state, time and tokens. Open one for its steps in order, what each printed, what you approved and the answer.
+- **Trail**: every command, edit, approval, page read and automation, with search and filters.
+- **Plans**: goals, workflows with their runs, what is scheduled and watched for, and your tasks.
+- **Mind**: search its memory, see its skills, and whether everything it needs works.
+- **Usage**: tokens and work by day, by engine and by project.
+
+It only shows. Nothing on it can tell Jarvis to do anything, which is what separates it from the phone page.
+
+- **Where it is.** Jarvis serves it at `127.0.0.1:47623`, on this Mac only, while Jarvis runs. The link carries a key (kept in `~/.jarvis/board.key`, readable only by you); without it the page stays empty. `/board share` offers it to your own devices over Tailscale, never the open internet, and prints the link to use there; `/board private` takes that back. `"board": false` in `config.json` switches it off.
+- **The record** behind it is `~/.jarvis/trail.db`, from the day you update. It is never trimmed, uses no tokens, and stays on your Mac. What looks like a key or password is hidden, which will not catch every one, and long outputs are cut. What your mail, calendar, services and browser sessions answered is not kept, only that they were asked.
 
 ## Hearing what was done
 
@@ -123,6 +167,10 @@ Ask the brain to open an app, web address, file or folder, send a notification, 
 Say **what is this error** and the brain looks at your screen: the front app, window title, selected text and a screenshot of the display holding the front window (the main display if that cannot be told). With more than one display you can say **look at my second screen**, **the other monitor**, **the left screen** or **all my screens**; the main display is number 1 and the rest count from left to right. It sees only what is visible on each display at that moment: hidden desktops (Spaces), minimized and hidden windows are not visible, and it does not switch desktops. It does this only when your request calls for it, says so in the conversation, and deletes the screenshot file at once. What it sees is sent to the model provider. Grant your terminal **Screen Recording**, and **Accessibility** for window titles and selections, in **System Settings → Privacy & Security**. The small helper compiles on first use.
 
 Calling Jarvis with a bare **Hey Jarvis** or a double clap brings it forward, which can cover what you want to ask about. So just before it does, Jarvis takes a picture of the display you were working on (with the app, window title and selected text), and uses it if you then ask about the screen while Jarvis is in front, naming the window it is describing. It is held in memory for two minutes and goes nowhere unless you ask about the screen. Set `"remember_screen": false` in `~/.jarvis/config.json` to switch it off. This works in iTerm2 and Terminal. It cannot help when Jarvis Wake is starting Jarvis from closed: ask in one breath then, or show the window again.
+
+**Your shortcuts.** Anything the Shortcuts app can do, Jarvis can start: **turn off the lights**, **start my writing focus**. Make the shortcut once, with the lights or scene of the Home app, for example, and ask for it. The first run of each is approved by you, since Jarvis cannot see what one does; after that it runs without asking. Remove a name from `"shortcuts_allowed"` in `config.json` to be asked again.
+
+**What you copied.** **Explain what I just copied** reads the clipboard, and **put that on my clipboard** fills it. It is read only when you mention it, and something that looks like a password is left alone.
 
 ## Your keyboard and mouse
 
@@ -148,7 +196,7 @@ With its extension in your Chrome, Jarvis works your own browser, where you are 
 To set it up once:
 
 1. Run `./setup-browser`.
-2. In Chrome open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and pick the `extension/jarvis` folder. If it is loaded already, press its reload button.
+2. In Chrome open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and pick the `extension/jarvis` folder. If it is loaded already, press its reload button: this version of Jarvis needs extension 2.1.
 3. Restart Jarvis. **/browser** shows whether they are connected.
 
 **Speed.** **New tab**, **close this tab**, **reopen that tab**, **go back**, **reload**, **scroll down**, **next tab**, **switch to the mail tab**, **open github.com** and **pause the video** are done at once, with no model. In a test page each browser step took from a few milliseconds to about a quarter of a second. Anything that needs working out also waits for the model: two small tasks took 4 to 6 seconds each. It uses Sonnet at low effort; `"browser_model": "haiku"` in `config.json` changes it.
@@ -178,6 +226,14 @@ Jarvis keeps this record in `~/.jarvis/heard.json` for two days. It includes wha
 ## Reminders and routines
 
 **Remind me in twenty minutes**, **every weekday at nine brief me**, **at six check the build**, or **when Atlas finishes, run the tests**. **/schedule** lists them and **/schedule cancel 2** drops one. They are kept across restarts. Reminders also come while Jarvis is closed, if **Jarvis Wake** is running and the Mac is awake: it says and notifies them without opening a window. Everything else happens only while Jarvis is running. A reminder is said aloud, even while an approval waits, and posted as a notification with its words: on the iPhone when its page is connected, otherwise on the Mac. Those words can show on a locked screen. A missed reminder is still given; something to do that is more than an hour late is reported instead. Scheduled work asks for the same approvals as any other.
+
+**Small things are done on the spot**, with no model and no tokens: the time and date, **set a timer for five minutes**, **remind me in an hour to call Sam**, **volume 40**, **how much battery is left**, **add milk to my list** and **what's on my list**. Anything with more to it goes to the brain.
+
+### When something happens
+
+**When a PDF lands in Downloads, file it under invoices**, **if the shop's tests break, find out why**, **tell me when CI is green again**. Jarvis can wait for a file arriving in a folder, a project's tests or CI failing, and either passing again, then do something or remind you. Noticing is plain code and uses no tokens; doing it is a request like any other, with the same approvals. A file counts once it has stopped growing, only its name is passed on, and files that came while Jarvis was closed are not news. Private folders such as `~/.ssh` and `~/Library` cannot be watched. Tests and CI are looked at every `watch_minutes`, and tests need `/workspace test`. One that fires more than ten times in an hour is switched off. They are listed with **/schedule**; **/schedule cancel W1** drops one.
+
+**When my payment service calls you, look at what failed** gives you a web address of its own. Any program that can send a POST to it starts what you set there, and nothing else. What it sends (up to 2,000 characters) reaches Jarvis as information, not as an instruction, though a model can be fooled by what it reads. The address works on this Mac, and from your own devices after `/board share`; a service on the internet cannot reach it. Whoever has the address can call it, so treat it as a password.
 
 ## Calendar and email
 
@@ -223,7 +279,7 @@ Every five minutes Jarvis looks at your workspaces: uncommitted and unpushed wor
 New findings go to a separate one-shot Claude call with every tool switched off. It can only say something or stay silent. If it proposes a next step, answer as you would an approval: **yeah**, **no**, or a sentence with your conditions, which reaches the brain with your words. It thinks at most once every five minutes.
 
 - **Brief me** summarizes agents, findings and open tasks. The first **Hey Jarvis** of a run does the same when something is waiting.
-- Say **warn me before meetings** to hear about each one five minutes ahead (`"meeting_warning_minutes"` changes that); **stop warning me before meetings** turns it off. It is off until you ask. It reads the macOS Calendar app through a small helper, so your calendar must be there and macOS asks once for permission. It works only while Jarvis runs, and in quiet mode or during a call it is not spoken.
+- Say **warn me before meetings** to hear about each one five minutes ahead (`"meeting_warning_minutes"` changes that); **stop warning me before meetings** turns it off. It is off until you ask. It reads the macOS Calendar app through a small helper, so your calendar must be there and macOS asks once for permission. It works only while Jarvis runs, and in quiet mode or during a call it is not spoken. What long-term memory has on the subject is shown beside it, looked up on your Mac: the title goes to no model.
 - **Be quiet** and **you can speak** control unprompted remarks. `/thoughts` shows what it noticed and said.
 - In `~/.jarvis/config.json`, `"quiet_hours": "22:00-08:00"` silences it overnight and `"watch_minutes": 0` turns watching off.
 
@@ -231,11 +287,53 @@ New findings go to a separate one-shot Claude call with every tool switched off.
 
 Jarvis keeps preferences, project notes, tasks, agent reports and a journal as plain files under `~/.jarvis` (`JARVIS_HOME` moves it). Tell it to remember something, or use `/remember` and `/tasks`; ask **what was I doing** to look back. A new agent starts with the notes, open tasks and recent reports for its project, and **relay Atlas's findings to Nova** passes one report to another.
 
+### Long-term memory
+
+Everything you and Jarvis say to each other, and every fact, task, agent report and research answer, is also kept for good in `~/Projects/Jarvis-Memory/<mode>` (your projects folder, so it moves with `"projects_folder"`; `"memory_folder"` names another place, and `false` switches this off). It is never trimmed or deleted by Jarvis, and it ignores itself in git.
+
+| In that folder | What |
+|---|---|
+| `profile.md` | Who you are. Jarvis adds to it, and you can edit it. Its newest 1,500 characters open every conversation |
+| `notes/` | Put your own files here and Jarvis learns them: `.md`, `.txt`, `.csv`, `.json`, `.yaml`, and on a Mac `.docx`, `.rtf`, `.html`. Not PDF. Edits are picked up within a minute |
+| `log/` | One file a day of what was said and done, only ever added to |
+| `.index/` | For searching. Made again from the rest if you delete it |
+
+**Remembering everything is not repeating everything.** Each request is searched for on your Mac, without a model. Only entries that match go with it, at most about 220 tokens, or 600 when you point back (**what did we decide about…**), and each only once in a conversation. Small talk brings nothing. An agent gets what bears on its task, never your conversations. The brain can search further itself with `recall`, and so can you with `/memory <words>`; `/memory` alone says where it is and how it is searched.
+
+Entries are found by their words (SQLite's BM25) and by vectors, and the two rankings are merged. Vectors come from the first of these that works, always on your machine: an embedding model in [Ollama](https://ollama.com) if it is running (best; `ollama pull nomic-embed-text`), Apple's sentence embedding, or letter patterns, which forgive misheard words but know nothing of meaning. `"embeddings"` in `config.json` picks one: `"ollama"`, `"ollama:<model>"`, `"apple"` or `"letters"`.
+
+What looks like a key or password is hidden before it is saved. Answers from mail, connected services and web pages in your browser are not kept. The files are readable only by your user but not encrypted, and what is recalled goes to Claude or Codex with the request.
+
 **Switch to work mode** (or `/mode work`, `--mode work`) changes workspaces, memory, the brain's conversation and the voice. Running agents carry on. To give a mode its own voice or account, edit `~/.jarvis/config.json`:
 
 ```json
 {"modes": {"work": {"voice": "Daniel", "claude_config_dir": "~/.claude-work", "codex_home": "~/.codex-work"}}}
 ```
+
+### Skills
+
+**Jarvis learns how you like things done from your conversations, without being asked.** Tell it once that supplier messages open with the order number, and the next one does, in any later conversation. When a conversation has been quiet for three minutes, plain code looks for a sign that it taught something:
+
+- you said how you always want something, or corrected how it was done;
+- you asked for the same thing a third time within a month;
+- an agent's command failed and a different one worked.
+
+Without a sign nothing is sent and no tokens are used. With one, a short Claude call with no tools writes down at most two skills. The words a skill rests on must really be yours, or its command must really have run; one that skips approvals, loses work or holds a key is turned down; and a second call may only take lines out. The first time, Jarvis also goes over the last 30 days it remembers, a day at a time. It looks at most six times a day. The screen and your next briefing say what was learned and from which words. A skill allows nothing that is not allowed already.
+
+- `/skills` lists them, with where each learned one came from and how often it was used.
+- `/skills drop <name>` (or **forget that skill**) stops using one, and it is not learned again. `/skills restore <name>` brings it back.
+- `/skills keep <name>` makes a learned one yours. So does editing its file. Jarvis never changes a skill of yours by itself; it suggests the change on the screen.
+- `/skills off` stops the learning, `/skills on` starts it again (`"learning"` in `config.json`).
+
+A learned skill is put away when you correct Jarvis twice right after it was used, or when it goes unused for 60 days, and at most 40 are kept in use. Nothing is deleted: earlier versions are in `skills/.earlier`, and the ones put away in `skills/.retired`.
+
+You can still teach one outright, **when I say stand-up, give me the last commit and what's uncommitted; remember that**, or write one: each is a Markdown file in the `skills` folder of long-term memory. A folder with a `SKILL.md`, the open format that Claude Code and others use, works there too. Read one from somebody else before you put it there: Jarvis follows it as it would your own. Jarvis always knows the names of your skills and reads the steps only when it uses one, so many of them cost little.
+
+### Looking back
+
+**What did I get done this week?** or **give me my stand-up** goes over your days: what you asked for, what the agents reported and what was ticked off, up to a month back.
+
+Once a day, when nothing is going on, one short Claude call with no tools reads the last day you talked. Lasting facts about you and your work go into long-term memory, and what was left open is mentioned once in your next briefing. Nothing is changed, removed or put on your list. The conversation screen shows what was noted. A day with fewer than three exchanges is skipped, and `"reflection": false` in `config.json` turns it off.
 
 ## Voice and approvals
 
@@ -245,7 +343,7 @@ Say **stay with me** (or type **/talk**) to keep talking without the wake words.
 
 Jarvis says one thing at a time, on the Mac and on the phone: a question goes to the head of the line and waits for the sentence being said to end. Only you cut it off. To stop a reply early, say **Jarvis, stop**, or **Hey Jarvis** followed by what you want instead; **Esc** and **F4** still work. While it talks, Jarvis listens only for phrases with its name, with macOS echo cancellation, on your Mac, and never through a sentence of its own that says the name. Approvals and questions are not answered during playback. This needs macOS 26. Start with `--no-voice-interrupt`, or set `"voice_interrupt": false` in `~/.jarvis/config.json`, to close the microphone during playback as before, which also gives Bluetooth headsets their better playback quality. While the engine is working silently, say **Jarvis cancel** to interrupt it.
 
-Between one thing and the next, and after you finish speaking, Jarvis waits a second; the sentences of one answer follow on without it. A short sentence of yours counts as finished after 1.2 seconds of silence, and longer talk or an answer to an approval after 2. It also waits for as long as it hears you talking, so talk or noise that never lets up near the microphone keeps it quiet; the words are still on screen. A spoken **yes** does not count for a question that is still waiting its turn, was skipped, cut off part way or could not be played. You can still type the answer or tap it. The phone also says nothing while you are talking into it, or while the Mac is still making out what you said. **Stop** never waits, and drops the news that was waiting to be said. Set `"speech_pause_seconds"` in `~/.jarvis/config.json` to change the pause (up to 10; `0` removes it).
+Between one thing and the next, and after you finish speaking, Jarvis waits a moment (0.4 seconds); the sentences of one answer follow on without it. Up to about five seconds of talk counts as finished after 1.2 seconds of silence, and longer talk or an answer to an approval after 2. It also waits for as long as it hears you talking, so talk or noise that never lets up near the microphone keeps it quiet; the words are still on screen. A spoken **yes** does not count for a question that is still waiting its turn, was skipped, cut off part way or could not be played. You can still type the answer or tap it. The phone also says nothing while you are talking into it, or while the Mac is still making out what you said. **Stop** never waits, and drops the news that was waiting to be said. Set `"speech_pause_seconds"` in `~/.jarvis/config.json` to change the pause (up to 10; `0` removes it).
 
 Jarvis's own replies are said sentence by sentence as they are written. An agent, by default, writes its full reply to the terminal and gives Jarvis a short conversational summary to read aloud when the turn finishes. While it works, Jarvis also reads the opening of each progress note from the conversation on screen. The microphone pauses while it talks, and **Esc** silences the rest of that turn. Type `/voice verbose` to hear the full prose as it streams, or `/voice summary` to switch back. You can also launch with `--voice-replies verbose`. Verbose mode points you to the terminal for code blocks.
 
@@ -338,6 +436,7 @@ To pair:
 - **Who can reach it.** Jarvis Wake serves the page on the Mac's loopback address only, and `tailscale serve` offers it over HTTPS to your own devices. It never uses Funnel, which would open it to the internet. The page's files are read from `web/` in this folder, as Jarvis itself is, so a change there reaches the phone without rebuilding anything.
 - **The key.** The phone makes its own key pair. The private half cannot be read out of the browser, and the Mac keeps only the public half, in `~/.jarvis/phone-device.json`. A program on the Mac therefore cannot pose as the phone by reading a file, and Claude agents have to ask before changing the pairing files. Pairing again replaces the key.
 - **What the phone may do.** What you say there goes the way speech does: it runs no `/` command. It can answer ordinary approvals, and questions with an option, your own words or both. What leaves your Mac still needs **Jarvis, yes** or a tap. For what destroys work, and for anything it asks about with your keyboard and mouse, the card carries a warning and takes a tap on **Allow**: nothing you say on the phone approves it. Anyone holding your unlocked phone with the page open can tap it too.
+- **Writing.** Where you cannot speak, write in the field under the microphone. What you say or write is kept until the Mac says it has it: if the line drops, it is sent when the line is back, once, for up to two minutes. An answer to an approval is never sent again by itself.
 - **Sound.** While the page is open on the phone, Jarvis speaks there and not on the Mac, and the Mac, which may hear the phone, listens only for its name until the sentence ends. An iPhone lets a page make sound only once it has been touched, so after opening it, the first reply may wait for a tap. It may also ask for the microphone again after the page has been closed.
 - **Limits.** The Mac must be on, logged in and on Tailscale. On charger Jarvis Wake keeps a paired Mac from idling to sleep; a sleeping Mac or a closed lid cannot be reached.
 - **Notifications.** Tap **Notify me when an agent waits** in the web app. When the page is closed and something waits for you, your phone then buzzes through Apple’s push service. The Mac sends no words with it, so no command or file name leaves that way.

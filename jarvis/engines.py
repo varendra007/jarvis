@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from . import codex_guard, guard, reading, writing
+from .deeds import unwrap
 from .transport import JsonProcess
 
 
@@ -18,6 +19,63 @@ def user_said(allowed, note):
         return f"The user allowed that, and also said: “{note}”. Keep it in mind."
     return (f"The user did not allow that as it was. They said: “{note}”. "
             "Take that into account, and ask again if you still need to.")
+
+
+class Fault(str):
+    """An error of the engine's service, not of the work. ``kind`` is "limit", "auth" or "line": it could not be
+    reached or could not answer now."""
+
+    def __new__(cls, text, kind=""):
+        fault = super().__new__(cls, text)
+        fault.kind = kind
+        return fault
+
+
+FAULTS = {"rate_limit": "limit", "authentication_failed": "auth", "oauth_org_not_allowed": "auth",
+          "overloaded": "line", "server_error": "line", "unknown": "line",  # Claude Code's names, then Codex's.
+          "usageLimitExceeded": "limit", "unauthorized": "auth", "serverOverloaded": "line",
+          "internalServerError": "line", "httpConnectionFailed": "line", "responseStreamConnectionFailed": "line",
+          "responseStreamDisconnected": "line", "responseTooManyFailedAttempts": "line"}
+
+
+def codex_fault(error):
+    info = error.get("codexErrorInfo")
+    name = next(iter(info), "") if isinstance(info, dict) else info
+    return FAULTS.get(name, "") if isinstance(name, str) else ""
+
+
+EXIT = re.compile(r"exit code (-?\d+)", re.I)
+
+
+def claude_step(block):
+    """A tool call of Claude's as something it does, for deeds.py, or None for mere reading."""
+    name, given = block.get("name", ""), block.get("input") or {}
+    if name == "Bash":
+        kind, what = "command", given.get("command")
+    elif name in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+        kind, what = "edit", f"{name} {given.get('file_path') or given.get('notebook_path') or ''}"
+    elif name in ("WebSearch", "WebFetch"):
+        kind, what = "web", given.get("query") or given.get("url")
+    elif name in ("Task", "Agent"):
+        kind, what = "helper", given.get("description")
+    elif name.startswith("mcp__") and not name.startswith("mcp__jarvis__"):
+        kind, what = "tool", name[5:].replace("__", " ")
+    else:
+        return None
+    return {"id": block.get("id"), "kind": kind, "what": what, "why": given.get("description") if kind == "command" else "",
+            "background": given.get("run_in_background") is True}
+
+
+def claude_result(block, details):
+    """How a tool call ended. One that carries on in the background has not."""
+    if isinstance(details, dict) and details.get("backgroundTaskId"):
+        return {"id": block.get("tool_use_id"), "background": True}
+    content = block.get("content")
+    if isinstance(content, list):
+        content = "\n".join(part.get("text", "") for part in content if isinstance(part, dict))
+    failed = block.get("is_error") is True
+    code = EXIT.match(str(content or "")) if failed else None
+    return {"id": block.get("tool_use_id"), "ok": not failed, "code": int(code[1]) if code else None, "output": content}
 
 
 @dataclass
@@ -431,11 +489,17 @@ class Codex(Engine):
             self.items[item["id"]] = item
             if item["type"] == "commandExecution":
                 self.emit("activity", item.get("command") or "Shell command")
+                self.emit("step", {"id": item["id"], "kind": "command", "what": unwrap(item.get("command"))})
             elif item["type"] == "fileChange":
                 paths = [change["path"] for change in item.get("changes", [])]
                 self.emit("activity", "Edit " + ", ".join(paths))
+                self.emit("step", {"id": item["id"], "kind": "edit", "what": "Edit " + ", ".join(paths)})
         elif method == "item/completed":
             item = params["item"]
+            if item["type"] in ("commandExecution", "fileChange"):
+                code = item.get("exitCode")
+                self.emit("step_done", {"id": item["id"], "code": code, "output": item.get("aggregatedOutput"),
+                                        "ok": item.get("status", "completed") == "completed" and not code})
             if item["type"] == "agentMessage":
                 sent = "".join(self.streamed.pop(item["id"], []))
                 final = item.get("text", "")
@@ -452,7 +516,8 @@ class Codex(Engine):
             turn = params["turn"]
             error = turn.get("error") or {}
             if error or turn.get("status") in {"failed", "interrupted"}:
-                self.emit("error", error.get("message") or f"Codex turn {turn.get('status') or 'failed'}.")
+                self.emit("error", Fault(error.get("message") or f"Codex turn {turn.get('status') or 'failed'}.",
+                                         codex_fault(error)))
             self.emit("done", None)
         elif method == "serverRequest/resolved":
             self.emit("resolved", params.get("requestId"))
@@ -583,6 +648,8 @@ class Claude(Engine):
         self.session = ""
         self.streamed = {}
         self.turn_text = []
+        self.effort = self.options.effort  # What the running process was last told.
+        self.fault = ""  # Why its service failed in this turn.
 
     def control(self, subtype, **fields):
         key = f"jarvis-{next(self.ids)}"
@@ -637,6 +704,10 @@ class Claude(Engine):
     def prompt(self, text):
         self.streamed.clear()
         self.turn_text.clear()
+        if self.options.effort and self.options.effort != self.effort:
+            # Changed on the running process: no restart, and the cached conversation is kept.
+            self.effort = self.options.effort
+            self.control("apply_flag_settings", settings={"effortLevel": self.effort})
         self.send({"type": "user", "session_id": "", "parent_tool_use_id": None,
                    "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
 
@@ -660,8 +731,17 @@ class Claude(Engine):
                     self.emit("done", None)
         elif kind == "system":
             session = message.get("session_id")
+            if message.get("subtype") == "api_retry":
+                self.emit("retrying", {"attempt": message.get("attempt"), "why": message.get("error")})
             if message.get("subtype") == "compact_boundary":
                 self.emit("compacted", None)
+            if message.get("subtype") == "task_started" and message.get("is_backgrounded"):
+                self.emit("step_done", {"id": message.get("tool_use_id"), "background": True})
+            if message.get("subtype") == "task_notification":
+                summary, status = str(message.get("summary") or ""), message.get("status")
+                code = EXIT.search(summary)
+                self.emit("step_done", {"id": message.get("tool_use_id"), "code": int(code[1]) if code else None,
+                                        "ok": {"completed": True, "failed": False}.get(status), "output": summary})
             if message.get("subtype") == "init" and message.get("mcp_servers"):
                 self.emit("servers", message["mcp_servers"])
             if message.get("subtype") == "init" and session and session != self.session:
@@ -680,6 +760,9 @@ class Claude(Engine):
                 part = delta.get("text", "")
                 self.streamed.setdefault(event.get("index", 0), []).append(part)
                 self.text(part)
+        elif kind == "assistant" and message.get("error") and message.get("message", {}).get("model") == "<synthetic>":
+            # Its service failed. The words are Claude Code's own, not an answer.
+            self.fault = str(message["error"])
         elif kind == "assistant":
             # A block's position here can differ from its stream index (thinking blocks come
             # in their own events), so match the streamed text blocks in order.
@@ -687,6 +770,9 @@ class Claude(Engine):
             for block in message.get("message", {}).get("content", []):
                 if block["type"] == "tool_use":
                     self.emit("activity", block["name"])
+                    step = claude_step(block)
+                    if step:
+                        self.emit("step", step)
                 elif block["type"] == "text" and not message.get("parent_tool_use_id"):
                     sent = "".join(streamed.pop(0)) if streamed else ""
                     final = block.get("text", "")
@@ -699,6 +785,11 @@ class Claude(Engine):
                                              ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")))
                 self.emit("segment", None)
                 self.streamed.clear()
+        elif kind == "user":
+            content = message.get("message", {}).get("content")
+            for block in content if isinstance(content, list) else []:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    self.emit("step_done", claude_result(block, message.get("tool_use_result")))
         elif kind == "result":
             used = message.get("usage")
             if used:
@@ -708,10 +799,11 @@ class Claude(Engine):
                     "output": used.get("output_tokens") or 0,
                 })
             result = message.get("result")
-            if message.get("is_error") or str(message.get("subtype", "")).startswith("error"):
+            fault, self.fault = self.fault, ""
+            if fault or message.get("is_error") or str(message.get("subtype", "")).startswith("error"):
                 error = describe(result or message.get("errors") or "Claude Code reported an error.")
                 # Claude can stream the error as ordinary prose before identifying it as an error.
-                self.emit("error", error)
+                self.emit("error", Fault(error, FAULTS.get(fault, "")))
             elif isinstance(result, str) and not self.turn_text:
                 self.text(result)
             self.emit("done", None)

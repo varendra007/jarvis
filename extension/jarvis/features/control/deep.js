@@ -96,6 +96,20 @@
     await send(tabId, "Input.dispatchKeyEvent", { type: "keyUp", key, modifiers, windowsVirtualKeyCode: code });
   }
 
+  // Text as the keyboard would send it, into whatever has the keyboard.
+  async function type(tabId, text, { replace = false } = {}) {
+    if (replace) {
+      await press(tabId, "cmd+a");
+      await press(tabId, "delete");
+    }
+    await attach(tabId);
+    const lines = text.split("\n");
+    for (const [index, line] of lines.entries()) {
+      if (index) await press(tabId, "return");
+      if (line) await send(tabId, "Input.insertText", { text: line });
+    }
+  }
+
   // What the page said to the console and which requests failed: what is already there, and what comes while
   // it watches, loading the page again first if asked.
   async function logs(tabId, { reload = false, seconds = 2 } = {}) {
@@ -122,6 +136,6 @@
     return data;
   }
 
-  self.jarvisDeep = { click, drag, press, logs, dialog, screenshot, detach,
+  self.jarvisDeep = { click, drag, press, type, logs, dialog, screenshot, detach,
                       detachAll: () => Promise.all([...attached.keys()].map(detach)) };
 })();

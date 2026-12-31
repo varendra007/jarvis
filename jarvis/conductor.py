@@ -149,7 +149,9 @@ class Conductor:
         agent = Agent(engine, cwd, role="worker", name=name,
                       workspace=workspace or self.workspaces.name_for(directory))
         agent.worktree = worktree
-        agent.options = Options(session_id=str(uuid4()) if engine == "claude" else "", effort=effort)
+        agent.asked_effort = effort
+        agent.options = Options(session_id=str(uuid4()) if engine == "claude" else "",
+                                effort=effort or (task and self.session.effort_for(task, "worker")) or "")
         kind = self.pairing(pair)
         if not (task and kind):
             return self.start(agent, task)
@@ -223,8 +225,9 @@ class Conductor:
         fresh.worktree = agent.worktree
         if agent.worktree:
             fresh.record = agent.record  # The copy stays with one record.
+        fresh.asked_effort = effort if effort in EFFORTS else ""
         fresh.options = Options(session_id=str(uuid4()) if agent.engine_key == "claude" else "",
-                                effort=effort if effort in EFFORTS else "")
+                                effort=fresh.asked_effort or self.session.effort_for(task, "worker"))
         focused = agent is self.fleet.focused
         self.session.remove_requests(agent)
         self.session.progress.drop(agent)
@@ -240,7 +243,8 @@ class Conductor:
 
     def start(self, agent, task):
         agent.mode = self.session.mode
-        agent.options.instructions = "\n\n".join(filter(None, (HANDOFF, self.memory.briefing_for(agent.workspace))))
+        agent.options.instructions = "\n\n".join(filter(None, (HANDOFF, self.memory.briefing_for(
+            agent.workspace, self.session.background_for(task or agent.task, agent.workspace)))))
         agent.options.env = self.session.engine_environment(agent.engine_key)
         agent.options.compact_at = self.session.compact_at(agent.role)
         agent.task = task or agent.task
@@ -261,6 +265,28 @@ class Conductor:
             self.memory.journal(f"{agent.label} started in {agent.workspace}: {agent.task[:200] or 'no task yet'}")
         self.session.capture(force=True)  # The recognizer learns the new name.
         return agent
+
+    def swap(self, agent, engine, task):
+        """The same work on the other engine: same name, folder, copy and record, and whatever waits for it."""
+        fresh = Agent(engine, agent.cwd, role="worker", name=agent.name, workspace=agent.workspace)
+        fresh.worktree, fresh.record, fresh.task = agent.worktree, agent.record, agent.task
+        fresh.options = Options(session_id=str(uuid4()) if engine == "claude" else "",
+                                effort=self.session.effort_for(agent.task or str(task), "worker"))
+        focused = agent is self.fleet.focused
+        self.session.remove_requests(agent)
+        self.session.progress.drop(agent)
+        for follower in (self.session.goals, self.session.workflows, self.session.trail):
+            follower.follow(agent, fresh)
+        self.fleet.remove(agent)
+        self.start(fresh, "")
+        fresh.task = agent.task
+        if fresh.ready:
+            self.session.send_prompt(fresh, task)
+        else:
+            fresh.pending_prompts.append(task)
+        if focused:
+            self.focus(fresh)
+        return fresh
 
     def secretary(self):
         """The calendar and mail session, started the first time it is needed."""
@@ -349,6 +375,8 @@ class Conductor:
         if agent.role == "browser":  # The steps under way stop, and what was being asked about them.
             self.session.browser.cancel()
         dropped = self.unsent(agent)
+        if self.session.steady.cancel(agent):
+            return dropped
         pair = self.session.pairs.of(agent)
         if pair:  # Stopping the work stops both.
             self.session.pairs.cancel(pair)

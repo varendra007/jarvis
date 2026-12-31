@@ -1,6 +1,7 @@
 """One Agent per engine conversation, and the Fleet that holds them."""
 
 import itertools
+import time
 from collections import deque
 from uuid import uuid4
 
@@ -29,6 +30,8 @@ class Agent:
         self.mode = ""
         self.task = ""
         self.options = None
+        self.asked = ""  # Your last request, until it is kept with its answer.
+        self.asked_effort = ""  # Named for the next request, over what its words suggest.
         self.session_id = ""
         self.record = uuid4().hex  # Key of the saved record used to resume or merge.
         self.worktree = None  # workspaces.Worktree when the agent has its own copy.
@@ -39,6 +42,12 @@ class Agent:
         self.doing = None  # The step between agents this turn is, if it is one.
         self.aside = False  # Its turn answers something said while a question waited.
         self.failed = False
+        self.sent = ""  # The last prompt it was given.
+        self.used_tools = False
+        self.alive = False  # Its process has worked on something since it was started.
+        self.began_at = time.monotonic()  # When its process was last started.
+        self.in_tool = False  # It waits for a tool, which may take a while without a word.
+        self.turn_at = self.heard_at = time.monotonic()  # When this turn began, and its last sign of life.
         self.context = 0  # Tokens in the conversation at the last model call.
         self.notes = deque(maxlen=500)
         self.activity = deque(maxlen=10)
