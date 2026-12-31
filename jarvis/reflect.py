@@ -1,8 +1,8 @@
 """Once a day, when nothing is going on, Jarvis looks back over the day before.
 
 One call to Claude with no tools reads what the two of you said and names what is worth knowing for good, what was
-left open, and a routine worth learning. Facts are added to long-term memory and nothing there is changed or
-removed. Loose ends and the routine are only mentioned, in your next briefing: acting on them is up to you."""
+left open. Facts are added to long-term memory and nothing there is changed or removed. Loose ends are only
+mentioned, in your next briefing: acting on them is up to you. How you like things done is for learn.py."""
 
 import json
 import os
@@ -21,14 +21,13 @@ SYSTEM = (
     "themself (work, people, tastes, goals, how they like things done), only when they said so and it is not already "
     "known. facts: other lasting facts or decisions worth knowing in a month, each a sentence that stands on its own. "
     "loose_ends: things the user meant to do, or that were promised or left unfinished, still open at the end of the "
-    "day. routine: if they asked for the same several steps more than once, that routine in one sentence, else empty. "
+    "day. How a kind of task is to be done is kept elsewhere, so leave it out. "
     "Leave out health, beliefs and other sensitive matters unless they asked for it to be remembered, anything like a "
     "password, and anything that only mattered that day. Few and certain beats many. Empty lists are a good answer.")
 TEXTS = {"type": "array", "items": {"type": "string"}, "maxItems": 6}
 SCHEMA = json.dumps({"type": "object", "additionalProperties": False,
-                     "required": ["about_user", "facts", "loose_ends", "routine"],
-                     "properties": {"about_user": TEXTS, "facts": TEXTS, "loose_ends": TEXTS,
-                                    "routine": {"type": "string"}}})
+                     "required": ["about_user", "facts", "loose_ends"],
+                     "properties": {"about_user": TEXTS, "facts": TEXTS, "loose_ends": TEXTS}})
 
 
 def command(model):
@@ -109,27 +108,20 @@ class Reflection:
             self.session.log("System", f"What I learnt from {day} could not be saved: {error}")
             return
         unsaid = memory.read(FILE, {}).get("loose_ends") or []  # You have had no briefing since.
-        memory.write(FILE, {"day": day, "loose_ends": [*unsaid, *lines(found.get("loose_ends"))][-6:],
-                            "routine": " ".join(str(found.get("routine", "")).split())[:300]})
+        memory.write(FILE, {"day": day, "loose_ends": [*unsaid, *lines(found.get("loose_ends"))][-6:]})
         if about or facts:
             self.session.log("System", f"Looked back over {day} and noted: " + " · ".join(about + facts))
 
     def waiting(self):
-        kept = self.session.memory.read(FILE, {})
-        return bool(kept.get("loose_ends") or kept.get("routine"))
+        return bool(self.session.memory.read(FILE, {}).get("loose_ends"))
 
     def mention(self):
         """What the last look back left to say, for one briefing."""
         memory = self.session.memory
         kept = memory.read(FILE, {})
-        ends, routine = kept.get("loose_ends"), kept.get("routine")
-        if not (ends or routine):
+        ends = kept.get("loose_ends")
+        if not ends:
             return []
         memory.write(FILE, {"day": kept["day"]})
-        parts = []
-        if ends:
-            memory.journal(f"Loose ends mentioned from {kept['day']}: {'; '.join(ends)}")
-            parts.append("Left open last time: " + "; ".join(end.rstrip(".") for end in ends[:3]) + ".")
-        if routine:
-            parts.append(f"I noticed a routine: {routine.rstrip('.')}. Ask me to learn it, and next time a word will do.")
-        return parts
+        memory.journal(f"Loose ends mentioned from {kept['day']}: {'; '.join(ends)}")
+        return ["Left open last time: " + "; ".join(end.rstrip(".") for end in ends[:3]) + "."]

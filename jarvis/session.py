@@ -29,6 +29,7 @@ from .mind import Mind
 from .pair import Pairs, Step
 from .phone import Phone, as_said
 from .progress import Progress
+from .learn import Learning
 from .reflect import Reflection
 from .research import Research
 from .services import Services
@@ -269,6 +270,7 @@ class Session:
         self.deeds = Deeds(self)
         self.triggers = Triggers(self)
         self.reflection = Reflection(self)
+        self.learning = Learning(self)
         self.gate = Gate(self)
         self.hands = Hands(self)
         self.mind = Mind(self)
@@ -1127,6 +1129,8 @@ class Session:
         if not internal and agent.role in {"brain", "solo", "worker"} and not self.args.demo:
             self.pace(agent, str(text))
             agent.asked = str(text)
+            if agent.role == "brain":
+                self.learning.heard(agent.asked)
             if agent.role == "worker":
                 self.archive("said", f"To {agent.label}: {text}", agent.workspace, mode=agent.mode)
         agent.busy = True
@@ -2336,6 +2340,7 @@ class Session:
         self.goals.update()
         self.triggers.update()
         self.reflection.update()
+        self.learning.update()
         self.progress.update()
         self.worklog.update()
         self.mind.update()

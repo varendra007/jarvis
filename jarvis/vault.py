@@ -233,10 +233,16 @@ class Vault:
         for line in (self.root / "log" / f"{day}.jsonl").read_text(encoding="utf-8", errors="replace").splitlines():
             try:
                 entry = json.loads(line)
-                found.append({"kind": str(entry["kind"]), "text": str(entry["text"])})
+                found.append({"at": float(entry["at"]), "kind": str(entry["kind"]), "text": str(entry["text"])})
             except (ValueError, KeyError, TypeError):
                 continue
         return found
+
+    def since(self, at):
+        """(when, text) of what the two of you said after then, in order."""
+        with self.lock:
+            return self.db.execute("SELECT at, text FROM entries WHERE kind IN ('exchange', 'said') AND at > ? ORDER BY at",
+                                   (at,)).fetchall()
 
     def index(self, entry, source):
         done = self.db.execute(

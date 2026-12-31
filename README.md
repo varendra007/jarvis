@@ -52,7 +52,8 @@
 
 **Remembers you**
 - Keeps every conversation, fact and report for good in a folder on your Mac, and learns the notes you drop in it.
-- Learns the way you like things done as skills you can read and edit, and looks back once a day for what you left open.
+- Learns how you like things done from your conversations, by itself: correct it once, and the next time it knows. Each skill is a file you can read, edit or drop.
+- Looks back once a day for what you left open, and tells you what you got done this week.
 - Brings back only what bears on what you just asked, so memory does not eat your plan.
 - Uses the latest Sonnet and fits the effort to each request: quick for small things, careful for hard ones.
 

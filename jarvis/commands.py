@@ -20,7 +20,7 @@ HELP = ("/spawn <workspace> <task> [--codex] [--pair|--review|--solo] · /focus 
         "/commands [name], or “what's running?”, lists every command your agents run and how it ended\n"
         "/undo [name] takes back an agent's last change · /check [name] has the other model read it\n"
         "/actions shows what Jarvis did with the keyboard and mouse · /hands off takes them back\n"
-        "/goals [pause|drop <number>] · /skills · /schedule [cancel <number>] · /talk · /phone [pair|forget]\n"
+        "/goals [pause|drop <number>] · /skills [drop|restore|keep <name>|on|off] · /schedule [cancel <number>] · /talk · /phone [pair|forget]\n"
         "/mcp lists connected services · /mcp add <name> <url or command> · /mcp full|read|off <name>\n"
         "/browser shows the Chrome link and what it watches · /browser unwatch [number]\n"
         "Start with an agent's name to talk to it: “Atlas, run the tests” or “Secretary, what's today?”")
@@ -317,9 +317,30 @@ def goals(session, arguments):
 
 
 def known_skills(session, arguments):
-    lines = [f"{skill['name']}: {skill['when']}" for skill in skills.every(session)]
-    session.log("Jarvis", "\n".join([*lines, f"They are files in {skills.folder(session)}, yours to edit."])
-                if lines else "No skills yet. Tell me how you like something done, and ask me to remember it.")
+    verb, name = (arguments[0].lower() if arguments else ""), " ".join(arguments[1:])
+    if verb in ("on", "off") and not name:
+        session.learning.switch(verb == "on")
+        session.log("Jarvis", "I'll learn from how you like things done." if verb == "on" else
+                    "I won't learn skills by myself. You can still teach me.")
+        return
+    change = {"drop": skills.drop, "restore": skills.restore, "keep": skills.keep}.get(verb)
+    if arguments and not (change and name):
+        raise Refusal("Use /skills, /skills drop|restore|keep <name>, or /skills on|off.")
+    if change:
+        done = change(session, name)
+        session.log("Jarvis", {"drop": f"I won't use “{done}” again, and I won't relearn it. /skills restore brings it back.",
+                               "restore": f"“{done}” is back.", "keep": f"“{done}” is yours now: only you change it."}[verb])
+        return
+    lines = []
+    for skill in skills.every(session):
+        about = skill["learned"]
+        used = about.get("used", 0) if about else 0
+        lines.append(f"{skill['name']}: {skill['when']}" + (
+            f"\n    learned from {about['why']}, used {used} time{'' if used == 1 else 's'}" if about else ""))
+    learning = "" if session.learning.on() else " I don't learn new ones by myself: /skills on."
+    session.log("Jarvis", "\n".join([*lines, f"They are files in {skills.folder(session)}, yours to edit.{learning}"])
+                if lines else "No skills yet. Tell me how you like something done, or just work with me: I pick them up "
+                              f"from how you correct me.{learning}")
 
 
 def schedule(session, arguments):

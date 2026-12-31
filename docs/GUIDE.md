@@ -243,7 +243,7 @@ Every five minutes Jarvis looks at your workspaces: uncommitted and unpushed wor
 New findings go to a separate one-shot Claude call with every tool switched off. It can only say something or stay silent. If it proposes a next step, answer as you would an approval: **yeah**, **no**, or a sentence with your conditions, which reaches the brain with your words. It thinks at most once every five minutes.
 
 - **Brief me** summarizes agents, findings and open tasks. The first **Hey Jarvis** of a run does the same when something is waiting.
-- Say **warn me before meetings** to hear about each one five minutes ahead (`"meeting_warning_minutes"` changes that); **stop warning me before meetings** turns it off. It is off until you ask. It reads the macOS Calendar app through a small helper, so your calendar must be there and macOS asks once for permission. It works only while Jarvis runs, and in quiet mode or during a call it is not spoken.
+- Say **warn me before meetings** to hear about each one five minutes ahead (`"meeting_warning_minutes"` changes that); **stop warning me before meetings** turns it off. It is off until you ask. It reads the macOS Calendar app through a small helper, so your calendar must be there and macOS asks once for permission. It works only while Jarvis runs, and in quiet mode or during a call it is not spoken. What long-term memory has on the subject is shown beside it, looked up on your Mac: the title goes to no model.
 - **Be quiet** and **you can speak** control unprompted remarks. `/thoughts` shows what it noticed and said.
 - In `~/.jarvis/config.json`, `"quiet_hours": "22:00-08:00"` silences it overnight and `"watch_minutes": 0` turns watching off.
 
@@ -276,11 +276,28 @@ What looks like a key or password is hidden before it is saved. Answers from mai
 
 ### Skills
 
-Teach Jarvis how you like something done, **when I say stand-up, give me the last commit and what's uncommitted; remember that**, and next time a word is enough. Each skill is a Markdown file in the `skills` folder of long-term memory, yours to edit. Jarvis always knows their names, and reads the steps only when it uses one. It learns one only when you teach it or agree to its offer, and a changed skill keeps its earlier version in `skills/.earlier`. A skill allows nothing that is not allowed already. `/skills` lists them.
+**Jarvis learns how you like things done from your conversations, without being asked.** Tell it once that supplier messages open with the order number, and the next one does, in any later conversation. When a conversation has been quiet for three minutes, plain code looks for a sign that it taught something:
+
+- you said how you always want something, or corrected how it was done;
+- you asked for the same thing a third time within a month;
+- an agent's command failed and a different one worked.
+
+Without a sign nothing is sent and no tokens are used. With one, a short Claude call with no tools writes down at most two skills. The words a skill rests on must really be yours, or its command must really have run; one that skips approvals, loses work or holds a key is turned down; and a second call may only take lines out. The first time, Jarvis also goes over the last 30 days it remembers, a day at a time. It looks at most six times a day. The screen and your next briefing say what was learned and from which words. A skill allows nothing that is not allowed already.
+
+- `/skills` lists them, with where each learned one came from and how often it was used.
+- `/skills drop <name>` (or **forget that skill**) stops using one, and it is not learned again. `/skills restore <name>` brings it back.
+- `/skills keep <name>` makes a learned one yours. So does editing its file. Jarvis never changes a skill of yours by itself; it suggests the change on the screen.
+- `/skills off` stops the learning, `/skills on` starts it again (`"learning"` in `config.json`).
+
+A learned skill is put away when you correct Jarvis twice right after it was used, or when it goes unused for 60 days, and at most 40 are kept in use. Nothing is deleted: earlier versions are in `skills/.earlier`, and the ones put away in `skills/.retired`.
+
+You can still teach one outright, **when I say stand-up, give me the last commit and what's uncommitted; remember that**, or write one: each is a Markdown file in the `skills` folder of long-term memory. A folder with a `SKILL.md`, the open format that Claude Code and others use, works there too. Read one from somebody else before you put it there: Jarvis follows it as it would your own. Jarvis always knows the names of your skills and reads the steps only when it uses one, so many of them cost little.
 
 ### Looking back
 
-Once a day, when nothing is going on, one short Claude call with no tools reads the last day you talked. Lasting facts about you and your work go into long-term memory; what was left open, and a routine you repeat, are mentioned once in your next briefing. Nothing is changed, removed or put on your list. The conversation screen shows what was noted. A day with fewer than three exchanges is skipped, and `"reflection": false` in `config.json` turns it off.
+**What did I get done this week?** or **give me my stand-up** goes over your days: what you asked for, what the agents reported and what was ticked off, up to a month back.
+
+Once a day, when nothing is going on, one short Claude call with no tools reads the last day you talked. Lasting facts about you and your work go into long-term memory, and what was left open is mentioned once in your next briefing. Nothing is changed, removed or put on your list. The conversation screen shows what was noted. A day with fewer than three exchanges is skipped, and `"reflection": false` in `config.json` turns it off.
 
 ## Voice and approvals
 

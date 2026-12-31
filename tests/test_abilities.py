@@ -66,7 +66,7 @@ class LookingBack(Case):
         super().setUp()
         self.asked = []
         self.found = {"about_user": ["Runs a brick shop"], "facts": ["The launch is in March"],
-                      "loose_ends": ["Call the bank"], "routine": "Every Friday you export the sales sheet"}
+                      "loose_ends": ["Call the bank"]}
         self.reflection = self.session.reflection = reflect.Reflection(self.session, self.think)
         self.reflection.started = float("-inf")
 
@@ -94,12 +94,11 @@ class LookingBack(Case):
         self.assertIn("Runs a brick shop", self.session.vault.profile())
         self.assertIn("The launch is in March", self.session.recollect("when is the launch", 900)[0])
 
-    def test_loose_ends_and_a_routine_are_mentioned_once(self):
+    def test_loose_ends_are_mentioned_once(self):
         self.talk()
         self.look()
         first = self.session.mind.briefing()
         self.assertIn("Left open last time: Call the bank.", first)
-        self.assertIn("I noticed a routine: Every Friday", first)
         self.assertNotIn("Call the bank", self.session.mind.briefing())
         self.assertEqual(self.session.memory.tasks(), [])  # Nothing is put on your list without you.
 
