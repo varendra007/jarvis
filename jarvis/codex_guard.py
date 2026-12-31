@@ -53,7 +53,7 @@ def patch_changes(patch, cwd):
     for (start, prefix, name), end in zip(headers, ends):
         body = [line for line in lines[start + 1:end] if line != "*** End Patch"]
         path = os.path.join(str(cwd or "."), os.path.expanduser(name))
-        if guard.PAIRING.search(name):
+        if guard.PAIRING.search(name) or guard.BUTTONS.search(name):
             found.append(f"Change who may answer for you: {name}")
         elif prefix == "*** Delete File: ":
             found.append(f"Delete {name}")

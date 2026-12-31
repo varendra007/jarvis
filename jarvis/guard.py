@@ -34,6 +34,10 @@ MATCHER = "Bash|PowerShell|Write|Edit|mcp__.*"
 PAIRING = re.compile(r"\.jarvis/+(?:(?:phone(?:-device)?|config|mcp)\.json|mcp/|browser-host|browser\.sock)"
                      r"|NativeMessagingHosts/+local\.jarvis")
 
+# The website's buttons answer approvals, and its record of which browsers may press them says who. An agent reaching
+# for either is put to you like anything destructive.
+BUTTONS = re.compile(r"(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]):47623/+api/+(?:act|unlock)|\.jarvis/+board-sessions")
+
 FRESH = "\0fresh"  # Stands for a folder or file made by mktemp in this command: nothing of yours is in it.
 UNKNOWN = "\0unknown"  # A path that cannot be worked out from the command.
 
@@ -727,6 +731,8 @@ def destroys(tool, arguments, cwd=None, scratch=None):
     arguments = arguments if isinstance(arguments, dict) else {}
     if tool in {"Bash", "PowerShell"}:
         command = str(arguments.get("command", ""))
+        if BUTTONS.search(command):
+            return True
         if tool == "Bash" and reading.read_only(command, cwd):
             return False
         if PAIRING.search(command):
@@ -735,7 +741,8 @@ def destroys(tool, arguments, cwd=None, scratch=None):
             return Shell(cwd, scratch).destroys(command)
         except Exception:  # Something it cannot follow: fall back to the wider net used for voice.
             return consent.destructive("Run a command", command)
-    if tool in {"Write", "Edit"} and PAIRING.search(str(arguments.get("file_path", ""))):
+    if tool in {"Write", "Edit"} and (PAIRING.search(str(arguments.get("file_path", "")))
+                                      or BUTTONS.search(str(arguments.get("file_path", "")))):
         return True
     if tool in {"Edit", "MultiEdit"}:
         path = str(arguments.get("file_path") or "")

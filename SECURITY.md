@@ -10,7 +10,7 @@ Especially useful are ways to:
 
 - get something destructive done without a written approval;
 - make text from a web page, mail, message or window act as your instruction;
-- reach the phone service without pairing, or read the website (`/board`) without its key;
+- reach the phone service without pairing, read the website (`/board`) without its key, or press its buttons without the code in the link;
 - get a secret into a log, a notification or a saved file.
 
 ## Known limits
@@ -21,5 +21,6 @@ Especially useful are ways to:
 - Words in a web page or window could try to steer a model. Jarvis is told not to follow them, which is not a guarantee.
 
 - `~/.jarvis/trail.db` keeps what agents ran and answered, for good. Known patterns of keys are hidden, which will not catch every secret. Any program running as you can read it, as it can the website's key.
+- The website's buttons approve, stop and delete. They work only in a browser that opened a link with a code that works once, so the key alone does nothing. Agents are stopped from calling them or clicking them, which is a guardrail and not a sandbox: a program running as you that catches the link before your browser does could use it. Anyone you give a shared link to can press them until `/board lock`.
 
 The [guide](docs/GUIDE.md) describes each safeguard. Only the latest `main` is supported.

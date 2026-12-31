@@ -41,6 +41,17 @@ call update_goal with blocked and ask them.
 Then tell the user in a sentence where it stands."""
 
 
+ONWARD = """\
+The user asked for goal {number} to carry on.
+The goal: {goal}
+Done when: {done_when}
+So far:
+{notes}
+
+Start the next smallest step that moves it on, with spawn_agent or send_agent and goal set, or call update_goal \
+with done or blocked. Then tell the user in a sentence where it stands."""
+
+
 class Goals:
     def __init__(self, session):
         self.session = session
@@ -90,6 +101,14 @@ class Goals:
         if state in ("done", "dropped"):
             self.session.memory.keep("task", f"Goal {number} {state}: {goal['goal']}. {note}", goal["workspace"])
         return goal
+
+    def go_on(self, number):
+        """You said to carry on: it is active again, and Jarvis decides the next step when it is free."""
+        goal = self.update_state(number, "active", "by the user")
+        key = (self.session.mode, goal["number"])
+        if not self.working(goal["number"]) and not any(item[:2] == key for item in self.due):
+            self.due.append((*key, ONWARD.format(number=goal["number"], goal=goal["goal"], done_when=goal["done_when"],
+                                                 notes="\n".join(goal["notes"][-6:]))))
 
     def attach(self, agent, number):
         """This agent's next result counts towards the goal."""

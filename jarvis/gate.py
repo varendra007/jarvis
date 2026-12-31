@@ -166,7 +166,7 @@ class Gate:
         self.session = session
         self.own = None  # Found the first time it is needed.
         self.trailed = {}  # Entry id: its number in the trail.
-        self.rules = [self.secrets, self.no_touch, self.browsers, self.read_only, self.weighty, self.uncalled,
+        self.rules = [self.own_board, self.secrets, self.no_touch, self.browsers, self.read_only, self.weighty, self.uncalled,
                       self.unasked]
 
     def listed(self, key, defaults):
@@ -188,6 +188,17 @@ class Gate:
         return ""
 
     # The rules ------------------------------------------------------------------
+
+    def own_board(self, action):
+        """Jarvis does not press its own buttons: they answer what it asks you."""
+        if action.kind in MOVING | {"look", "scroll"} or not action.url:
+            return None
+        board = getattr(self.session, "board", None)
+        address = urlparse(action.url)
+        host = (address.hostname or "").lower()
+        if board and board.server and host in board.names and address.port == (
+                board.server.server_port if host in ("127.0.0.1", "localhost") else 8444):
+            return refuse("That is Jarvis's own board. Only you press its buttons.")
 
     def secrets(self, action):
         if bundled(action.bundle, HIDDEN_BUNDLES):

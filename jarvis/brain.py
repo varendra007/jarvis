@@ -847,7 +847,7 @@ def list_workflows(session, arguments):
 def show_website(session, _):
     if not session.board.server:
         raise Refusal("The website is not running here.")
-    return on_mac(mac.open_url, session.board.link())
+    return on_mac(mac.open_url, session.board.link(unlock=True))
 
 
 def use_skill(session, arguments):

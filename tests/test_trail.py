@@ -258,7 +258,9 @@ class Website(Kept):
         with mock.patch.object(mac, "open_url") as opened:
             self.session.input("/board")
             self.use("show_website")
-        self.assertEqual([call[0][0] for call in opened.call_args_list], [self.board.link()] * 2)
+        links = [call[0][0] for call in opened.call_args_list]
+        self.assertEqual([link.rsplit(".", 1)[0] for link in links], [self.board.link()] * 2)
+        self.assertEqual(len(set(links)), 2)  # Each carries its own code for the buttons.
 
     def test_sharing_it_with_your_own_devices(self):
         with mock.patch.object(phone, "publish", return_value="https://mac.example.ts.net:8444") as publish:

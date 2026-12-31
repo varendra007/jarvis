@@ -1,10 +1,13 @@
-"""The website that shows everything Jarvis does: what runs now, every piece of work with its steps, and what it cost.
+"""The website: your board of cards, what runs now, every piece of work with its steps, and what it cost.
 
 It is served on this Mac's own address only and shows nothing without its key, which is in the link /board opens.
-It only shows: nothing on it can tell Jarvis to do anything. The one thing it takes is a call to an address of a
-trigger you made (triggers.py), which starts what you set there and nothing else. /board share also offers it to your
-own devices through Tailscale, as the phone page is."""
+Its buttons (controls.py) need more than that key, because agents can read the file the key is in: the link also
+carries a code that works once, and the page trades it for a cookie that only the browser holds. Jarvis keeps no
+more than a fingerprint of it. Nothing on the page can talk to Jarvis. The other thing it takes is a call to an
+address of a trigger you made (triggers.py), which starts what you set there and nothing else. /board share also
+offers it to your own devices through Tailscale, as the phone page is."""
 
+import hashlib
 import hmac
 import json
 import os
@@ -12,11 +15,13 @@ import queue
 import secrets
 import threading
 import time
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import doctor, mac, phone, skills
+from . import controls, doctor, mac, phone, skills
+from .conductor import Refusal
 
 PORT = 47623
 HTTPS_PORT = 8444  # Where Tailscale offers it to your own devices.
@@ -28,6 +33,12 @@ FILES = {"/": ("board.html", "text/html"), "/board.js": ("board.js", "text/javas
 POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
           "manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 BODY = 64 * 1024  # Bytes a trigger's call may carry.
+SESSIONS = "board-sessions.json"  # Fingerprints of the browsers whose buttons work.
+INVITED, KEPT_SIGNED_IN, BROWSERS = 600, 30 * 86400, 20  # Seconds a code works, then the cookie; most browsers.
+
+
+def fingerprint(secret):
+    return hashlib.sha256(secret.encode("utf-8", "replace")).hexdigest()
 
 
 def key_of(home):
@@ -62,6 +73,10 @@ class Board:
         self.key = ""
         self.names = {"127.0.0.1", "localhost"}  # What the page may be asked for as: nothing else gets an answer.
         self.address = ""
+        self.home = None
+        self.codes = {}  # Fingerprint of a code not used yet: when it stops working.
+        self.signed = {}  # Fingerprint of a cookie: when it stops working.
+        self.lock = threading.Lock()
 
     # Serving ---------------------------------------------------------------------
 
@@ -70,6 +85,8 @@ class Board:
             return
         try:
             self.key = key_of(home)
+            self.home = Path(home)
+            self.signed = self.remembered_browsers()
             board = self
 
             class Handler(Page):
@@ -93,8 +110,51 @@ class Board:
             threading.Thread(target=server.shutdown, daemon=True).start()
             server.server_close()
 
-    def link(self, address=""):
-        return f"{address or self.address}/#{self.key}"
+    def link(self, address="", *, unlock=False):
+        """The page's address with its key, and with ``unlock`` a code that makes its buttons work, once."""
+        return f"{address or self.address}/#{self.key}" + (f".{self.invite()}" if unlock else "")
+
+    # Who may press the buttons ------------------------------------------------------
+
+    def invite(self):
+        code, now = secrets.token_urlsafe(18), time.time()
+        with self.lock:
+            self.codes = {known: until for known, until in self.codes.items() if until > now}
+            self.codes[fingerprint(code)] = now + INVITED
+        return code
+
+    def unlock(self, code):
+        """A cookie for this code, or "" when it is wrong, old or used already."""
+        now = time.time()
+        with self.lock:
+            if self.codes.pop(fingerprint(code), 0) <= now:
+                return ""
+            token = secrets.token_urlsafe(32)
+            latest = sorted({**self.signed, fingerprint(token): now + KEPT_SIGNED_IN}.items(), key=lambda item: item[1])
+            self.signed = {known: until for known, until in latest[-BROWSERS:] if until > now}
+            try:
+                path = self.home / SESSIONS
+                with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="ascii") as file:
+                    json.dump(self.signed, file)
+            except OSError:
+                pass  # It then lasts until Jarvis is closed.
+        return token
+
+    def unlocked(self, token):
+        return bool(token) and self.signed.get(fingerprint(token), 0) > time.time()
+
+    def remembered_browsers(self):
+        try:
+            found = json.loads((self.home / SESSIONS).read_text(encoding="ascii"))
+            return {str(key): float(until) for key, until in found.items()}
+        except (OSError, ValueError, TypeError, AttributeError):
+            return {}
+
+    def forget_browsers(self):
+        with self.lock:
+            self.signed, self.codes = {}, {}
+            if self.home:
+                (self.home / SESSIONS).unlink(missing_ok=True)
 
     def command(self, argument, *, open_page):
         """/board, /board link, /board share and /board private."""
@@ -102,7 +162,11 @@ class Board:
         if not self.server:
             session.log("System", "The website is not running here.")
         elif argument == "link":
-            session.log("Jarvis", f"{self.link()}\nWhoever has this link on this Mac can read everything on it.")
+            session.log("Jarvis", f"{self.link(unlock=True)}\nWhoever has this link on this Mac can read everything "
+                        "on it, and the first to open it within ten minutes can press its buttons.")
+        elif argument == "lock":
+            self.forget_browsers()
+            session.log("System", "The website's buttons no longer work in any browser. /board unlocks one again.")
         elif argument == "share":
             session.log("System", "Offering the website to your own devices…")
             session.in_background(self.share)
@@ -112,10 +176,10 @@ class Board:
             self.remember_name("")
             session.log("System", "The website is on this Mac only.")
         elif argument:
-            session.log("System", "Use /board, /board link, /board share or /board private.")
+            session.log("System", "Use /board, /board link, /board share, /board private or /board lock.")
         else:
-            open_page(self.link())
-            session.log("System", f"Opened {self.address}. It shows everything I do, and only here on this Mac.")
+            open_page(self.link(unlock=True))
+            session.log("System", f"Opened {self.address}. It is your board, and only here on this Mac.")
 
     def remember_name(self, name):
         config = self.session.config.read("config.json", {})
@@ -133,12 +197,16 @@ class Board:
         def done():
             self.names.add(name)
             self.remember_name(name)
-            self.session.log("Jarvis", f"On any of your devices with Tailscale on, open:\n{self.link(origin)}\n"
-                                       "Keep that link to yourself. /board private takes it down.")
+            self.session.log("Jarvis", "On any of your devices with Tailscale on, open:\n"
+                             f"{self.link(origin, unlock=True)}\nKeep that link to yourself: the first to open it can "
+                             "press its buttons. /board private takes it down.")
 
         later(done)
 
     # What it shows -----------------------------------------------------------------
+
+    def act(self, name, values):
+        return self.ask(lambda: controls.act(self.session, name, values), timeout=30)
 
     def ask(self, look, timeout=6):
         """Run ``look`` where Jarvis itself runs, and wait for what it finds."""
@@ -156,7 +224,7 @@ class Board:
             raise error
         return found
 
-    def now(self):
+    def now(self, unlocked=False):
         session, now = self.session, time.time()
         waiting = [{"who": session.asker_name(request), "what": getattr(request, "title", "") or "A question"}
                    for request in session.requests]
@@ -167,14 +235,15 @@ class Board:
                 continue
             deeds = session.deeds.running(agent) if agent.role == "worker" else []
             running.append({
-                "id": key, "who": agent.label, "role": agent.role, "engine": agent.engine_key, "workspace": agent.workspace or "",
+                "id": key, "agent": agent.id, "card": session.cards.number_of(agent), "who": agent.label, "role": agent.role, "engine": agent.engine_key, "workspace": agent.workspace or "",
                 "state": session.conductor.state(agent), "doing": self.doing(agent),
                 "steps": [{"what": deed.what[:300], "since": now - deed.began, "background": deed.background} for deed in deeds[-4:]],
                 "context": agent.context})
-        idle = [{"who": agent.label, "role": agent.role, "engine": agent.engine_key, "workspace": agent.workspace or "",
+        idle = [{"agent": agent.id, "who": agent.label, "role": agent.role, "engine": agent.engine_key, "workspace": agent.workspace or "",
                  "state": session.conductor.state(agent)}
                 for agent in session.fleet if agent.role in {"brain", "solo", "worker"} and agent.id not in session.trail.open]
         return {"changed": session.trail.changed, "mode": session.mode, "at": now, "waiting": waiting, "running": running,
+                "request": controls.waiting(session, unlocked), "unlocked": unlocked, "board": session.cards.summary(),
                 "idle": idle, "queued": sum(len(agent.pending_prompts) for agent in session.fleet),
                 "links": {"browser": session.browser.connected(), "phone": session.phone.connected,
                           "microphone": bool(session.mic), "voice": bool(session.voice)},
@@ -188,15 +257,39 @@ class Board:
         job = self.session.progress.jobs.get(agent.id)
         return self.session.progress.doing(job) if job else ""
 
+    # The board -----------------------------------------------------------------------
+
+    def cards(self):
+        session = self.session
+        shown = []
+        for card in session.cards.all():
+            agent = session.cards.agent_of(card["number"])
+            shown.append({**{name: card[name] for name in (
+                "number", "title", "workspace", "state", "priority", "after", "created", "updated", "finished", "why")},
+                "doing": session.cards.doing(card), "agent": agent.label if agent else "",
+                "attempts": len(card["runs"])})
+        return {"cards": shown, "settings": controls.settings(session)}
+
+    def card(self, number):
+        session = self.session
+        found = session.cards.get(number)
+        if not found:
+            return None
+        agent = session.cards.agent_of(found["number"])
+        review = found["state"] == "review"
+        return {**found, "doing": session.cards.doing(found), "live": agent.label if agent else "",
+                "agent_id": agent.id if agent else 0, "working": bool(agent) and session.cards.working(agent),
+                "copy": review and bool(found["agent"])}
+
     def plans(self):
         """What will happen, or goes on over days: goals, schedules, triggers, workflows and your tasks."""
         session = self.session
         return {
             "goals": [{**goal, "notes": goal["notes"][-6:], "working": session.goals.working(goal["number"])}
                       for goal in reversed(session.goals.all())][:40],
-            "schedule": [{"what": item["what"], "action": item["action"], "due": item["due"], "repeat": item["repeat"],
+            "schedule": [{"number": str(item["id"]), "what": item["what"], "action": item["action"], "due": item["due"], "repeat": item["repeat"],
                           "after": item["after"]} for item in sorted(session.schedule.items(), key=lambda item: item["due"] or 0)],
-            "triggers": [{"what": item["what"], "when": session.triggers.when(item), "action": item["action"], "once": item["once"]}
+            "triggers": [{"number": f"w{item['id']}", "what": item["what"], "when": session.triggers.when(item), "action": item["action"], "once": item["once"]}
                          for item in session.triggers.items()],
             "workflows": session.workflows.shown(),
             "tasks": session.memory.tasks()[-60:]}
@@ -212,11 +305,19 @@ class Board:
         found, _used = self.session.recollect(words, 6000, limit=14)
         return {"found": found}
 
-    def answer(self, path, values):
+    def answer(self, path, values, unlocked=False):
         trail = self.session.trail
         words = values.get("words", "")[:200]
         if path == "/api/now":
-            return self.ask(self.now)
+            return self.ask(lambda: self.now(unlocked))
+        if path == "/api/board":
+            return self.ask(self.cards)
+        if path.startswith("/api/card/"):
+            card = self.ask(lambda: self.card(path[len("/api/card/"):]))
+            if card:
+                card["runs"] = [{**run, "events": trail.work(run["id"])["events"][-200:]}
+                                for run in trail.some(card["runs"][-12:])]
+            return card
         if path == "/api/works":
             return {"works": trail.works(state=values.get("state", ""), kind=values.get("kind", ""), words=words,
                                          workspace=values.get("workspace", ""), before=number(values, "before"),
@@ -250,12 +351,13 @@ class Page(BaseHTTPRequestHandler):
     def log_message(self, *_arguments):
         pass
 
-    def reply(self, status, body=b"", kind="application/json", *, head=False):
+    def reply(self, status, body=b"", kind="application/json", *, head=False, cookie=""):
         self.send_response(status)
         for name, value in (("Content-Type", kind + ("; charset=utf-8" if not kind.startswith("image/") else "")),
                             ("Content-Length", str(len(body))), ("Content-Security-Policy", POLICY),
                             ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"),
-                            ("Cache-Control", "no-cache" if not kind.endswith("json") else "no-store")):
+                            ("Cache-Control", "no-cache" if not kind.endswith("json") else "no-store"),
+                            *((("Set-Cookie", cookie),) if cookie else ())):
             self.send_header(name, value)
         self.end_headers()
         if not head:
@@ -264,6 +366,20 @@ class Page(BaseHTTPRequestHandler):
     def ours(self):
         """Another site can point its own name at this Mac's address. Such a page gets nothing."""
         return (self.headers.get("Host") or "").rsplit(":", 1)[0].lower() in self.board.names
+
+    def keyed(self):
+        given = (self.headers.get("Authorization") or "").removeprefix("Bearer ")
+        return hmac.compare_digest(given.encode("utf-8", "replace"), self.board.key.encode())
+
+    def cookie_name(self):
+        return f"jarvis_board_{self.server.server_port}"
+
+    def token(self):
+        try:
+            found = SimpleCookie(self.headers.get("Cookie") or "").get(self.cookie_name())
+        except CookieError:
+            return ""
+        return found.value if found else ""
 
     def do_HEAD(self):
         self.do_GET(head=True)
@@ -278,11 +394,11 @@ class Page(BaseHTTPRequestHandler):
                 return self.reply(200, (WEB / name).read_bytes(), kind, head=head)
             except OSError:
                 return self.reply(404, head=head)
-        given = (self.headers.get("Authorization") or "").removeprefix("Bearer ")
-        if not hmac.compare_digest(given.encode("utf-8", "replace"), self.board.key.encode()):
+        if not self.keyed():
             return self.reply(401, b'{"error": "The key is missing or wrong. Open the page with /board."}', head=head)
         try:
-            found = self.board.answer(address.path, {name: values[-1] for name, values in parse_qs(address.query).items()})
+            found = self.board.answer(address.path, {name: values[-1] for name, values in parse_qs(address.query).items()},
+                                      self.board.unlocked(self.token()))
         except queue.Empty:
             return self.reply(503, b'{"error": "Jarvis is busy. Trying again."}', head=head)
         except Exception as error:
@@ -291,8 +407,41 @@ class Page(BaseHTTPRequestHandler):
             return self.reply(404, b'{"error": "There is no such thing."}', head=head)
         return self.reply(200, json.dumps(found, ensure_ascii=False).encode("utf-8", "replace"), head=head)
 
+    def button(self, path, body):
+        """A press on the page: unlocking it, or one of its buttons."""
+        origin = self.headers.get("Origin")
+        if origin and urlsplit(origin).netloc.lower() != (self.headers.get("Host") or "").lower():
+            return self.reply(403, b'{"error": "Not from here."}')
+        if not self.keyed():
+            return self.reply(401, b'{"error": "The key is missing or wrong. Open the page with /board."}')
+        if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
+            return self.reply(415, b'{"error": "That is not how this is asked."}')
+        try:
+            values = json.loads(body or b"{}")
+            assert isinstance(values, dict)
+        except (ValueError, AssertionError):
+            return self.reply(400, b'{"error": "That could not be read."}')
+        if path == "/api/unlock":
+            token = self.board.unlock(str(values.get("code", "")))
+            if not token:
+                return self.reply(403, b'{"error": "That code is used or old. Say \\u201cshow me your website\\u201d again."}')
+            secure = "" if (self.headers.get("Host") or "").startswith(("127.0.0.1", "localhost")) else "; Secure"
+            return self.reply(200, b"{}", cookie=f"{self.cookie_name()}={token}; Path=/api; HttpOnly; SameSite=Strict; "
+                                                 f"Max-Age={KEPT_SIGNED_IN}{secure}")
+        if not self.board.unlocked(self.token()):
+            return self.reply(403, b'{"error": "The buttons are locked here. Say \\u201cshow me your website\\u201d."}')
+        try:
+            found, status = self.board.act(str(values.pop("do", "")), values), 200
+        except queue.Empty:
+            found, status = {"error": "Jarvis is busy. Look again in a moment."}, 503
+        except Refusal as refusal:
+            found, status = {"error": str(refusal)}, 409
+        except Exception as error:
+            found, status = {"error": str(error)}, 500
+        return self.reply(status, json.dumps(found, ensure_ascii=False).encode("utf-8", "replace"))
+
     def do_POST(self):
-        """Only the address of a trigger takes anything. A browser on another site cannot know one."""
+        """The buttons, and the address of a trigger. A browser on another site can use neither."""
         path = urlsplit(self.path).path
         length = self.headers.get("Content-Length") or "0"
         length = int(length) if length.isdigit() else BODY + 1
@@ -300,6 +449,8 @@ class Page(BaseHTTPRequestHandler):
             self.close_connection = True
             return self.reply(413)
         body = self.rfile.read(length)
+        if self.ours() and path in ("/api/act", "/api/unlock"):
+            return self.button(path, body)
         if not self.ours() or not path.startswith("/hook/"):
             return self.reply(404)
         secret = path[len("/hook/"):]
