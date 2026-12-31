@@ -50,11 +50,22 @@ class BrainSession(unittest.TestCase):
 
     def test_the_brain_is_limited_to_jarvis_tools(self):
         argv = self.brain.engine.arguments()
-        self.assertEqual(argv[argv.index("--tools") + 1], "Read,AskUserQuestion")
+        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob,AskUserQuestion")
         self.assertEqual(argv[argv.index("--setting-sources") + 1], "")
         self.assertIn("--strict-mcp-config", argv)
         self.assertIn("--allowedTools=mcp__jarvis", argv)
         self.assertNotIn(self.session.brain.bridge.token, " ".join(argv))
+
+    def test_a_check_reads_at_once_and_does_nothing_else(self):
+        (self.project / "notes.txt").write_text("the answer is 42\n")
+        text, error = self.call("run_check", workspace=str(self.project), command="grep answer notes.txt")
+        self.assertEqual((text, error), ("the answer is 42", False))
+        for command in ("rm notes.txt", "echo x > notes.txt", "python3 notes.txt", "curl https://example.com",
+                        "cat .env", "cat ~/.ssh/id_rsa", "gh pr list"):
+            text, error = self.call("run_check", workspace=str(self.project), command=command)
+            self.assertTrue(error, command)
+        self.assertEqual((self.project / "notes.txt").read_text(), "the answer is 42\n")
+        self.assertFalse(self.session.fleet.workers())
 
     def test_a_wrong_token_does_nothing(self):
         reply = self.request(token="guess", method="call", name="spawn_agent",

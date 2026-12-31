@@ -13,7 +13,7 @@ from .engines import Questions
 HELP = ("/spawn <workspace> <task> [--codex] [--pair|--review|--solo] · /focus <name> · /stop <name|all> · /agents · Tab switches agent\n"
         "/fork <name> [task] · /resume [name] · /merge <name> · /discard <name>\n"
         "/workspaces · /workspace add <name> [path] · /workspace remove <name> · /projects [folder]\n"
-        "/mode <name> · /remember <fact> · /tasks [add <task> | done <number>]\n"
+        "/mode <name> · /remember <fact> · /memory [words] · /tasks [add <task> | done <number>]\n"
         "/brief · /quiet · /thoughts · /usage · /workspace test <name> <command>\n"
         "/heard, or “did you hear me?”, lists what Jarvis heard and did with it\n"
         "“What did I approve today?” lists what you allowed and refused, kept for a week\n"
@@ -414,6 +414,21 @@ def remember(session, arguments):
     session.log("System", "Saved.")
 
 
+def memory(session, arguments):
+    """Where long-term memory is and how much it holds, or what it holds on something."""
+    vault = session.vault
+    if not vault:
+        session.log("Jarvis", "Long-term memory is off.")
+    elif arguments:
+        session.log("Jarvis", session.recollect(" ".join(arguments), 4000, limit=10)[0] or "Nothing found.")
+    else:
+        kind = {"letters": "by words and spelling", "apple": "by words and meaning (Apple)"}.get(
+            vault.embedder.name, f"by words and meaning ({vault.embedder.name})") if vault.embedder else "getting ready"
+        session.log("Jarvis", f"{vault.size()} entries in {vault.root}, searched {kind}. Put files in its notes folder "
+                              "for me to learn, and edit profile.md to tell me who you are."
+                              + (f"\nLast problem: {vault.problem}" if vault.problem else ""))
+
+
 def tasks(session, arguments):
     if len(arguments) > 1 and arguments[0] == "add":
         session.memory.add_task(" ".join(arguments[1:]))
@@ -465,7 +480,7 @@ def thoughts(session, arguments):
 
 COMMANDS = {
     "/undo": undo, "/check": check, "/usage": usage, "/measures": measures, "/actions": actions, "/schedule": schedule, "/hands": hands, "/brief": brief, "/quiet": quiet, "/thoughts": thoughts, "/heard": heard_list,
-    "/mode": mode, "/remember": remember, "/tasks": tasks,
+    "/mode": mode, "/remember": remember, "/memory": memory, "/tasks": tasks,
     "/spawn": spawn, "/focus": focus, "/stop": stop, "/agents": agents, "/status": agents,
     "/fork": fork, "/resume": resume, "/merge": merge, "/discard": discard,
     "/workspace": workspace, "/workspaces": workspace, "/projects": projects_folder, "/phone": phone,

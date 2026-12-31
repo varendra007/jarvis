@@ -145,13 +145,13 @@ class Summing(Base):
         summary, = self.summaries()
         branch = run(self.where, "branch", "--show-current").strip()
         self.assertTrue(summary.startswith("Fixed the value."), summary)
-        for part in (f"In {self.where.name}, on {branch}: 1 file changed (+1 −1).", "It took about a minute.", "· app.py +1 −1",
+        for part in (f"In {self.where.name}, on {branch}: 1 file changed (+1 −1).", "It took a few seconds.", "· app.py +1 −1",
                      "Checked: unit tests: 12 passed", "Nothing is committed yet."):
             self.assertIn(part, summary)
         self.assertNotIn("Still open", summary)
         self.assertEqual(summary.count("Checked:"), 1)
         self.assertNotIn("Fixed the value.", self.summaries(agent)[0])  # Its reply is just above.
-        self.assertIn("✓ Done in about a minute", [row[0] for row in self.log.card(self.log.shown(), 12)])
+        self.assertIn("✓ Done in a few seconds", [row[0] for row in self.log.card(self.log.shown(), 12)])
 
     def test_an_answer_that_changed_nothing_has_no_summary(self):
         self.end(self.begin("what is this?"), "It is an app.")

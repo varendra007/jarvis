@@ -48,6 +48,8 @@ def activity(item):
 
 
 def lasting(seconds):
+    if seconds < 50:  # A small job must not sound like a long one.
+        return "a few seconds" if seconds < 8 else f"about {max(10, round(seconds / 10) * 10)} seconds"
     minutes = round(seconds / 60)
     return "about a minute" if minutes <= 1 else f"about {minutes} minutes"
 

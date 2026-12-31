@@ -26,6 +26,7 @@ def arguments(**overrides):
 class FakeSession(Session):
     """Engines are real protocol objects with their transport replaced by a list."""
 
+    settled = False  # Tests index memory themselves.
     pause = 0  # Lines follow one another at once unless a test is about the pause.
 
     def speech_pause(self):

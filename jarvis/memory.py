@@ -109,6 +109,12 @@ class Store:
 
 
 class Memory(Store):
+    archive = None  # Set by the session: called with (kind, text, project) to keep it for good; see vault.py.
+
+    def keep(self, kind, text, project=""):
+        if self.archive:
+            self.archive(kind, text, project)
+
     def sessions(self):
         return self.read("sessions.json", [])
 
@@ -147,6 +153,7 @@ class Memory(Store):
     def remember(self, text, workspace=""):
         name = self.notes_file(workspace)
         self.write(name, self.read(name, "") + f"- {' '.join(text.split())} ({stamp()})\n")
+        self.keep("fact", text, workspace)
 
     def notes(self, workspace=""):
         return self.read(self.notes_file(workspace), "")
@@ -163,6 +170,7 @@ class Memory(Store):
         everything.append({"number": number, "text": " ".join(text.split()), "workspace": workspace,
                            "done": False, "created": stamp()})
         self.write("tasks.json", everything)
+        self.keep("task", text, workspace)
         return number
 
     def finish_task(self, which):
@@ -175,6 +183,7 @@ class Memory(Store):
             return None
         matches[0]["done"] = True
         self.write("tasks.json", everything)
+        self.keep("task", "Done: " + matches[0]["text"], matches[0]["workspace"])
         return matches[0]["text"]
 
     # What you allowed and refused ------------------------------------------------
@@ -198,6 +207,7 @@ class Memory(Store):
         lines = self.read(name, "").splitlines()[-39:]
         lines.append(f"- [{stamp()}] {agent}: {board_entry(summary, report)}")
         self.write(name, "\n".join(lines) + "\n")
+        self.keep("report", f"{agent}: {report or summary}", workspace)
 
     def board(self, workspace, limit=8):
         lines = self.read(f"projects/{slug(workspace)}/board.md", "").splitlines()
@@ -207,6 +217,7 @@ class Memory(Store):
         entries = self.read("journal.json", [])
         entries.append(f"[{stamp()}] {' '.join(text.split())[:400]}")
         self.write("journal.json", entries[-JOURNAL_LIMIT:])
+        self.keep("event", text)
 
     def recent(self, limit=8):
         return self.read("journal.json", [])[-limit:]
@@ -229,8 +240,8 @@ class Memory(Store):
             lines = [line for line in lines if wanted & set(re.findall(r"[a-z0-9]{3,}", line.lower()))]
         return lines[-limit:]
 
-    def briefing_for(self, workspace):
-        """What a new agent should know about its project."""
+    def briefing_for(self, workspace, recalled=""):
+        """What a new agent should know about its project, with what the vault holds on its task."""
         parts = []
         if self.notes():
             parts.append("User preferences:\n" + self.notes()[-NOTE_LIMIT:])
@@ -241,6 +252,8 @@ class Memory(Store):
             parts.append("Open tasks:\n" + "\n".join(f"- {task['text']}" for task in tasks[-15:]))
         if workspace and self.board(workspace):
             parts.append("Reports from earlier agents on this project:\n" + self.board(workspace))
+        if recalled:
+            parts.append("From long-term memory, because it looks related to the task:\n" + recalled)
         if not parts:
             return ""
         return ("Background from Jarvis, the user's assistant. It records earlier work and may be out of date; "

@@ -97,7 +97,8 @@ def in_work_folder(session):
     root = default_folder(session)
     if private(root):
         return []
-    return [path for path in (child.resolve() for child in children(root)) if not too_much(path)]
+    own = session.vault_folder().resolve()  # Jarvis's memory lives here too, and is nobody's project.
+    return [path for path in (child.resolve() for child in children(root)) if path != own and not too_much(path)]
 
 
 def from_source(session):

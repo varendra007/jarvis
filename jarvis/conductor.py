@@ -149,7 +149,9 @@ class Conductor:
         agent = Agent(engine, cwd, role="worker", name=name,
                       workspace=workspace or self.workspaces.name_for(directory))
         agent.worktree = worktree
-        agent.options = Options(session_id=str(uuid4()) if engine == "claude" else "", effort=effort)
+        agent.asked_effort = effort
+        agent.options = Options(session_id=str(uuid4()) if engine == "claude" else "",
+                                effort=effort or (task and self.session.effort_for(task, "worker")) or "")
         kind = self.pairing(pair)
         if not (task and kind):
             return self.start(agent, task)
@@ -223,8 +225,9 @@ class Conductor:
         fresh.worktree = agent.worktree
         if agent.worktree:
             fresh.record = agent.record  # The copy stays with one record.
+        fresh.asked_effort = effort if effort in EFFORTS else ""
         fresh.options = Options(session_id=str(uuid4()) if agent.engine_key == "claude" else "",
-                                effort=effort if effort in EFFORTS else "")
+                                effort=fresh.asked_effort or self.session.effort_for(task, "worker"))
         focused = agent is self.fleet.focused
         self.session.remove_requests(agent)
         self.session.progress.drop(agent)
@@ -240,7 +243,8 @@ class Conductor:
 
     def start(self, agent, task):
         agent.mode = self.session.mode
-        agent.options.instructions = "\n\n".join(filter(None, (HANDOFF, self.memory.briefing_for(agent.workspace))))
+        agent.options.instructions = "\n\n".join(filter(None, (HANDOFF, self.memory.briefing_for(
+            agent.workspace, self.session.background_for(task or agent.task, agent.workspace)))))
         agent.options.env = self.session.engine_environment(agent.engine_key)
         agent.options.compact_at = self.session.compact_at(agent.role)
         agent.task = task or agent.task

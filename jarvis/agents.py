@@ -29,6 +29,8 @@ class Agent:
         self.mode = ""
         self.task = ""
         self.options = None
+        self.asked = ""  # Your last request, until it is kept with its answer.
+        self.asked_effort = ""  # Named for the next request, over what its words suggest.
         self.session_id = ""
         self.record = uuid4().hex  # Key of the saved record used to resume or merge.
         self.worktree = None  # workspaces.Worktree when the agent has its own copy.

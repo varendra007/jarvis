@@ -45,7 +45,8 @@ class Bridge:
         self.server.bind(self.path)
         os.chmod(self.path, 0o600)
         self.server.listen(8)
-        threading.Thread(target=self._accept, daemon=True).start()
+        self.accepting = threading.Thread(target=self._accept, daemon=True)
+        self.accepting.start()
 
     def config(self):
         """Write the MCP configuration for the brain. The token stays out of the process list."""
@@ -64,6 +65,9 @@ class Bridge:
             try:
                 connection, _ = self.server.accept()
             except OSError:
+                return
+            if self.closed:
+                connection.close()
                 return
             threading.Thread(target=self._serve, args=(connection,), daemon=True).start()
 
@@ -101,6 +105,11 @@ class Bridge:
         self.closed = True
         for call in list(self.waiting):
             call.reply("Jarvis is shutting down.", error=True)
+        # Let the thread leave accept() first: a socket closed under it can have its number taken by the next one.
+        with suppress(OSError), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as wake:
+            wake.settimeout(1)
+            wake.connect(self.path)
+        self.accepting.join(timeout=1)
         with suppress(OSError):
             self.server.close()
         shutil.rmtree(str(self.folder), ignore_errors=True)

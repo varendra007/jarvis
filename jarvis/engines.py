@@ -583,6 +583,7 @@ class Claude(Engine):
         self.session = ""
         self.streamed = {}
         self.turn_text = []
+        self.effort = self.options.effort  # What the running process was last told.
 
     def control(self, subtype, **fields):
         key = f"jarvis-{next(self.ids)}"
@@ -637,6 +638,10 @@ class Claude(Engine):
     def prompt(self, text):
         self.streamed.clear()
         self.turn_text.clear()
+        if self.options.effort and self.options.effort != self.effort:
+            # Changed on the running process: no restart, and the cached conversation is kept.
+            self.effort = self.options.effort
+            self.control("apply_flag_settings", settings={"effortLevel": self.effort})
         self.send({"type": "user", "session_id": "", "parent_tool_use_id": None,
                    "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
 

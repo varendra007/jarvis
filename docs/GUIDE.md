@@ -32,7 +32,7 @@ The demo runs locally with simulated engine events. For a live session, run `cla
 
 By default you talk to Jarvis itself: a Claude Code session that directs your agents. Say what you want, for example **start two agents in webshop, one to fix the tests and one to write docs**. It asks when it isn't sure which project or goal you mean, and it continues its last conversation when you restart.
 
-The brain cannot run commands or edit files. It has Jarvis's own tools for starting, checking, forking and closing agents, plus `Read` and questions to you. It runs without your Claude Code settings, hooks or connectors. It reaches [connected services](#connected-services) by asking a session of their own. Each request to it uses your Claude usage, as does every agent; `--brain-model` picks a model for it.
+The brain cannot change files or run code. It has Jarvis's own tools for starting, checking, forking and closing agents, plus `Read`, `Grep`, `Glob` and questions to you. To answer something like **what branch is webshop on** at once, without starting an agent, it can run a single command that only reads; commands that write, run code, use the network or may show keys are refused. It runs without your Claude Code settings, hooks or connectors. It reaches [connected services](#connected-services) by asking a session of their own. Each request to it uses your Claude usage, as does every agent; `--brain-model` picks a model for it; see [Tokens](#tokens) for the default.
 
 To talk to a single engine as before, use `--engine codex`, `--engine claude` or `--picker`, or `/engine` while running. Without Claude Code installed, Jarvis opens the picker.
 
@@ -84,7 +84,7 @@ Files are those that changed in the folder since the request began, so edits you
 
 ### Two models on one job
 
-On substantial work, such as a design decision, a risky change or a hard bug, a second model joins: Codex when Claude leads, Claude when Codex does. Each forms its own view, the second challenges the plan (at most twice), the lead builds, and the second reviews the change once. You hear and see only one job. What you say meanwhile is passed to the lead at its next step, and stopping the work stops both.
+Most work is done by one agent, which is quickest. On a design decision, a risky change or a hard bug, a second model joins: Codex when Claude leads, Claude when Codex does. Each forms its own view, the second challenges the plan (at most twice), the lead builds, and the second reviews the change once. You hear and see only one job. What you say meanwhile is passed to the lead at its next step, and stopping the work stops both.
 
 An agent can also ask for an opinion in the middle of its work, up to three times: a colleague from the other engine, which only reads, or another running agent whose name it was given. It goes on when the answer comes, or after ten minutes without one. The exchange is in that agent’s conversation.
 
@@ -97,9 +97,11 @@ An agent can also ask for an opinion in the middle of its work, up to three time
 
 ### Tokens
 
-A long conversation is read again at every step, so Jarvis keeps them short. Agents compact at about 150,000 tokens and the brain at 100,000 (`"compact_at": {"worker": 150000, "brain": 100000}`; `0` leaves the CLI's own limit; Claude takes nothing under 100,000). The brain starts a new conversation after a day idle (`"brain_fresh_hours": 24`) or when the saved one is over its limit, carrying its notes and the last three exchanges, and each request tells it only what changed. Unrelated work sent to a running agent starts that agent's conversation afresh. `/usage` shows each agent's context and tokens for this run; the short one-shot calls are not counted. It also shows how much of your Claude and Codex plan windows is used, when they report it: ask **how much of my plan is left**. From 80% Jarvis warns you before starting more work.
+A long conversation is read again at every step, so Jarvis keeps them short. Agents compact at about 150,000 tokens and the brain at 100,000 (`"compact_at": {"worker": 150000, "brain": 100000}`; `0` leaves the CLI's own limit; Claude takes nothing under 100,000). The brain starts a new conversation after a day idle (`"brain_fresh_hours": 24`) or when the saved one is over 50,000 tokens, since [long-term memory](#long-term-memory) holds what was said, carrying its notes and the last three exchanges, and each request tells it only what changed. Unrelated work sent to a running agent starts that agent's conversation afresh. `/usage` shows each agent's context and tokens for this run; the short one-shot calls are not counted. It also shows how much of your Claude and Codex plan windows is used, when they report it: ask **how much of my plan is left**. From 80% Jarvis warns you before starting more work.
 
-The brain gives an agent low effort for a lookup or a small mechanical change and high effort for hard debugging, design or security, and otherwise leaves the CLI's default. Set `"reviewer_effort"` to `"low"`, `"medium"` or `"high"` in `~/.jarvis/config.json` for the second model. `/measures` lists what recent jobs took: time and tokens for each step, how the review came out and whether you seemed to correct it.
+**Model.** Jarvis and every Claude agent use the latest Sonnet, whatever your account's default is. Set `"model"` in `~/.jarvis/config.json` to another name, or to `""` for your account's default. Codex keeps its own.
+
+**Effort.** Each request gets low, medium or high effort from its own words: low for a question or a small mechanical step, high for debugging, design, security and other hard work, and medium between. Choosing uses no tokens, and the level changes on the running conversation without losing what is cached. Say **think hard about this** for high, or set `"effort"` to `"low"`, `"medium"` or `"high"` to fix it, or `""` to leave it to the CLI. Set `"reviewer_effort"` to `"low"`, `"medium"` or `"high"` in `~/.jarvis/config.json` for the second model. `/measures` lists what recent jobs took: time and tokens for each step, how the review came out and whether you seemed to correct it.
 
 ## Hearing what was done
 
@@ -231,6 +233,23 @@ New findings go to a separate one-shot Claude call with every tool switched off.
 
 Jarvis keeps preferences, project notes, tasks, agent reports and a journal as plain files under `~/.jarvis` (`JARVIS_HOME` moves it). Tell it to remember something, or use `/remember` and `/tasks`; ask **what was I doing** to look back. A new agent starts with the notes, open tasks and recent reports for its project, and **relay Atlas's findings to Nova** passes one report to another.
 
+### Long-term memory
+
+Everything you and Jarvis say to each other, and every fact, task, agent report and research answer, is also kept for good in `~/Projects/Jarvis-Memory/<mode>` (your projects folder, so it moves with `"projects_folder"`; `"memory_folder"` names another place, and `false` switches this off). It is never trimmed or deleted by Jarvis, and it ignores itself in git.
+
+| In that folder | What |
+|---|---|
+| `profile.md` | Who you are. Jarvis adds to it, and you can edit it. Its newest 1,500 characters open every conversation |
+| `notes/` | Put your own files here and Jarvis learns them: `.md`, `.txt`, `.csv`, `.json`, `.yaml`, and on a Mac `.docx`, `.rtf`, `.html`. Not PDF. Edits are picked up within a minute |
+| `log/` | One file a day of what was said and done, only ever added to |
+| `.index/` | For searching. Made again from the rest if you delete it |
+
+**Remembering everything is not repeating everything.** Each request is searched for on your Mac, without a model. Only entries that match go with it, at most about 220 tokens, or 600 when you point back (**what did we decide about…**), and each only once in a conversation. Small talk brings nothing. An agent gets what bears on its task, never your conversations. The brain can search further itself with `recall`, and so can you with `/memory <words>`; `/memory` alone says where it is and how it is searched.
+
+Entries are found by their words (SQLite's BM25) and by vectors, and the two rankings are merged. Vectors come from the first of these that works, always on your machine: an embedding model in [Ollama](https://ollama.com) if it is running (best; `ollama pull nomic-embed-text`), Apple's sentence embedding, or letter patterns, which forgive misheard words but know nothing of meaning. `"embeddings"` in `config.json` picks one: `"ollama"`, `"ollama:<model>"`, `"apple"` or `"letters"`.
+
+What looks like a key or password is hidden before it is saved. Answers from mail, connected services and web pages in your browser are not kept. The files are readable only by your user but not encrypted, and what is recalled goes to Claude or Codex with the request.
+
 **Switch to work mode** (or `/mode work`, `--mode work`) changes workspaces, memory, the brain's conversation and the voice. Running agents carry on. To give a mode its own voice or account, edit `~/.jarvis/config.json`:
 
 ```json
@@ -245,7 +264,7 @@ Say **stay with me** (or type **/talk**) to keep talking without the wake words.
 
 Jarvis says one thing at a time, on the Mac and on the phone: a question goes to the head of the line and waits for the sentence being said to end. Only you cut it off. To stop a reply early, say **Jarvis, stop**, or **Hey Jarvis** followed by what you want instead; **Esc** and **F4** still work. While it talks, Jarvis listens only for phrases with its name, with macOS echo cancellation, on your Mac, and never through a sentence of its own that says the name. Approvals and questions are not answered during playback. This needs macOS 26. Start with `--no-voice-interrupt`, or set `"voice_interrupt": false` in `~/.jarvis/config.json`, to close the microphone during playback as before, which also gives Bluetooth headsets their better playback quality. While the engine is working silently, say **Jarvis cancel** to interrupt it.
 
-Between one thing and the next, and after you finish speaking, Jarvis waits a second; the sentences of one answer follow on without it. A short sentence of yours counts as finished after 1.2 seconds of silence, and longer talk or an answer to an approval after 2. It also waits for as long as it hears you talking, so talk or noise that never lets up near the microphone keeps it quiet; the words are still on screen. A spoken **yes** does not count for a question that is still waiting its turn, was skipped, cut off part way or could not be played. You can still type the answer or tap it. The phone also says nothing while you are talking into it, or while the Mac is still making out what you said. **Stop** never waits, and drops the news that was waiting to be said. Set `"speech_pause_seconds"` in `~/.jarvis/config.json` to change the pause (up to 10; `0` removes it).
+Between one thing and the next, and after you finish speaking, Jarvis waits a moment (0.4 seconds); the sentences of one answer follow on without it. Up to about five seconds of talk counts as finished after 1.2 seconds of silence, and longer talk or an answer to an approval after 2. It also waits for as long as it hears you talking, so talk or noise that never lets up near the microphone keeps it quiet; the words are still on screen. A spoken **yes** does not count for a question that is still waiting its turn, was skipped, cut off part way or could not be played. You can still type the answer or tap it. The phone also says nothing while you are talking into it, or while the Mac is still making out what you said. **Stop** never waits, and drops the news that was waiting to be said. Set `"speech_pause_seconds"` in `~/.jarvis/config.json` to change the pause (up to 10; `0` removes it).
 
 Jarvis's own replies are said sentence by sentence as they are written. An agent, by default, writes its full reply to the terminal and gives Jarvis a short conversational summary to read aloud when the turn finishes. While it works, Jarvis also reads the opening of each progress note from the conversation on screen. The microphone pauses while it talks, and **Esc** silences the rest of that turn. Type `/voice verbose` to hear the full prose as it streams, or `/voice summary` to switch back. You can also launch with `--voice-replies verbose`. Verbose mode points you to the terminal for code blocks.
 

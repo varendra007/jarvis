@@ -3,13 +3,14 @@
 import queue
 import re
 import shutil
+import sqlite3
 import threading
 import time
 import unicodedata
 from collections import deque
 from pathlib import Path
 
-from . import audio, commands, consent, guard, handsfree, mac, projects
+from . import audio, commands, consent, effort, guard, handsfree, mac, projects
 from .agents import Agent, Fleet
 from .brain import Brain, with_rules
 from .briefing import LONGEST, Briefings, from_report, headline, pieces
@@ -35,6 +36,7 @@ from .talks import Question, Talks
 from .undo import Undo
 from .usage import Ledger
 from .worklog import Worklog
+from .vault import FOR_AGENTS, Vault
 from .workspaces import Workspaces
 
 
@@ -44,6 +46,7 @@ MUSIC_SWITCH = re.compile(
     r"(?:turn|switch) (?P<before>off|on) (?:the )?music offer)")
 # Left alone, a conversation grows to hundreds of thousands of tokens, all read again at every step.
 COMPACT_AT = {"brain": 100_000, "worker": 150_000}
+DEFAULT_MODEL = "sonnet"  # The CLI's name for the latest Sonnet.
 # A reply that says the name, or something like it, is never listened through.
 SAYS_NAME = re.compile(r"\b(?:jarv|jerv|javi|java)", re.I)
 # How the recognizer writes "Javis", "Javas" and "Javi"; only a name right after a greeting counts.
@@ -57,7 +60,7 @@ STOP = {"jarvis stop", "jarvis pause", "hey jarvis stop", "hey jarvis pause"}
 CONVERSE = {"stay with me", "keep listening", "conversation mode", "let s talk", "lets talk"}
 CONVERSED = {"that s all", "that is all", "that s it for now", "stop listening", "go to sleep", "end conversation"}
 CONVERSATION_MINUTES = 5  # Quiet minutes after which it ends; "conversation_minutes" in config.json.
-SPEECH_PAUSE = 1.0  # Seconds of quiet before the next thing is said; "speech_pause_seconds" in config.json.
+SPEECH_PAUSE = 0.4  # Seconds of quiet before the next thing is said; "speech_pause_seconds" in config.json.
 HEARD_FOR = 4.0  # How long one report from the microphone counts as you still talking.
 CLEAR = 0.72  # Confidence from which words are taken as heard.
 PLAUSIBLE = 0.5  # From here Jarvis is given them marked as unclear, and works out what you meant.
@@ -217,6 +220,7 @@ def focused_field(name):
 
 
 class Session:
+    settled = True  # Whether memory is indexed in the background. Tests do it themselves.
     engine = focused_field("engine")
     ready = focused_field("ready")
     busy = focused_field("busy")
@@ -271,6 +275,7 @@ class Session:
         self.mode = getattr(args, "mode", "") or self.config.read("config.json", {}).get("mode", "home")
         self.next_mode = ""
         self.memories = {}
+        self.vaults = {}  # By mode: a vault.Vault, or None when it cannot be used.
         self.default_voice = getattr(args, "voice", "auto")
         self.open_memory()
         self.listening = False
@@ -360,8 +365,62 @@ class Session:
 
     def memory_for(self, mode):
         if mode not in self.memories:
-            self.memories[mode] = Memory(Path(self.saved_to) / "modes" / mode if self.saved_to else None)
+            memory = self.memories[mode] = Memory(Path(self.saved_to) / "modes" / mode if self.saved_to else None)
+            vault = self.vault_for(mode)
+            if vault:
+                memory.archive = lambda kind, text, project="": self.archive(kind, text, project, mode=mode)
         return self.memories[mode]
+
+    def vault_folder(self):
+        """Where everything is kept for good: in your projects folder, unless ``memory_folder`` names another."""
+        chosen = self.config.read("config.json", {}).get("memory_folder")
+        if isinstance(chosen, str) and chosen:
+            return projects.configured(chosen)
+        if Path(self.saved_to) == Path("~/.jarvis").expanduser().resolve():
+            return projects.default_folder(self) / "Jarvis-Memory"
+        return Path(self.saved_to) / "Jarvis-Memory"  # A home of its own, as in tests, keeps to itself.
+
+    def vault_for(self, mode):
+        if mode not in self.vaults:
+            self.vaults[mode] = None
+            settings = self.config.read("config.json", {})
+            if self.saved_to and not self.args.demo and settings.get("memory_folder") is not False:
+                try:
+                    root = self.vault_folder() / mode
+                    new = not (root / "log").is_dir()
+                    self.vaults[mode] = Vault(root, settings.get("embeddings", "auto"), background=self.settled)
+                    if new:
+                        self.vaults[mode].bring(Path(self.saved_to) / "modes" / mode)
+                except (OSError, sqlite3.Error) as error:
+                    self.log("System", f"Long-term memory is unavailable: {error}")
+        return self.vaults[mode]
+
+    @property
+    def vault(self):
+        return self.vault_for(self.mode)
+
+    def archive(self, kind, text, project="", mode=""):
+        """Keep something for good. Trouble with that never gets in the way of the work."""
+        vault = self.vault_for(mode or self.mode)
+        if vault:
+            try:
+                vault.add(kind, text, project)
+            except (OSError, sqlite3.Error) as error:
+                self.log("System", f"Could not save to long-term memory: {error}")
+
+    def recollect(self, query, limit, **options):
+        """(what the vault holds on this, the ids used), or two empties."""
+        if not self.vault or limit <= 0:
+            return "", []
+        try:
+            return self.vault.about(query, limit, **options)
+        except (OSError, sqlite3.Error) as error:
+            self.log("System", f"Could not search long-term memory: {error}")
+            return "", []
+
+    def background_for(self, task, workspace):
+        """What an agent is given from the vault for its task."""
+        return self.recollect(task, 1800, project=workspace, kinds=FOR_AGENTS)[0] if task else ""
 
     def mode_settings(self):
         return self.config.read("config.json", {}).get("modes", {}).get(self.mode, {})
@@ -375,6 +434,23 @@ class Session:
         value = self.config.read("config.json", {}).get("compact_at", {})
         value = value.get(role, COMPACT_AT[role]) if isinstance(value, dict) else value
         return value if isinstance(value, int) and value >= 0 else COMPACT_AT[role]
+
+    def model(self):
+        """The Claude model for Jarvis and its agents: ``model`` in config.json, or the latest Sonnet.
+        "" leaves it to your account."""
+        value = self.config.read("config.json", {}).get("model", DEFAULT_MODEL)
+        return value if isinstance(value, str) else DEFAULT_MODEL
+
+    def effort_for(self, text, role, last=""):
+        setting = self.config.read("config.json", {}).get("effort", "auto")
+        return effort.level(text, role, setting, last)
+
+    def pace(self, agent, text):
+        """Set how hard the engine thinks about this request."""
+        asked, agent.asked_effort = agent.asked_effort, ""
+        chosen = asked or self.effort_for(text, agent.role, agent.options.effort if agent.options else "")
+        if agent.options:
+            agent.options.effort = chosen
 
     def has_engine(self, engine_key):
         return shutil.which(engine_key) is not None
@@ -872,6 +948,8 @@ class Session:
                     self.services.equip(agent)
                 except OSError as error:
                     agent.log("System", f"Your servers were not given to {agent.label}: {error}")
+        if agent.engine_key == "claude" and agent.options and not agent.options.model:
+            agent.options.model = self.model()
         engine = ENGINES[agent.engine_key][1](
             agent.cwd, lambda event, data: self.on_engine(event, data, agent), agent.options)
         agent.engine = engine
@@ -1038,6 +1116,11 @@ class Session:
                 self.log("System", f"Sent to {agent.label}: {shown}")
         if not internal:
             self.heardlog.did(f"sent to {agent.label}")
+        if not internal and agent.role in {"brain", "solo", "worker"} and not self.args.demo:
+            self.pace(agent, str(text))
+            agent.asked = str(text)
+            if agent.role == "worker":
+                self.archive("said", f"To {agent.label}: {text}", agent.workspace, mode=agent.mode)
         agent.busy = True
         agent.voice_turn = voice
         agent.aside = isinstance(text, Aside)
@@ -1924,7 +2007,7 @@ class Session:
         elif event == "compacted":
             self.ledger.compacted(agent)
             if agent.role == "brain":
-                self.brain.told.clear()  # The summary may have dropped some of the state.
+                self.brain.compacted()
         elif event == "activity":
             agent.activity.append(data.replace("mcp__jarvis__", "") if isinstance(data, str) else data)
             self.narrate(agent)
@@ -2008,6 +2091,7 @@ class Session:
             return
         self.undo.settle(agent)
         ended_early = agent.reply_failed or agent.silence_output
+        self.keep_exchange(agent)
         self.worklog.finish(agent, "stopped" if ended_early else "done", agent.last_reply,
                             agent.spoken_reply.summary if agent.spoken_reply else "")
         if ended_early:
@@ -2080,6 +2164,21 @@ class Session:
         elif agent is self.fleet.focused and agent.voice_turn:
             self.open_followup()
         self.capture()
+
+    def keep_exchange(self, agent):
+        """What was said goes to long-term memory. Mail, services and web pages in the browser do not."""
+        if self.args.demo or agent.role not in {"brain", "solo", "research"}:
+            return
+        reply = "\n".join(agent.turn_text).strip()
+        if agent.role == "research":
+            if reply and not agent.reply_failed:
+                self.archive("research", f"{agent.task}\n{reply}", mode=agent.mode)
+            return
+        if agent.asked:
+            answered = reply and not agent.reply_failed
+            self.archive("exchange" if answered else "said", f"User: {agent.asked}" +
+                         (f"\nJarvis: {reply}" if answered else ""), mode=agent.mode)
+            agent.asked = ""
 
     def open_followup(self):
         """Don't reset an active recognizer when an engine answers midway through a wake phrase."""
@@ -2270,3 +2369,5 @@ class Session:
             agent.close()
         if self.audio:
             self.audio.close()
+        for vault in filter(None, self.vaults.values()):
+            vault.close()

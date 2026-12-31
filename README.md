@@ -45,6 +45,11 @@
 - Connects to any MCP server: Slack, Jira, documents and more.
 - Reminders, routines, spoken briefings, meeting warnings and music.
 
+**Remembers you**
+- Keeps every conversation, fact and report for good in a folder on your Mac, and learns the notes you drop in it.
+- Brings back only what bears on what you just asked, so memory does not eat your plan.
+- Uses the latest Sonnet and fits the effort to each request: quick for small things, careful for hard ones.
+
 **From your pocket**
 - A web app your Mac serves privately over Tailscale, or a native iPhone app.
 - See every agent, talk to Jarvis, answer approvals and get notified when something waits for you.
@@ -89,7 +94,7 @@ ln -s "$PWD/run-jarvis" "$HOME/.local/bin/jarvis"
 
 Jarvis runs agents that can execute commands, and it can use your keyboard and mouse. Claude Code runs in auto mode by default; start with `--permission-mode manual` to be asked about everything. Approvals are judged from the text of a command, so they are a guardrail, not a sandbox. The optional browser extension can reach any site you are signed in to, and acts only when you ask. Read [SECURITY.md](SECURITY.md).
 
-**Privacy.** Speech is turned into text on your Mac, and Jarvis has no server of its own. What you ask, what the agents read, and any page or screen capture they need for it go to Anthropic or OpenAI through your own account. Memory and logs stay in `~/.jarvis`.
+**Privacy.** Speech is turned into text on your Mac, and Jarvis has no server of its own. What you ask, what the agents read, and any page or screen capture they need for it go to Anthropic or OpenAI through your own account. Memory and logs stay in `~/.jarvis` and `~/Projects/Jarvis-Memory`.
 
 **Cost.** Every agent, and Jarvis itself, uses your Claude or Codex plan.
 
