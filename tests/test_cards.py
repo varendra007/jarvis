@@ -194,6 +194,32 @@ class Queue(Board):
         self.assertEqual(self.card(2)["state"], "done")
 
 
+class Idle(Board):
+    def finished(self, state=None):
+        """An agent you started yourself, done and still open in a folder that is not a repository."""
+        atlas = self.session.conductor.spawn(self.root, "fix the checkout", workspace="shop")
+        self.session.on_engine("delta", "Fixed.", atlas)
+        self.session.on_engine("done", None, atlas)
+        self.tick()
+        if state:
+            self.cards.move(dict(self.card(1)), state, "Waiting on something.")
+        return atlas
+
+    def test_a_queued_card_takes_over_a_finished_agent(self):
+        atlas = self.finished()
+        self.cards.add("add a health check", workspace="shop", queue=True)
+        self.tick()
+        self.assertEqual(self.card(2)["state"], "running")
+        self.assertEqual([agent.label for agent in self.session.fleet.workers()], [atlas.label])
+
+    def test_it_waits_while_that_agents_card_is_open(self):
+        atlas = self.finished("review")
+        self.cards.add("add a health check", workspace="shop", queue=True)
+        self.tick()
+        self.assertEqual(self.card(2)["state"], "next")
+        self.assertEqual([agent.id for agent in self.session.fleet.workers()], [atlas.id])
+
+
 class Seen(Board):
     def test_the_phone_is_shown_what_needs_you_first(self):
         self.cards.add("tidy the logs", workspace="shop", queue=True)

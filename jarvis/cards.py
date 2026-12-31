@@ -464,10 +464,11 @@ class Cards:
         directory, place = conductor.folder(card["workspace"])
         there = [agent for agent in session.fleet.workers()
                  if overlaps(conductor.checkout(agent), directory) and not agent.failed]
-        if any(self.working(agent) for agent in there) and not now:
+        # One that is done there takes it, with a new conversation: left open it would push the work into a copy.
+        reuse = next((agent for agent in there if not agent.worktree and self.spent(agent)), None)
+        if not now and (any(self.working(agent) for agent in there) or (there and not reuse)):
             return False  # Someone is writing there. It goes after, not into a copy that must be merged.
         spent = [agent for agent in session.fleet.workers() if agent.id in self.ours and self.spent(agent)]
-        reuse = next((agent for agent in spent if agent in there and not agent.worktree), None)
         full = len(session.fleet.workers()) >= session.fleet.limit
         if full and not reuse and not spent:
             return later(f"{session.fleet.limit} agents are already running. Stop one first.")
