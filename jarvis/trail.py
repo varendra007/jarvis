@@ -91,9 +91,9 @@ class Trail:
         """Something a page shows has changed that is not kept here."""
         self.changed += 1
 
-    def some(self, keys):
+    def some(self, keys, most=200):
         """These pieces of work, oldest first."""
-        keys = list(keys)[-200:]
+        keys = list(keys)[-most:]
         return self.read(f"SELECT * FROM work WHERE id IN ({', '.join('?' * len(keys))}) ORDER BY began", *keys) if keys else []
 
     def update(self):

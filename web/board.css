@@ -217,7 +217,7 @@ body.drawn { overflow: hidden; }
 .said-it { padding-left: 9px; border-left: 2px solid rgb(var(--mint)); max-height: 40vh; overflow: auto; }
 
 @media (min-width: 940px) {
-  .board main:has(.columns) { max-width: none; }
+  .board main:has(.cards-page) { max-width: none; }
   .columns { flex-direction: row; align-items: flex-start; overflow-x: auto; padding-bottom: 6px; }
   .column, .column.bare { display: flex; flex: 1 0 186px; max-width: 300px; }
   #toast { bottom: 24px; }
@@ -232,3 +232,26 @@ body.drawn { overflow: hidden; }
 .turn .words { font-size: 12px; }
 td.clipped { max-width: 38vw; overflow: hidden; text-overflow: ellipsis; }
 .chart .burn { fill: none; stroke: rgb(var(--azure)); stroke-width: 2; }
+
+/* Colours: blue-green as it comes, blue, or green. Amber stays what asks for you. */
+:root[data-theme="ocean"] { --void: 2, 6, 14; --mint: 110, 214, 255; --teal: 84, 176, 255; --azure: 88, 138, 255; --core: 218, 236, 255; --ash: 122, 150, 188; }
+:root[data-theme="forest"] { --void: 2, 9, 4; --mint: 150, 255, 120; --teal: 74, 224, 140; --azure: 72, 196, 170; --core: 220, 255, 224; --ash: 124, 166, 132; }
+
+.saved { display: inline-flex; align-items: stretch; }
+.saved .act { min-height: 34px; padding: 4px 9px; }
+table.cards td, table.cards th { text-align: left; }
+table.cards td.clipped { max-width: 46vw; }
+table.cards a:hover { color: rgb(var(--mint)); }
+.axis { display: flex; justify-content: space-between; }
+.timeline { display: grid; grid-template-columns: minmax(90px, 30%) 1fr; gap: 10px; align-items: center; }
+.timeline .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.timeline .rail { position: relative; height: 12px; background: rgba(var(--teal), 0.07); }
+.timeline .rail i { position: absolute; top: 0; bottom: 0; min-width: 3px; background: rgb(var(--c)); }
+.board ol.graph { list-style: none; display: flex; flex-direction: column; gap: 0; }
+.board ol.graph li { position: relative; margin: 0 0 14px; padding: 7px 10px; font-size: 12px; color: rgb(var(--core)); border: 1px solid rgba(var(--c), 0.55); background: rgba(var(--c), 0.07); }
+.board ol.graph li::before { content: ""; }
+.board ol.graph li:not(:last-child)::after { content: ""; position: absolute; left: 14px; top: 100%; width: 1px; height: 14px; background: rgba(var(--c), 0.7); }
+.board ol.graph li:last-child { margin-bottom: 0; }
+.board ol.graph li.now { box-shadow: 0 0 10px rgba(var(--c), 0.5); }
+.board li.bad { --c: 255, 112, 102; }
+.cards-page .filters input[type="search"] { flex-basis: 100%; }

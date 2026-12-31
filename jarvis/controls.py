@@ -184,6 +184,18 @@ def level(session, values):
     return session.services.change(str(values.get("name", "")), wanted)
 
 
+def look(session, values):
+    looks, what = session.looks, values.get("what")
+    if what == "theme":
+        return looks.theme(values.get("theme"))
+    if what == "view":
+        return looks.save_view(values.get("name"), str(values.get("layout") or "board"), values.get("project"),
+                               str(values.get("lanes") or ""), values.get("search"))
+    if what == "chart":
+        return looks.add_chart(str(values.get("measure")), str(values.get("by")), values.get("days"))
+    return looks.remove(values.get("name"))
+
+
 def setting(session, values):
     name, on = values.get("name"), values.get("on") is True
     if name not in SWITCHES:
@@ -207,7 +219,7 @@ def settings(session):
 
 
 ACTIONS = {item.__name__: item for item in (answer, card, copy, agent, workflow, unschedule, goal, skill, setting,
-                                             connect, key, values, signin, disconnect, level)}
+                                             connect, key, values, signin, disconnect, level, look)}
 
 
 def act(session, name, values):

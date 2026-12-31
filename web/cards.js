@@ -114,12 +114,70 @@ const DRAGGED_TO = ["inbox", "next", "running", "done", "dropped"]; // The other
 const RANKS = { "-1": "low", 0: "normal", 1: "high", 2: "urgent" };
 const DONE_SHOWN = 12;
 
+const LAYOUTS = [["board", "Board"], ["list", "List"], ["timeline", "Timeline"]];
+const THEMES = { lagoon: "lagoon colours", ocean: "ocean colours", forest: "forest colours" };
+const SPANS = [["1", "today"], ["7", "7 days"], ["30", "30 days"]];
+const ORDER = ["needs", "running", "review", "next", "inbox", "done", "dropped"]; // What wants attention comes first.
+
+function cardList(cards) {
+  const sorted = [...cards].sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || b.priority - a.priority || b.updated - a.updated);
+  return panel("Cards", `${sorted.length}`, "teal", h("div", { class: "scroll" }, h("table", { class: "cards" },
+    h("thead", null, h("tr", null, ["Card", "State", "Project", "Priority", "Agent", "Goes", "Changed"].map((name) => h("th", { scope: "col" }, name)))),
+    h("tbody", null, sorted.map((card) => h("tr", null,
+      h("td", { class: "clipped" }, h("a", { href: `#board/${card.number}` }, `#${card.number} ${card.title}`)),
+      h("td", { class: COLUMN[card.state].colour }, COLUMN[card.state].label), h("td", null, card.workspace), h("td", null, RANKS[card.priority]),
+      h("td", null, card.agent), h("td", null, `${card.attempts}`), h("td", null, moment(card.updated))))))));
+}
+
+// When each card was worked on, one row a card.
+function timeline(rows, days) {
+  const now = Date.now() / 1000, from = days === 1 ? new Date().setHours(0, 0, 0, 0) / 1000 : now - days * 86400;
+  const shown = rows.filter((row) => row.spans.some((span) => (span.ended || now) >= from));
+  if (!shown.length) return empty("Nothing was worked on in this time.");
+  const length = Math.max(60, now - from);
+  const bar = (span) => {
+    const element = h("i", { class: colourOf(span.state), title: `${span.who}: ${moment(span.began)}, ${lasted((span.ended || now) - span.began)}` });
+    const start = Math.max(from, span.began);
+    element.style.left = `${100 * (start - from) / length}%`;
+    element.style.width = `${100 * Math.max(0, (span.ended || now) - start) / length}%`;
+    return element;
+  };
+  return panel("Timeline", `${shown.length}`, "teal",
+    h("div", { class: "axis small" }, h("span", null, moment(from)), h("span", null, moment(from + length / 2)), h("span", null, "now")),
+    shown.map((row) => h("a", { class: "timeline", href: `#board/${row.number}` },
+      h("span", { class: "small name" }, `#${row.number} ${row.title}`), h("div", { class: "rail" }, row.spans.map(bar)))));
+}
+
+function chartPanel(chart) {
+  const remove = unlocked() ? act("Remove", () => press("look", { what: "remove", name: chart.title }), { colour: "ash", twice: `chart ${chart.id}` }) : null;
+  const most = Math.max(0, ...chart.points.map((point) => point.value));
+  let drawing = empty("Nothing to count yet.");
+  if (most && chart.by === "day") {
+    const rows = chart.points.map((point) => {
+      const day = new Date(`${point.name}T12:00:00`);
+      return { label: day.toLocaleDateString("en", { weekday: "short", day: "numeric", month: "short" }),
+        tick: day.toLocaleDateString("en", { day: "numeric", month: "short" }), value: point.value };
+    });
+    drawing = columns(rows, [{ key: "value", label: chart.title, colour: "one" }], false, chart.title);
+  } else if (most) {
+    drawing = h("div", { class: "across" }, chart.points.map((point) => {
+      const fill = h("i");
+      fill.style.width = `${100 * point.value / most}%`;
+      return [h("span", { class: "name", title: point.name }, point.name), h("div", { class: "rail" }, fill),
+        h("span", { class: "value" }, point.value >= 1000 ? compact(point.value) : `${point.value}`)];
+    }));
+  }
+  return panel(chart.title, null, "azure", drawing, remove ? h("div", { class: "acts" }, remove) : null);
+}
+
 function boardPage() {
   const view = JSON.parse(store.get("jarvis-view") || "{}");
   const keep = () => store.set("jarvis-view", JSON.stringify(view));
   const request = h("div", { class: "stack" }), tools = h("div", { class: "stack" }), lanes = h("div", { class: "stack" });
   const drawer = h("aside", { class: "drawer", hidden: true, "aria-label": "Card" }), shade = h("div", { class: "shade", hidden: true });
-  let data = { cards: [], settings: {} }, words = "", opened = "", full = null, dragging = false, last = 0, seen = -1;
+  let data = { cards: [], settings: {}, views: [], charts: [] }, words = "", opened = "", full = null, dragging = false, last = 0, seen = -1;
+  let times = [], days = 1;
+  const charts = h("div", { class: "wide stack" }), adding = h("div", { class: "stack" });
   const unfolded = new Set();
 
   const close = () => { location.hash = "#board"; };
@@ -129,9 +187,24 @@ function boardPage() {
     words = event.target.value.toLowerCase();
     paint();
   } });
-  const element = h("div", { class: "stack" },
+  const element = h("div", { class: "stack cards-page" },
     title("BOARD", h("span", { class: "link mint", id: "link" }, h("i"), h("span", { class: "caption" }, "live"))),
-    request, h("div", { class: "filters" }, search, tools), lanes, shade, drawer);
+    request, h("div", { class: "filters" }, search), tools, lanes, charts, adding, shade, drawer);
+
+  const show = (saved) => { // Put a kept view on the screen.
+    Object.assign(view, { layout: saved.layout, project: saved.project, lanes: saved.lanes });
+    search.value = saved.search;
+    words = saved.search.toLowerCase();
+    keep();
+    paint();
+    if (view.layout === "timeline") fetchTimes();
+  };
+
+  async function fetchTimes() {
+    const found = await ask("timeline", { days });
+    times = found.cards;
+    paint();
+  }
 
   function tile(card) {
     const rank = card.priority ? h("span", { class: `rank ${card.priority > 0 ? "amber" : "ash"}` }, RANKS[card.priority]) : null;
@@ -172,21 +245,54 @@ function boardPage() {
     return element;
   }
 
+  // The name typed for a view, and the chart being chosen, stay through rebuilds.
+  const naming = h("input", { class: "own", type: "text", "aria-label": "Name for this view", placeholder: "name for this view" });
+  const picked = { measure: "finished", by: "day", days: "30" };
+
+  function extras() {
+    slot(adding, [data.measures, unlocked()], () => !unlocked() || !data.measures ? null : h("details", null,
+      h("summary", { class: "textual" }, "Add a chart, or keep this view"),
+      h("div", { class: "filters" },
+        select("Count", Object.entries(data.measures), picked.measure, (value) => { picked.measure = value; }),
+        select("By", Object.entries(data.splits).map(([name, label]) => [name, `by ${label}`]), picked.by, (value) => { picked.by = value; }),
+        select("Over", [["7", "7 days"], ["30", "30 days"], ["90", "90 days"]], picked.days, (value) => { picked.days = value; }),
+        act("Add the chart", () => press("look", { what: "chart", ...picked, days: Number(picked.days) }), { colour: "mint" })),
+      h("div", { class: "filters" }, naming, act("Keep this view", () => {
+        if (!naming.value.trim()) return say("Name it first.", true);
+        press("look", { what: "view", name: naming.value.trim(), layout: view.layout || "board", project: view.project || "",
+          lanes: view.lanes || "", search: search.value.trim() });
+        naming.value = "";
+      }))));
+    slot(charts, [data.charts, unlocked()], () => data.charts.map(chartPanel));
+  }
+
   function paint() {
-    slot(tools, [data.settings, data.cards.map((card) => [card.workspace, card.agent]), view, unlocked()], () => {
+    extras();
+    slot(tools, [data.settings, data.cards.map((card) => [card.workspace, card.agent]), view, unlocked(), data.views, data.themes, live && live.theme, days], () => {
       const places = [...new Set(data.cards.map((card) => card.workspace).filter(Boolean))].sort();
-      return [h("div", { class: "filters" },
+      const layout = view.layout || "board";
+      return [chips(LAYOUTS, layout, (value) => { view.layout = value; keep(); paint(); if (value === "timeline") fetchTimes(); }),
+      data.views.length ? h("div", { class: "chips" }, data.views.map((saved) => h("span", { class: "saved" },
+        h("button", { class: "chip", type: "button", onclick: () => show(saved) }, saved.name),
+        unlocked() ? act("×", () => press("look", { what: "remove", name: saved.name }), { colour: "ash", twice: `view ${saved.name}` }) : null))) : null,
+      h("div", { class: "filters" },
         select("Project", [["", "every project"], ...places.map((one) => [one, one])], view.project || "", (value) => { view.project = value; keep(); paint(); }),
         select("Lanes", [["", "no lanes"], ["workspace", "a lane per project"], ["agent", "a lane per agent"]], view.lanes || "",
           (value) => { view.lanes = value; keep(); paint(); }),
         h("button", { class: "chip", type: "button", "aria-pressed": String(Boolean(view.dropped)), onclick: () => { view.dropped = !view.dropped; keep(); paint(); } }, "Show dropped"),
+        layout === "timeline" ? select("Time span", SPANS, `${days}`, (value) => { days = Number(value); fetchTimes(); }) : null,
+        unlocked() && data.themes ? select("Colours", data.themes.map((name) => [name, THEMES[name] || name]), live.theme,
+          (value) => press("look", { what: "theme", theme: value })) : null,
         "queue" in data.settings ? switches({ queue: data.settings.queue }) : null)];
     });
     const found = data.cards.filter((card) => (!view.project || card.workspace === view.project)
       && (!words || `#${card.number} ${card.title} ${card.workspace} ${card.agent} ${card.why}`.toLowerCase().includes(words)));
-    slot(lanes, [found, view, unlocked()], () => {
+    const layout = view.layout || "board";
+    slot(lanes, [found, view, unlocked(), layout === "timeline" ? [times, days, Math.floor(Date.now() / 30000)] : null], () => {
       if (!data.cards.length) return empty("No cards yet. Ask Jarvis for something, or to keep something for later, and it shows here.");
       if (!found.length) return empty("No card matches.");
+      if (layout === "list") return cardList(found);
+      if (layout === "timeline") return timeline(times.filter((row) => found.some((card) => card.number === row.number)), days);
       const groups = new Map();
       for (const card of found) {
         const lane = view.lanes ? card[view.lanes] || (view.lanes === "agent" ? "no agent" : "no project") : "";
@@ -292,6 +398,7 @@ function boardPage() {
     async refresh() {
       last = Date.now();
       data = await ask("board");
+      if (view.layout === "timeline") times = (await ask("timeline", { days })).cards;
       if (!dragging) paint();
       await fetchCard();
     },

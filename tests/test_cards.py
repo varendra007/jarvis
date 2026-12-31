@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 from jarvis.bridge import Call
+from jarvis.conductor import Refusal
 from jarvis.engines import Approval
 
 from support import FakeSession, arguments, folder
@@ -252,6 +253,25 @@ class Numbers(Board):
             metrics.looked = float("-inf")
             metrics.update()
         self.assertEqual([sample["used"] for sample in metrics.samples()], [10, 25])
+
+
+class Looking(Board):
+    def test_views_charts_and_colours_are_set_in_words_and_kept(self):
+        from jarvis import brain
+        self.cards.add("tidy the logs", workspace="shop")
+        brain.board_chart(self.session, {"measure": "cards", "by": "project"})
+        brain.board_look(self.session, {"theme": "ocean", "view": "shop only", "layout": "list", "project": "shop"})
+        looks = self.session.looks
+        self.assertEqual(looks.get()["theme"], "ocean")
+        self.assertEqual([view["layout"] for view in looks.get()["views"]], ["list"])
+        self.assertEqual(looks.charts()[0]["points"], [{"name": "shop", "value": 1}])
+        brain.board_look(self.session, {"remove": "shop only"})
+        brain.board_look(self.session, {"remove": "Cards by project"})
+        self.assertEqual((looks.get()["views"], looks.get()["charts"]), ([], []))
+        with self.assertRaises(Refusal):
+            looks.theme("purple")
+        with self.assertRaises(Refusal):
+            looks.add_chart("secrets")
 
 
 class Seen(Board):

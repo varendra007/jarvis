@@ -40,11 +40,12 @@ class Metrics:
         """One row for every card made or changed lately, with what its work came to."""
         now = time.time()
         since = now - days * 86400
-        by_id = {run["id"]: run for run in self.runs(0)}
+        cards = [card for card in self.session.cards.all() if card["updated"] >= since]
+        keys = [key for card in cards for key in card["runs"]]
+        by_id = {run["id"]: run for start in range(0, len(keys), 500)  # The record is long: only these are read.
+                 for run in self.session.trail.some(keys[start:start + 500], most=500)}
         found = []
-        for card in self.session.cards.all():
-            if card["updated"] < since:
-                continue
+        for card in cards:
             runs = [by_id[key] for key in card["runs"] if key in by_id]
             found.append({
                 "number": card["number"], "title": card["title"], "project": card["workspace"], "state": card["state"],

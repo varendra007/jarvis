@@ -165,6 +165,26 @@ class Pressing(Buttons):
         self.assertEqual([(run["asked"], run["answer"]) for run in card["runs"]], [("fix the checkout", "Fixed.")])
         self.assertEqual(self.request("GET", "/api/card/7")[0], 404)
 
+    def test_every_new_view_answers_and_no_key_comes_back(self):
+        self.session.cards.add("tidy the logs", workspace="shop")
+        self.assertEqual(self.press("look", what="chart", measure="cards", by="project")[0], 200)
+        self.assertEqual(self.press("look", what="theme", theme="forest")[0], 200)
+        self.assertEqual(self.press("look", what="theme", theme="pink")[0], 409)
+        self.assertEqual(self.now()["theme"], "forest")
+        board_now = self.request("GET", "/api/board")[1]
+        self.assertEqual(board_now["charts"][0]["points"], [{"name": "shop", "value": 1}])
+        for path in ("/api/timeline?days=7", "/api/metrics?days=7", "/api/setup?words=linear", "/api/known", "/api/plans"):
+            self.assertEqual(self.request("GET", path)[0], 200, path)
+        secret = "made-up-" + "key" * 9
+        self.session.connections.put("acme", type="http", url="https://acme.example/mcp", auth="key", held=False)
+        self.assertEqual(self.now()["needs"][0]["name"], "acme")
+        status, said = self.press("key", name="acme", key=secret)
+        self.assertEqual(status, 200)
+        self.session.trail.update()
+        everything = said + json.dumps([self.request("GET", path)[1] for path in ("/api/setup", "/api/now", "/api/events")])
+        self.assertNotIn(secret, everything)
+        self.assertEqual(self.session.connections.needs(), [])
+
     def test_agents_and_automations_are_stopped(self):
         atlas = self.session.conductor.spawn(self.root, "fix the checkout", workspace="shop")
         self.assertEqual(self.press("agent", agent=atlas.id, what="close")[0], 200)

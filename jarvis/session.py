@@ -18,6 +18,7 @@ from .board import Board
 from .cards import Cards
 from .browser import Browser
 from .connections import Connections
+from .looks import Looks
 from .metrics import Metrics
 from .conductor import Conductor, Refusal
 from .deeds import Deeds
@@ -272,6 +273,7 @@ class Session:
         self.cards = Cards(self)
         self.connections = Connections(self)
         self.metrics = Metrics(self)
+        self.looks = Looks(self)
         self.pairs = Pairs(self)
         self.talks = Talks(self)
         self.undo = Undo(self)

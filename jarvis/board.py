@@ -22,6 +22,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import catalog, controls, doctor, mac, phone, skills
 from .connections import CALLBACK
+from .looks import THEMES
+from .metrics import BY, MEASURES
 from .services import LEVELS
 from .conductor import Refusal
 
@@ -248,7 +250,7 @@ class Board:
                 for agent in session.fleet if agent.role in {"brain", "solo", "worker"} and agent.id not in session.trail.open]
         return {"changed": session.trail.changed, "mode": session.mode, "at": now, "waiting": waiting, "running": running,
                 "request": controls.waiting(session, unlocked), "unlocked": unlocked, "board": session.cards.summary(),
-                "needs": [*session.connections.needs(), *self.troubles()],
+                "needs": [*session.connections.needs(), *self.troubles()], "theme": session.looks.get()["theme"],
                 "idle": idle, "queued": sum(len(agent.pending_prompts) for agent in session.fleet),
                 "links": {"browser": session.browser.connected(), "phone": session.phone.connected,
                           "microphone": bool(session.mic), "voice": bool(session.voice)},
@@ -282,7 +284,9 @@ class Board:
                 "number", "title", "workspace", "state", "priority", "after", "created", "updated", "finished", "why")},
                 "doing": session.cards.doing(card), "agent": agent.label if agent else "",
                 "attempts": len(card["runs"])})
-        return {"cards": shown, "settings": controls.settings(session)}
+        looks = session.looks.get()
+        return {"cards": shown, "settings": controls.settings(session), "views": looks["views"],
+                "charts": session.looks.charts(), "measures": MEASURES, "splits": BY, "themes": list(THEMES)}
 
     def card(self, number):
         session = self.session
@@ -335,6 +339,9 @@ class Board:
             return self.ask(lambda: self.now(unlocked))
         if path == "/api/board":
             return self.ask(self.cards)
+        if path == "/api/timeline":
+            days = min(max(int(number(values, "days") or 1), 1), 90)
+            return {"cards": self.ask(lambda: self.session.metrics.rows(days)), "days": days}
         if path == "/api/metrics":
             return self.ask(lambda: self.session.metrics.report(min(max(int(number(values, "days") or 30), 1), 365)))
         if path == "/api/setup":

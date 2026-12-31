@@ -152,6 +152,8 @@ The terminal shows the counts under the agents, and the phone lists what needs y
 - **Mind**: search its memory, see its skills, and whether everything it needs works.
 - **Usage**: tokens and work by day, by engine and by project.
 
+**Make it yours, by asking.** “Chart the hours by project this month” puts a chart on the board. “Make the board blue” or green, “keep a view of the shop as a list” and “take that chart away” work the same way, and the page has buttons for each. The board also shows the cards as a list or on a timeline of when each was worked on.
+
 **How it goes.** Usage shows how many cards were finished, how often work succeeds, what failed and was retried, how long each card was worked on and how long it waited for you, its tokens, and how each plan window filled up. Under Work, **Conversation** reads as a thread. You can also ask: **how did this week go?**
 
 **Buttons, and no talking.** The page answers approvals and questions, stops agents, runs or deletes workflows, cancels what is scheduled or watched for, pauses goals, manages learned skills and flips switches. It has no box to write to Jarvis and no microphone: for that, use the Mac or your phone. What destroys work asks to be pressed twice, and every press is on the trail.

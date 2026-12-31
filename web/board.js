@@ -333,7 +333,9 @@ function plansPage() {
           : empty("No goals yet. Say “keep at this until…”.")),
         panel("Workflows", `${plans.workflows.length}`, "azure", plans.workflows.length ? plans.workflows.map((flow) => h("div", { class: "item" },
           h("div", { class: "top" }, h("b", null, flow.name), h("span", { class: "grow" }, flow.workspace), state(flow.at ? "running" : (flow.runs[0] || {}).state)),
-          h("ol", null, flow.steps.map((step, index) => h("li", { class: flow.at === index + 1 ? "newest" : "" }, step))),
+          h("ol", { class: "graph" }, flow.steps.map((step, index) => h("li", {
+            class: flow.at === index + 1 ? "mint now" : flow.at > index + 1 || (!flow.at && (flow.runs[0] || {}).state === "done") ? "teal" : "ash",
+            "aria-current": flow.at === index + 1 ? "step" : null }, step))),
           flow.inputs.length ? h("p", { class: "small" }, `Needs ${flow.inputs.join(", ")}`) : null,
           unlocked() ? filling(flow) : null,
           acts(flow.at ? null : act("Run", () => run(flow), { colour: "mint" }),
@@ -604,18 +606,24 @@ async function refresh() {
   try { await mine.made.refresh(); } catch (error) { if (mine === page) trouble(error); }
 }
 
-let looking = false, seen = -1, last = 0;
+let looking = false, seen = -1, last = 0, open = false;
 async function look() {
   if (looking || document.hidden) return;
   looking = true;
   try {
     live = await ask("now");
     notice.hidden = true;
+    document.documentElement.dataset.theme = live.theme;
     const link = $("link");
     if (link) { link.className = "link mint"; link.lastChild.textContent = "live"; }
-    if (page.made.show) page.made.show(live);
+    const turned = live.unlocked !== open; // Its buttons just began or stopped working: draw the page again.
+    open = live.unlocked;
+    if (page.made.show) {
+      page.made.show(live);
+      if (turned) await refresh();
+    }
     // Anything new, or once in a while, since plans and health are not on the trail.
-    else if ((live.changed !== seen || Date.now() - last > 15000) && Date.now() - last > 1500) {
+    else if (turned || ((live.changed !== seen || Date.now() - last > 15000) && Date.now() - last > 1500)) {
       seen = live.changed;
       last = Date.now();
       const list = page.made;

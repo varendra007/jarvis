@@ -11,6 +11,8 @@ from pathlib import Path
 
 from . import commands, mac, projects, reading, skills, vault
 from .bridge import Bridge
+from .looks import LAYOUTS, THEMES
+from .metrics import BY, MEASURES
 from .conductor import Refusal
 from .engines import Options, Questions
 from .goals import OPEN, STATES
@@ -257,6 +259,14 @@ TOOLS = [
          ("service",), service=text("Its name, such as GitHub, Linear or Notion.")),
     tool("board_numbers", "How the work has gone: cards finished, time on them and time they waited on the user, "
          "success, retries and tokens, and which cards took longest.", days={"type": "integer", "description": "How far back; 7 if not said."}),
+    tool("board_chart", "Put a chart on the user's board, when they ask to see something counted or compared.",
+         ("measure",), measure=text("What to count.", enum=list(MEASURES)), by=text("What to split it by.", enum=list(BY)),
+         days={"type": "integer", "description": "How far back; 30 if not said."}, title=text("A short title, if they gave one.")),
+    tool("board_look", "Change how the board looks: its colours, or a view they want kept, or remove a chart or view.",
+         theme=text("Colours: lagoon is blue-green, ocean blue, forest green.", enum=list(THEMES)),
+         view=text("Name of a view to save."), layout=text("The view's shape.", enum=list(LAYOUTS)),
+         project=text("Show only this workspace in the view."), lanes=text("Lanes in the view.", enum=["workspace", "agent"]),
+         search=text("Show only cards with these words in the view."), remove=text("Name of a chart or view to take away.")),
     tool("add_card", "Put a job on the board. Queued, it starts by itself when an agent is free; otherwise it waits "
          "in the inbox.", ("title",), title=text("The job in a few words."),
          details=text("The complete task for the agent that will do it, understandable on its own."),
@@ -643,6 +653,26 @@ def board_numbers(session, arguments):
     lines += [f"Card {card['number']}, {card['title']}: worked {length(card['worked'])}, waited "
               f"{length(card['waited'])}, {card['tokens']} tokens, {card['state']}." for card in report["cards"][:5]]
     return "\n".join(lines)
+
+
+def board_chart(session, arguments):
+    return session.looks.add_chart(arguments["measure"], arguments.get("by") or "day", arguments.get("days"),
+                                   arguments.get("title", ""))
+
+
+def board_look(session, arguments):
+    said = []
+    if arguments.get("theme"):
+        said.append(session.looks.theme(arguments["theme"]))
+    if arguments.get("view"):
+        said.append(session.looks.save_view(arguments["view"], arguments.get("layout") or "board",
+                                            arguments.get("project", ""), arguments.get("lanes", ""),
+                                            arguments.get("search", "")))
+    if arguments.get("remove"):
+        said.append(session.looks.remove(arguments["remove"]))
+    if not said:
+        raise Refusal("Say which colours, which view to keep, or what to remove.")
+    return " ".join(said)
 
 
 def add_card(session, arguments):
@@ -1122,7 +1152,7 @@ HANDLERS = {item.__name__: item for item in (
     open_path, notify, ask_secretary, release_control, converse, stop_conversation, recent_actions, look_up,
     schedule, list_schedule, cancel_schedule, watch_for, set_goal, update_goal, list_goals, use_skill, save_skill,
     change_skill, look_back, save_workflow, run_workflow, list_workflows, show_website,
-    list_shortcuts, read_clipboard, copy_text, add_card, change_card, list_cards, connect_service, board_numbers,
+    list_shortcuts, read_clipboard, copy_text, add_card, change_card, list_cards, connect_service, board_numbers, board_chart, board_look,
     jarvis_setting, music, briefing, past_work, status_report, use_service, list_services, use_browser)}
 
 
