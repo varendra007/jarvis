@@ -223,6 +223,21 @@ class Vault:
         for entry in listed(old / "journal.json"):
             take("event", str(entry))
 
+    def last_day(self, before):
+        """The latest day before this one with anything in the log, or ""."""
+        return max((path.stem for path in (self.root / "log").glob("*.jsonl") if path.stem < before), default="")
+
+    def day(self, day):
+        """What was kept on one day, in order."""
+        found = []
+        for line in (self.root / "log" / f"{day}.jsonl").read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                entry = json.loads(line)
+                found.append({"kind": str(entry["kind"]), "text": str(entry["text"])})
+            except (ValueError, KeyError, TypeError):
+                continue
+        return found
+
     def index(self, entry, source):
         done = self.db.execute(
             "INSERT OR IGNORE INTO entries (id, source, kind, project, at, text) VALUES (?, ?, ?, ?, ?, ?)",

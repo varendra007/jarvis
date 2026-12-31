@@ -5,7 +5,7 @@ import shlex
 import time
 from pathlib import Path
 
-from . import projects
+from . import projects, quick, skills
 from .agents import NAMES
 from .conductor import Refusal
 from .engines import Questions
@@ -17,9 +17,10 @@ HELP = ("/spawn <workspace> <task> [--codex] [--pair|--review|--solo] · /focus 
         "/brief · /quiet · /thoughts · /usage · /workspace test <name> <command>\n"
         "/heard, or “did you hear me?”, lists what Jarvis heard and did with it\n"
         "“What did I approve today?” lists what you allowed and refused, kept for a week\n"
+        "/commands [name], or “what's running?”, lists every command your agents run and how it ended\n"
         "/undo [name] takes back an agent's last change · /check [name] has the other model read it\n"
         "/actions shows what Jarvis did with the keyboard and mouse · /hands off takes them back\n"
-        "/schedule [cancel <number>] · /talk · /phone [pair|forget]\n"
+        "/goals [pause|drop <number>] · /skills · /schedule [cancel <number>] · /talk · /phone [pair|forget]\n"
         "/mcp lists connected services · /mcp add <name> <url or command> · /mcp full|read|off <name>\n"
         "/browser shows the Chrome link and what it watches · /browser unwatch [number]\n"
         "Start with an agent's name to talk to it: “Atlas, run the tests” or “Secretary, what's today?”")
@@ -60,6 +61,10 @@ UNDO = re.compile(
 CHECK = re.compile(
     rf"^(?:have|let|get|ask) (?P<engine>codex|claude)(?: code)? (?:to )?(?:check|review|double check) "
     rf"(?:it|that|this|the (?:change|changes|work)|(?P<name>{AGENT})(?: s (?:work|change|changes|code))?)$")
+RUNNING = re.compile(
+    r"^(?:(?:show|tell) me )?(?:what|which)(?: s| is| are)?(?: the)?(?: (?:commands?|tasks?|jobs?|processes))?(?: (?:is|are))?"
+    rf"(?: (?P<name>{AGENT}|you|they|(?:the |your |my )?agents?|claude|codex))?(?: (?:is|are))?(?: (?:currently|still))?"
+    r" (?:running|executing)(?: (?:now|right now|at the moment|currently|there|in the background))*$")
 HUSH = {"be quiet", "quiet mode", "stop interrupting", "do not disturb"}
 SPEAK_UP = {"you can speak", "you can talk", "speak up", "end quiet mode"}
 WARN_ME = {"warn me before meetings", "warn me before my meetings", "turn on meeting warnings",
@@ -154,6 +159,17 @@ def carry_out(session, text, *, voice=False):
             session.listening = False
             session.capture()
             return True
+        running = None if session.requests and voice else RUNNING.match(phrase.removeprefix("jarvis "))
+        if running:
+            named = fleet.find(running["name"] or "")
+            one = named if named and named.role == "worker" else None
+            said = session.deeds.said(one)
+            session.log("Jarvis", f"{said}\n\n{session.deeds.history(one)}")
+            if voice:
+                session.tell(said)
+            session.listening = False
+            session.capture()
+            return True
         if phrase in USAGE:
             report(session, session.ledger.report(), voice=voice)
             return True
@@ -209,6 +225,10 @@ def carry_out(session, text, *, voice=False):
             session.mind.quiet = phrase in HUSH
             report(session, "I'll keep my thoughts to myself." if session.mind.quiet else "I'll speak up again.",
                    voice=voice)
+            session.listening = False
+            session.capture()
+            return True
+        if not session.requests and quick.take(session, text, phrase, lambda line: report(session, line, voice=voice)):
             session.listening = False
             session.capture()
             return True
@@ -269,8 +289,8 @@ def actions(session, rest):
     report(session, session.gate.recent(), voice=False)
 
 
-def hands(session, rest):
-    if rest.strip() == "off":
+def hands(session, arguments):
+    if arguments[:1] == ["off"]:
         if not session.hands.release():
             report(session, "I don't have them.", voice=False)
     else:
@@ -278,13 +298,37 @@ def hands(session, rest):
                else "Your keyboard and mouse are yours. I ask before using them.", voice=False)
 
 
-def schedule(session, rest):
-    verb, _, which = rest.strip().partition(" ")
-    if verb == "cancel":
-        dropped = session.schedule.cancel(which)
+def scheduled(session):
+    return "\n".join(filter(None, [session.schedule.listing() if session.schedule.items() else "",
+                                   session.triggers.listing()])) or "Nothing is scheduled."
+
+
+def unschedule(session, which):
+    return session.schedule.cancel(which) or session.triggers.cancel(which)
+
+
+def goals(session, arguments):
+    verb = {"pause": "paused", "drop": "dropped"}.get(arguments[0].lower()) if arguments else None
+    if arguments and (not verb or len(arguments) != 2):
+        raise Refusal("Use /goals, /goals pause <number> or /goals drop <number>.")
+    if verb:
+        session.goals.update_state(arguments[1], verb, "by the user")
+    session.log("Jarvis", session.goals.listing())
+
+
+def known_skills(session, arguments):
+    lines = [f"{skill['name']}: {skill['when']}" for skill in skills.every(session)]
+    session.log("Jarvis", "\n".join([*lines, f"They are files in {skills.folder(session)}, yours to edit."])
+                if lines else "No skills yet. Tell me how you like something done, and ask me to remember it.")
+
+
+def schedule(session, arguments):
+    if arguments[:1] == ["cancel"]:
+        which = " ".join(arguments[1:])
+        dropped = unschedule(session, which)
         report(session, f"Cancelled: {dropped}" if dropped else "That does not match exactly one.", voice=False)
     else:
-        report(session, session.schedule.listing(), voice=False)
+        report(session, scheduled(session), voice=False)
 
 
 def slash(session, text):
@@ -301,6 +345,10 @@ def slash(session, text):
     except Refusal as error:
         session.log("System", str(error))
     return True
+
+
+def ran(session, arguments):
+    session.log("Jarvis", session.deeds.history(session.conductor.agent(" ".join(arguments)) if arguments else None, limit=30))
 
 
 def undo(session, arguments):
@@ -484,5 +532,5 @@ COMMANDS = {
     "/spawn": spawn, "/focus": focus, "/stop": stop, "/agents": agents, "/status": agents,
     "/fork": fork, "/resume": resume, "/merge": merge, "/discard": discard,
     "/workspace": workspace, "/workspaces": workspace, "/projects": projects_folder, "/phone": phone,
-    "/mcp": mcp, "/browser": browser,
+    "/commands": ran, "/goals": goals, "/skills": known_skills, "/mcp": mcp, "/browser": browser,
 }

@@ -31,6 +31,8 @@
 **Run a team of agents**
 - Up to four Claude Code or Codex agents at once, each with its own folder, conversation and approvals.
 - A second agent in the same repository gets its own git worktree. Merge, fork, resume, check or undo its work by asking.
+- Always knows what they run: ask **what's running?** and hear which command, for how long and how the last one ended.
+- **Keep at it until the tests pass**: a goal goes on round after round by itself, until it is proven done or needs you.
 - For substantial work, one model leads and the other challenges the plan and reviews the change.
 
 **Stay in control**
@@ -44,9 +46,13 @@
 - Researches the web, with sources. Reads your calendar and mail.
 - Connects to any MCP server: Slack, Jira, documents and more.
 - Reminders, routines, spoken briefings, meeting warnings and music.
+- **When a PDF lands in Downloads, file it**: acts when a file arrives, or a project's tests or CI break.
+- Runs your own Shortcuts, so lights, scenes and Focus modes are a sentence away.
+- Timers, the time, the volume and your list are answered on the spot, without a model.
 
 **Remembers you**
 - Keeps every conversation, fact and report for good in a folder on your Mac, and learns the notes you drop in it.
+- Learns the way you like things done as skills you can read and edit, and looks back once a day for what you left open.
 - Brings back only what bears on what you just asked, so memory does not eat your plan.
 - Uses the latest Sonnet and fits the effort to each request: quick for small things, careful for hard ones.
 

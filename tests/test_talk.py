@@ -33,12 +33,12 @@ class Talking(unittest.TestCase):
 
     def test_you_can_keep_talking_without_the_name(self):
         self.start()
-        self.hear("what are my tasks")
+        self.hear("which task comes first")
         self.answer()
         self.session.deadline = 0
         self.session.update()
         self.hear("and the second one")
-        self.assertEqual(sum("what are my tasks" in item for item in self.asked()), 1)
+        self.assertEqual(sum("which task comes first" in item for item in self.asked()), 1)
         self.assertEqual(sum("and the second one" in item for item in self.asked()), 1)
 
     def test_thats_all_ends_it(self):

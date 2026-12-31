@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from . import codex_guard, guard, reading, writing
+from .deeds import unwrap
 from .transport import JsonProcess
 
 
@@ -18,6 +19,40 @@ def user_said(allowed, note):
         return f"The user allowed that, and also said: “{note}”. Keep it in mind."
     return (f"The user did not allow that as it was. They said: “{note}”. "
             "Take that into account, and ask again if you still need to.")
+
+
+EXIT = re.compile(r"exit code (-?\d+)", re.I)
+
+
+def claude_step(block):
+    """A tool call of Claude's as something it does, for deeds.py, or None for mere reading."""
+    name, given = block.get("name", ""), block.get("input") or {}
+    if name == "Bash":
+        kind, what = "command", given.get("command")
+    elif name in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+        kind, what = "edit", f"{name} {given.get('file_path') or given.get('notebook_path') or ''}"
+    elif name in ("WebSearch", "WebFetch"):
+        kind, what = "web", given.get("query") or given.get("url")
+    elif name in ("Task", "Agent"):
+        kind, what = "helper", given.get("description")
+    elif name.startswith("mcp__") and not name.startswith("mcp__jarvis__"):
+        kind, what = "tool", name[5:].replace("__", " ")
+    else:
+        return None
+    return {"id": block.get("id"), "kind": kind, "what": what, "why": given.get("description") if kind == "command" else "",
+            "background": given.get("run_in_background") is True}
+
+
+def claude_result(block, details):
+    """How a tool call ended. One that carries on in the background has not."""
+    if isinstance(details, dict) and details.get("backgroundTaskId"):
+        return {"id": block.get("tool_use_id"), "background": True}
+    content = block.get("content")
+    if isinstance(content, list):
+        content = "\n".join(part.get("text", "") for part in content if isinstance(part, dict))
+    failed = block.get("is_error") is True
+    code = EXIT.match(str(content or "")) if failed else None
+    return {"id": block.get("tool_use_id"), "ok": not failed, "code": int(code[1]) if code else None, "output": content}
 
 
 @dataclass
@@ -431,11 +466,17 @@ class Codex(Engine):
             self.items[item["id"]] = item
             if item["type"] == "commandExecution":
                 self.emit("activity", item.get("command") or "Shell command")
+                self.emit("step", {"id": item["id"], "kind": "command", "what": unwrap(item.get("command"))})
             elif item["type"] == "fileChange":
                 paths = [change["path"] for change in item.get("changes", [])]
                 self.emit("activity", "Edit " + ", ".join(paths))
+                self.emit("step", {"id": item["id"], "kind": "edit", "what": "Edit " + ", ".join(paths)})
         elif method == "item/completed":
             item = params["item"]
+            if item["type"] in ("commandExecution", "fileChange"):
+                code = item.get("exitCode")
+                self.emit("step_done", {"id": item["id"], "code": code, "output": item.get("aggregatedOutput"),
+                                        "ok": item.get("status", "completed") == "completed" and not code})
             if item["type"] == "agentMessage":
                 sent = "".join(self.streamed.pop(item["id"], []))
                 final = item.get("text", "")
@@ -667,6 +708,13 @@ class Claude(Engine):
             session = message.get("session_id")
             if message.get("subtype") == "compact_boundary":
                 self.emit("compacted", None)
+            if message.get("subtype") == "task_started" and message.get("is_backgrounded"):
+                self.emit("step_done", {"id": message.get("tool_use_id"), "background": True})
+            if message.get("subtype") == "task_notification":
+                summary, status = str(message.get("summary") or ""), message.get("status")
+                code = EXIT.search(summary)
+                self.emit("step_done", {"id": message.get("tool_use_id"), "code": int(code[1]) if code else None,
+                                        "ok": {"completed": True, "failed": False}.get(status), "output": summary})
             if message.get("subtype") == "init" and message.get("mcp_servers"):
                 self.emit("servers", message["mcp_servers"])
             if message.get("subtype") == "init" and session and session != self.session:
@@ -692,6 +740,9 @@ class Claude(Engine):
             for block in message.get("message", {}).get("content", []):
                 if block["type"] == "tool_use":
                     self.emit("activity", block["name"])
+                    step = claude_step(block)
+                    if step:
+                        self.emit("step", step)
                 elif block["type"] == "text" and not message.get("parent_tool_use_id"):
                     sent = "".join(streamed.pop(0)) if streamed else ""
                     final = block.get("text", "")
@@ -704,6 +755,11 @@ class Claude(Engine):
                                              ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")))
                 self.emit("segment", None)
                 self.streamed.clear()
+        elif kind == "user":
+            content = message.get("message", {}).get("content")
+            for block in content if isinstance(content, list) else []:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    self.emit("step_done", claude_result(block, message.get("tool_use_result")))
         elif kind == "result":
             used = message.get("usage")
             if used:

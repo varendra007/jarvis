@@ -11,6 +11,8 @@ import uuid
 from collections import deque
 from dataclasses import dataclass, field
 
+from .deeds import lasted
+
 FIRST_WORD = 600  # Quiet seconds before the first spoken "still on it": the screen shows the rest.
 LONGEST_WAIT = 1800  # And between later ones.
 BELIEVABLE = 4 * 3600  # Older records counted the hours spent waiting for you; those are left out.
@@ -34,7 +36,7 @@ DOING = {"research": "looking into it", "think": "working out the approach", "re
 
 
 def activity(item):
-    """A tool or command in plain words. Commands are never read out."""
+    """A tool or command in plain words. A whole command is never read out."""
     item = str(item)
     if item in {"Read", "Grep", "Glob", "LS", "NotebookRead"} or item.startswith("Reading without asking"):
         return "reading through the code"
@@ -42,7 +44,7 @@ def activity(item):
         return "making changes"
     if item in {"WebSearch", "WebFetch"}:
         return "looking something up"
-    if item == "Bash" or " " in item:
+    if item == "Bash" or item.startswith("$ ") or " " in item:
         return "running commands"
     return "working through it"
 
@@ -239,5 +241,8 @@ class Progress:
                 line = f"{self.place(job)}I'm waiting for your answer before I can go on."
             elif usual:
                 line += f" Work like this has usually taken {lasting(usual)}."
+            running = self.session.deeds.running(job.agent)
+            if running and job.agent.id not in {request.owner for request in self.session.requests}:
+                line += f" Right now that's {running[-1].spoken()}, {lasted(running[-1].seconds())} so far."
             lines.append(" ".join(filter(None, (line, self.session.worklog.so_far(job.agent)))))
         return " ".join(lines)

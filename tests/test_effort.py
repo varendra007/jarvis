@@ -43,7 +43,7 @@ class Routing(unittest.TestCase):
         self.session.on_engine("done", None, self.brain)
 
     def test_the_running_brain_is_told_only_when_the_level_changes(self):
-        for text in ("what time is it", "what day is it", "design a cache for the shop", "go ahead", "thanks"):
+        for text in ("how are you", "is it raining", "design a cache for the shop", "go ahead", "thanks"):
             self.ask(text)
         self.assertEqual(self.levels(self.brain), ["low", "high", "low"])
         last = self.session.sent[self.brain.id][-1]

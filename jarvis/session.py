@@ -16,8 +16,10 @@ from .brain import Brain, with_rules
 from .briefing import LONGEST, Briefings, from_report, headline, pieces
 from .browser import Browser
 from .conductor import Conductor, Refusal
+from .deeds import Deeds
 from .engines import ENGINES, Approval, Options, Questions, user_said
 from .gate import Gate
+from .goals import Goals
 from .hands import Hands
 from .chat import Chat
 from .heardlog import HeardLog
@@ -27,12 +29,14 @@ from .mind import Mind
 from .pair import Pairs, Step
 from .phone import Phone, as_said
 from .progress import Progress
+from .reflect import Reflection
 from .research import Research
 from .services import Services
 from .schedule import Schedule
 from .screensaver import ASK as MUSIC_QUESTION, ScreenSaver
 from .speech import SpokenReply, gist, plain
 from .talks import Question, Talks
+from .triggers import Triggers
 from .undo import Undo
 from .usage import Ledger
 from .worklog import Worklog
@@ -261,6 +265,10 @@ class Session:
         self.services = Services(self)
         self.browser = Browser(self)
         self.schedule = Schedule(self)
+        self.goals = Goals(self)
+        self.deeds = Deeds(self)
+        self.triggers = Triggers(self)
+        self.reflection = Reflection(self)
         self.gate = Gate(self)
         self.hands = Hands(self)
         self.mind = Mind(self)
@@ -408,12 +416,12 @@ class Session:
             except (OSError, sqlite3.Error) as error:
                 self.log("System", f"Could not save to long-term memory: {error}")
 
-    def recollect(self, query, limit, **options):
+    def recollect(self, query, budget, **options):
         """(what the vault holds on this, the ids used), or two empties."""
-        if not self.vault or limit <= 0:
+        if not self.vault or budget <= 0:
             return "", []
         try:
-            return self.vault.about(query, limit, **options)
+            return self.vault.about(query, budget, **options)
         except (OSError, sqlite3.Error) as error:
             self.log("System", f"Could not search long-term memory: {error}")
             return "", []
@@ -2011,6 +2019,10 @@ class Session:
         elif event == "activity":
             agent.activity.append(data.replace("mcp__jarvis__", "") if isinstance(data, str) else data)
             self.narrate(agent)
+        elif event == "step":
+            self.deeds.start(agent, data)
+        elif event == "step_done":
+            self.deeds.finish(agent, data)
         elif event == "delta":
             agent.partial += agent.spoken_reply.push(data) if agent.spoken_reply else data
             if agent.turn_voice_replies == "live":
@@ -2022,6 +2034,7 @@ class Session:
         elif event in {"done", "segment"}:
             self.finish_segment(agent)
             if event == "done":
+                self.deeds.over(agent)
                 self.finish_turn(agent)
         elif event in {"approval", "question"}:
             self.enqueue(data, agent)
@@ -2149,6 +2162,8 @@ class Session:
             self.hands.release(by_you=False)
         if agent.role == "worker" and not agent.pending_prompts:
             self.schedule.agent_finished(agent, agent.reply_failed or agent.silence_output)
+            self.goals.agent_finished(agent, agent.reply_failed or agent.silence_output)
+            self.deeds.file(agent)
         if agent.role == "brain" and self.next_mode:
             name, self.next_mode = self.next_mode, ""
             waiting = list(agent.pending_prompts)
@@ -2205,6 +2220,7 @@ class Session:
             if agent.engine:
                 self.try_engine(lambda: agent.engine.receive(data), agent)
         elif event == "exit":
+            self.deeds.over(agent, gone=True)
             if agent.role == "brain" and agent.options and agent.options.resume and not agent.report:
                 # The saved conversation could not be reopened. Start a new one.
                 waiting = list(agent.pending_prompts)
@@ -2238,6 +2254,7 @@ class Session:
             self.progress.drop(agent)
             if agent.role == "worker":
                 self.schedule.agent_finished(agent, True)
+                self.goals.agent_finished(agent, True)
             hint = "Use /engine to reconnect." if agent.role == "solo" else "It can be resumed."
             agent.log("Engine", f"Engine exited ({data}). {hint}")
             if agent.activity:
@@ -2273,6 +2290,7 @@ class Session:
                     apply(verdict)
             elif source == "watch":
                 self.mind.observe(data)
+                self.triggers.news(data)
             elif source == "thought":
                 self.mind.received(data)
             elif source == "audio":
@@ -2315,6 +2333,9 @@ class Session:
         self.research.update()
         self.browser.update()
         self.schedule.update()
+        self.goals.update()
+        self.triggers.update()
+        self.reflection.update()
         self.progress.update()
         self.worklog.update()
         self.mind.update()

@@ -74,6 +74,10 @@ Only one agent writes to a checkout. A second agent in the same git repository g
 
 You deal with Jarvis, not with the steps behind it. It says what it is doing as each stage begins, and only after ten quiet minutes says, in one line for everything under way, that it is still on it (then every half hour). Time spent waiting for your answer is not counted. On a screen at least 90 × 30 each agent has its own row: what it is doing and for how long. Once three pieces of work of a kind have finished, it also says how long that kind has usually taken. Ask **how's it going** or **how long** at any time; the answer comes from Jarvis itself and uses no tokens. **Be quiet** keeps the updates on screen only, and so does music while it plays.
 
+### What it is running
+
+Jarvis sees every command its agents run, on Claude and on Codex, as it happens and without spending tokens. Ask **what's running?**, **what is Atlas running?** or **how's it going?** and it answers at once: which command, for how long, and whether it waits for you. Anything else, such as **is it stuck?** or **did the tests pass, and what did they print?**, goes to the brain, which can look up each command, its exit code and the end of its output. Commands left running in the background, such as a dev server, are listed until they end. `/commands [name]` shows the whole list. What looks like a key or password is hidden. Outputs are kept only while Jarvis runs; long-term memory gets a line with the commands of each piece of work. What the secretary, the services and the browser do is not listed.
+
 ### What it is doing to the project
 
 - **Who works where** is at the top: your work folder, then each agent with its project and that project's branch, such as `Atlas → billing ⎇ main`. On an agent's own view it is the project's folder and branch, with commits to push or pull and how many files are uncommitted.
@@ -103,6 +107,10 @@ A long conversation is read again at every step, so Jarvis keeps them short. Age
 
 **Effort.** Each request gets low, medium or high effort from its own words: low for a question or a small mechanical step, high for debugging, design, security and other hard work, and medium between. Choosing uses no tokens, and the level changes on the running conversation without losing what is cached. Say **think hard about this** for high, or set `"effort"` to `"low"`, `"medium"` or `"high"` to fix it, or `""` to leave it to the CLI. Set `"reviewer_effort"` to `"low"`, `"medium"` or `"high"` in `~/.jarvis/config.json` for the second model. `/measures` lists what recent jobs took: time and tokens for each step, how the review came out and whether you seemed to correct it.
 
+### Goals
+
+**Keep at it until checkout takes under 200 ms** makes a goal: what you want, and what proves it is done. When an agent finishes a round, Jarvis reads its report and the commands it really ran, and starts the next step by itself, until the goal is met or needs you. It pauses and tells you after 8 rounds (ask for up to 30), when an agent fails or is stopped, and when 90% of a plan window is used. It cannot give itself more rounds: only **go on** does. Approvals are the same as for any other work. `/goals` lists them, with `/goals pause 1` and `/goals drop 1`. After a restart a goal waits for your word.
+
 ## Hearing what was done
 
 You don’t have to read the reports. When a job or research finishes, Jarvis briefs you aloud the way a colleague would: what it did and how it came out, each finding or change in order, what is still open and what you should do next. A briefing you did not hear is kept for three days.
@@ -125,6 +133,10 @@ Ask the brain to open an app, web address, file or folder, send a notification, 
 Say **what is this error** and the brain looks at your screen: the front app, window title, selected text and a screenshot of the display holding the front window (the main display if that cannot be told). With more than one display you can say **look at my second screen**, **the other monitor**, **the left screen** or **all my screens**; the main display is number 1 and the rest count from left to right. It sees only what is visible on each display at that moment: hidden desktops (Spaces), minimized and hidden windows are not visible, and it does not switch desktops. It does this only when your request calls for it, says so in the conversation, and deletes the screenshot file at once. What it sees is sent to the model provider. Grant your terminal **Screen Recording**, and **Accessibility** for window titles and selections, in **System Settings → Privacy & Security**. The small helper compiles on first use.
 
 Calling Jarvis with a bare **Hey Jarvis** or a double clap brings it forward, which can cover what you want to ask about. So just before it does, Jarvis takes a picture of the display you were working on (with the app, window title and selected text), and uses it if you then ask about the screen while Jarvis is in front, naming the window it is describing. It is held in memory for two minutes and goes nowhere unless you ask about the screen. Set `"remember_screen": false` in `~/.jarvis/config.json` to switch it off. This works in iTerm2 and Terminal. It cannot help when Jarvis Wake is starting Jarvis from closed: ask in one breath then, or show the window again.
+
+**Your shortcuts.** Anything the Shortcuts app can do, Jarvis can start: **turn off the lights**, **start my writing focus**. Make the shortcut once, with the lights or scene of the Home app, for example, and ask for it. The first run of each is approved by you, since Jarvis cannot see what one does; after that it runs without asking. Remove a name from `"shortcuts_allowed"` in `config.json` to be asked again.
+
+**What you copied.** **Explain what I just copied** reads the clipboard, and **put that on my clipboard** fills it. It is read only when you mention it, and something that looks like a password is left alone.
 
 ## Your keyboard and mouse
 
@@ -180,6 +192,12 @@ Jarvis keeps this record in `~/.jarvis/heard.json` for two days. It includes wha
 ## Reminders and routines
 
 **Remind me in twenty minutes**, **every weekday at nine brief me**, **at six check the build**, or **when Atlas finishes, run the tests**. **/schedule** lists them and **/schedule cancel 2** drops one. They are kept across restarts. Reminders also come while Jarvis is closed, if **Jarvis Wake** is running and the Mac is awake: it says and notifies them without opening a window. Everything else happens only while Jarvis is running. A reminder is said aloud, even while an approval waits, and posted as a notification with its words: on the iPhone when its page is connected, otherwise on the Mac. Those words can show on a locked screen. A missed reminder is still given; something to do that is more than an hour late is reported instead. Scheduled work asks for the same approvals as any other.
+
+**Small things are done on the spot**, with no model and no tokens: the time and date, **set a timer for five minutes**, **remind me in an hour to call Sam**, **volume 40**, **how much battery is left**, **add milk to my list** and **what's on my list**. Anything with more to it goes to the brain.
+
+### When something happens
+
+**When a PDF lands in Downloads, file it under invoices**, **if the shop's tests break, find out why**, **tell me when CI is green again**. Jarvis can wait for a file arriving in a folder, a project's tests or CI failing, and either passing again, then do something or remind you. Noticing is plain code and uses no tokens; doing it is a request like any other, with the same approvals. A file counts once it has stopped growing, only its name is passed on, and files that came while Jarvis was closed are not news. Private folders such as `~/.ssh` and `~/Library` cannot be watched. Tests and CI are looked at every `watch_minutes`, and tests need `/workspace test`. One that fires more than ten times in an hour is switched off. They are listed with **/schedule**; **/schedule cancel W1** drops one.
 
 ## Calendar and email
 
@@ -255,6 +273,14 @@ What looks like a key or password is hidden before it is saved. Answers from mai
 ```json
 {"modes": {"work": {"voice": "Daniel", "claude_config_dir": "~/.claude-work", "codex_home": "~/.codex-work"}}}
 ```
+
+### Skills
+
+Teach Jarvis how you like something done, **when I say stand-up, give me the last commit and what's uncommitted; remember that**, and next time a word is enough. Each skill is a Markdown file in the `skills` folder of long-term memory, yours to edit. Jarvis always knows their names, and reads the steps only when it uses one. It learns one only when you teach it or agree to its offer, and a changed skill keeps its earlier version in `skills/.earlier`. A skill allows nothing that is not allowed already. `/skills` lists them.
+
+### Looking back
+
+Once a day, when nothing is going on, one short Claude call with no tools reads the last day you talked. Lasting facts about you and your work go into long-term memory; what was left open, and a routine you repeat, are mentioned once in your next briefing. Nothing is changed, removed or put on your list. The conversation screen shows what was noted. A day with fewer than three exchanges is skipped, and `"reflection": false` in `config.json` turns it off.
 
 ## Voice and approvals
 
