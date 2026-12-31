@@ -38,6 +38,10 @@ PAIRING = re.compile(r"\.jarvis/+(?:(?:phone(?:-device)?|config|mcp)\.json|mcp/|
 # for either is put to you like anything destructive.
 BUTTONS = re.compile(r"(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]):47623/+api/+(?:act|unlock)|\.jarvis/+board-sessions")
 
+# Asking the Keychain, or Jarvis's helper, for the keys of connected services.
+KEYCHAIN = re.compile(r"\bsecurity\s+(?:-\w+\s+)*(?:find-(?:generic|internet)-password|dump-keychain|export)\b"
+                      r"|\bsecurity\s+-i\b|jarvis-services|credentials(?:\.py)?[\"']?\s+(?:header|run)\b")
+
 FRESH = "\0fresh"  # Stands for a folder or file made by mktemp in this command: nothing of yours is in it.
 UNKNOWN = "\0unknown"  # A path that cannot be worked out from the command.
 
@@ -731,7 +735,7 @@ def destroys(tool, arguments, cwd=None, scratch=None):
     arguments = arguments if isinstance(arguments, dict) else {}
     if tool in {"Bash", "PowerShell"}:
         command = str(arguments.get("command", ""))
-        if BUTTONS.search(command):
+        if BUTTONS.search(command) or KEYCHAIN.search(command):
             return True
         if tool == "Bash" and reading.read_only(command, cwd):
             return False

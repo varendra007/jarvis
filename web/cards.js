@@ -282,7 +282,7 @@ function boardPage() {
       fetchCard();
     },
     show(now) {
-      slot(request, [now.request, now.unlocked], () => requestPanel(now));
+      slot(request, [now.request, now.unlocked, now.needs], () => [requestPanel(now), needsPanel(now.needs)]);
       // What a card is doing changes without anything new on the record, so look again every few seconds.
       if (!dragging && (now.changed !== seen || Date.now() - last > 3000)) {
         seen = now.changed;

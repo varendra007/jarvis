@@ -258,9 +258,15 @@ Its answers are shown and spoken, and are never put into the brain's conversatio
 
 Jarvis is also your MCP gateway: connect Slack, Jira, mail, calendar, documents or any other MCP server, then just ask. **What did Priya post in the release channel**, **create a ticket for the slow export**, **move tomorrow's review to four**. A separate **Services** session does the work, with the tools of your servers and of your Claude account's connectors, and nothing that reaches your Mac: no commands and no files.
 
-**Your Claude account's connectors** (Gmail, Calendar, Drive, Atlassian, Slack, Notion and the rest) need no setup here. Add or sign in to them in your claude.ai connector settings and they appear by themselves. Use this for anything that signs in through a browser.
+**Your Claude account's connectors** (Gmail, Calendar, Drive, Atlassian, Slack, Notion and the rest) need no setup here. Add or sign in to them in your claude.ai connector settings and they appear by themselves.
 
-**Your own servers** are added by typing, never by voice or by Jarvis itself:
+**Just ask for one.** “Connect Linear” picks it from a catalogue of 175 services, finds out what it wants, and puts to you only that: **Sign in**, or a box for a key, on the website under **Setup** and in the board's **Also needs you** list. You can also search the catalogue there, or add any address. Jarvis itself connects only what is in the catalogue.
+
+- **Keys and sign-ins go to your Mac's Keychain.** They are typed on the website or given in your own browser, never shown again, and are not in a config file, a prompt or the record. Claude Code asks for them as it connects, and only for the address they were given for.
+- **Signing in** works with services that let a new program register itself (OAuth with PKCE). It happens on the Mac. Where it is not offered, give a key.
+- **The catalogue** is copied from [agentZ](../third_party/agentZ/README.md). An entry is not a recommendation, and Jarvis has tried none of them.
+
+**Your own servers** can also be typed:
 
 ```sh
 /mcp add github https://api.githubcopilot.com/mcp --header "Authorization: Bearer ${GITHUB_TOKEN}"
@@ -272,7 +278,7 @@ Jarvis is also your MCP gateway: connect Slack, Jira, mail, calendar, documents 
 /mcp remove files
 ```
 
-They are kept in `~/.jarvis/mcp.json`, readable only by you, in the usual `mcpServers` form, so you can also edit it. Write `${NAME}` for a token and Claude Code fills it in from your environment, which keeps it out of the file. Jarvis has no sign-in of its own for a server you add: give it a token, or add it as a claude.ai connector.
+They are kept in `~/.jarvis/mcp.json`, readable only by you, in the usual `mcpServers` form, so you can also edit it. To keep a command's token in the Keychain, name it without a value, `--env GITHUB_TOKEN`, and give it under Setup. A value typed after `=` or in `--header` is written in that file; `${NAME}` is filled in from your environment instead.
 
 What a call may do:
 

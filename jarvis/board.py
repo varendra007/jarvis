@@ -20,7 +20,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import controls, doctor, mac, phone, skills
+from . import catalog, controls, doctor, mac, phone, skills
+from .connections import CALLBACK
+from .services import LEVELS
 from .conductor import Refusal
 
 PORT = 47623
@@ -28,7 +30,8 @@ HTTPS_PORT = 8444  # Where Tailscale offers it to your own devices.
 WEB = Path(__file__).resolve().parent.parent / "web"
 FILES = {"/": ("board.html", "text/html"), "/board.js": ("board.js", "text/javascript"),
          "/board.css": ("board.css", "text/css"), "/style.css": ("style.css", "text/css"),
-         "/orb.js": ("orb.js", "text/javascript"), "/cards.js": ("cards.js", "text/javascript"), "/icon.png": ("icon.png", "image/png"),
+         "/orb.js": ("orb.js", "text/javascript"), "/cards.js": ("cards.js", "text/javascript"),
+         "/setup.js": ("setup.js", "text/javascript"), "/icon.png": ("icon.png", "image/png"),
          "/board.webmanifest": ("board.webmanifest", "application/manifest+json")}
 POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
           "manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -77,6 +80,7 @@ class Board:
         self.codes = {}  # Fingerprint of a code not used yet: when it stops working.
         self.signed = {}  # Fingerprint of a cookie: when it stops working.
         self.lock = threading.Lock()
+        self.unwell = (0.0, [])  # What last looked wrong on this Mac, and when it was looked at.
 
     # Serving ---------------------------------------------------------------------
 
@@ -244,6 +248,7 @@ class Board:
                 for agent in session.fleet if agent.role in {"brain", "solo", "worker"} and agent.id not in session.trail.open]
         return {"changed": session.trail.changed, "mode": session.mode, "at": now, "waiting": waiting, "running": running,
                 "request": controls.waiting(session, unlocked), "unlocked": unlocked, "board": session.cards.summary(),
+                "needs": [*session.connections.needs(), *self.troubles()],
                 "idle": idle, "queued": sum(len(agent.pending_prompts) for agent in session.fleet),
                 "links": {"browser": session.browser.connected(), "phone": session.phone.connected,
                           "microphone": bool(session.mic), "voice": bool(session.voice)},
@@ -256,6 +261,15 @@ class Board:
             return ""  # Its steps can hold other people's words.
         job = self.session.progress.jobs.get(agent.id)
         return self.session.progress.doing(job) if job else ""
+
+    def troubles(self):
+        """What is wrong here that only you can put right, such as a permission macOS wants."""
+        at, found = self.unwell
+        if time.monotonic() - at > 10:
+            found = [{"name": item["name"], "title": item["name"], "wants": "fix", "what": item["what"], "fix": item["fix"]}
+                     for item in doctor.inside(self.session) if item["state"] == "bad" and item["name"] != "Chrome"]
+            self.unwell = (time.monotonic(), found)
+        return found
 
     # The board -----------------------------------------------------------------------
 
@@ -280,6 +294,14 @@ class Board:
         return {**found, "doing": session.cards.doing(found), "live": agent.label if agent else "",
                 "agent_id": agent.id if agent else 0, "working": bool(agent) and session.cards.working(agent),
                 "copy": review and bool(found["agent"])}
+
+    def setup(self, words):
+        connections = self.session.connections
+        have = {server.get("url") for server in connections.servers().values()}
+        return {"connections": connections.listing(), "levels": list(LEVELS),
+                "found": [{"title": title, "host": urlsplit(url).hostname, "added": url in have}
+                          for title, url in connections.search(words, 20)],
+                "catalogue": len(catalog.SERVICES)}
 
     def plans(self):
         """What will happen, or goes on over days: goals, schedules, triggers, workflows and your tasks."""
@@ -313,6 +335,8 @@ class Board:
             return self.ask(lambda: self.now(unlocked))
         if path == "/api/board":
             return self.ask(self.cards)
+        if path == "/api/setup":
+            return self.ask(lambda: self.setup(words))
         if path.startswith("/api/card/"):
             card = self.ask(lambda: self.card(path[len("/api/card/"):]))
             if card:
@@ -395,6 +419,8 @@ class Page(BaseHTTPRequestHandler):
                 return self.reply(200, (WEB / name).read_bytes(), kind, head=head)
             except OSError:
                 return self.reply(404, head=head)
+        if address.path == CALLBACK:
+            return self.signed_in({name: values[-1] for name, values in parse_qs(address.query).items()})
         if not self.keyed():
             return self.reply(401, b'{"error": "The key is missing or wrong. Open the page with /board."}', head=head)
         try:
@@ -407,6 +433,18 @@ class Page(BaseHTTPRequestHandler):
         if found is None:
             return self.reply(404, b'{"error": "There is no such thing."}', head=head)
         return self.reply(200, json.dumps(found, ensure_ascii=False).encode("utf-8", "replace"), head=head)
+
+    def signed_in(self, values):
+        """Where a service's sign-in page sends the browser back. Only a sign-in Jarvis started is taken."""
+        connections = self.board.session.connections
+        try:
+            taken = self.board.ask(lambda: connections.finish(
+                values.get("state", ""), values.get("code", ""), values.get("error", "")))
+        except queue.Empty:
+            taken = False
+        words = ("Signing in. You can close this page." if taken
+                 else "That sign-in could not be taken. Start it again from the website, under Setup.")
+        return self.reply(200 if taken else 400, words.encode(), "text/plain")
 
     def button(self, path, body):
         """A press on the page: unlocking it, or one of its buttons."""

@@ -9,12 +9,14 @@ and never put into the brain's conversation.
 import json
 import os
 import re
+import shlex
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import gate, guard, reading
+from . import credentials, gate, guard, reading
 from .agents import Agent
 from .conductor import Refusal
 from .engines import Options
@@ -32,6 +34,7 @@ CONNECTORS = ("Atlassian_Rovo", "Claude_Docs", "Figma", "Gmail", "Google_Calenda
 ALIASES = {"calendar": "googlecalendar", "drive": "googledrive", "mail": "gmail", "atlassian": "atlassianrovo",
            "jira": "atlassianrovo", "confluence": "atlassianrovo"}
 HANDED = 6000  # Characters of an answer that go to an agent.
+OURS = {"access", "agents", "title", "auth", "held", "secrets"}  # What Jarvis keeps about a server, not the engine.
 
 PERSONA = """\
 You are Jarvis's connected services. You carry out the user's request with the tools of the services connected \
@@ -106,6 +109,25 @@ def asked(words):
     return any(ASKED_TO_CHANGE.search(item) for item in words)
 
 
+def waiting(server):
+    """Whether it still wants a key or a sign-in that only you can give. Until then no engine is given it."""
+    if server.get("held"):
+        return False
+    return bool(server.get("secrets")) or server.get("auth") in ("", "key", "signin")
+
+
+def prepared(name, server):
+    """One server as an engine is given it: its keys are fetched from the Keychain as it connects, not written down."""
+    helper = str(Path(credentials.__file__).resolve())
+    clean = {field: value for field, value in server.items() if field not in OURS}
+    if server.get("secrets"):
+        clean.update(command=sys.executable,
+                     args=[helper, "run", name, "--", server["command"], *server.get("args", [])])
+    elif server.get("auth") in ("key", "signin"):
+        clean["headersHelper"] = shlex.join([sys.executable, helper, "header", name])
+    return clean
+
+
 def social(name, server):
     """Whether this is a public social network, where Jarvis only reads unless you say otherwise."""
     host = (urlparse(str(server.get("url", ""))).hostname or "").lower()
@@ -129,6 +151,9 @@ def parse(arguments):
         if word in {"--header", "--env"}:
             separator = ":" if word == "--header" else "="
             field, found, value = (rest.pop(0) if rest else "").partition(separator)
+            if word == "--env" and not found and re.fullmatch(r"[A-Za-z_]\w*", field):
+                server.setdefault("secrets", []).append(field)  # Its value goes to the Keychain, from the website.
+                continue
             if not found or not field.strip():
                 raise Refusal(usage)
             (headers if word == "--header" else env)[field.strip()] = value.strip()
@@ -220,9 +245,10 @@ class Services:
         return Path(self.scratch)
 
     def config(self, name, servers):
-        """An ``--mcp-config`` file only you can read: it can hold tokens."""
-        clean = {server: {field: value for field, value in settings.items() if field not in {"access", "agents"}}
-                 for server, settings in servers.items()}
+        """An ``--mcp-config`` file only you can read: it can hold tokens. "" when there is no server to give."""
+        clean = {server: prepared(server, settings) for server, settings in servers.items() if not waiting(settings)}
+        if not clean:
+            return ""
         Store(self.folder()).write(name, {"mcpServers": clean})
         return str(self.folder() / name)
 
@@ -230,7 +256,7 @@ class Services:
         servers = {name: server for name, server in self.registry()["mcpServers"].items() if self.level(name) != "off"}
         return Options(
             instructions=PERSONA, tools="ToolSearch", setting_sources="", permission_mode="manual",
-            mcp_config=self.config("services.json", servers) if servers else "", disallowed=self.off())
+            mcp_config=self.config("services.json", servers), disallowed=self.off())
 
     def signature(self):
         """What the session was started with, to tell whether it is out of date."""
@@ -246,7 +272,7 @@ class Services:
             return
         servers = {name: server for name, server in self.registry()["mcpServers"].items()
                    if server.get("agents", True) is not False and self.level(name) == "full"}
-        agent.options.mcp_config = self.config("agents.json", servers) if servers else ""
+        agent.options.mcp_config = self.config("agents.json", servers)
         agent.options.disallowed = self.off()
 
     # The session ------------------------------------------------------------------
@@ -350,7 +376,8 @@ class Services:
             where = (urlparse(str(server.get("url", ""))).hostname if server.get("url")
                      else Path(str(server.get("command", ""))).name)  # Never its arguments: they can hold tokens.
             shared = "" if server.get("agents", True) is not False else ", not for agents"
-            lines.append(f"{name} · {self.level(name)}{shared} · {where} · {seen.get(name, 'not used yet')}")
+            status = "needs you, on the website under Setup" if waiting(server) else seen.get(name, "not used yet")
+            lines.append(f"{name} · {self.level(name)}{shared} · {where} · {status}")
         for name, status in sorted(seen.items()):
             if prefix(name).startswith(CONNECTOR):
                 lines.append(f"{name} · {self.level(prefix(name))} · {status}")
@@ -383,6 +410,7 @@ class Services:
                 raise Refusal(f"There is already a server called {name}. /mcp remove {name} first.")
             registry["mcpServers"][name] = server
             self.save(registry)
+            self.session.connections.forget(name)  # Nothing kept for an earlier one of this name is its.
             unasked = server.get("access") == "read" and "--read-only" not in rest
             note = " It starts read-only, as a social network." if unasked else ""
             said = f"{name} added.{note}"
@@ -391,6 +419,7 @@ class Services:
                 raise Refusal(f"There is no server of your own called {rest[0]}.")
             del registry["mcpServers"][rest[0]]
             self.save(registry)
+            self.session.connections.forget(rest[0])
             said = f"{rest[0]} removed."
         elif verb in LEVELS and rest:
             said = self.change(" ".join(rest), verb)

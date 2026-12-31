@@ -17,6 +17,7 @@ from .briefing import LONGEST, Briefings, from_report, headline, pieces
 from .board import Board
 from .cards import Cards
 from .browser import Browser
+from .connections import Connections
 from .conductor import Conductor, Refusal
 from .deeds import Deeds
 from .engines import ENGINES, Approval, Options, Questions, user_said
@@ -268,6 +269,7 @@ class Session:
         self.workflows = Workflows(self)
         self.board = Board(self)
         self.cards = Cards(self)
+        self.connections = Connections(self)
         self.pairs = Pairs(self)
         self.talks = Talks(self)
         self.undo = Undo(self)

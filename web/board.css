@@ -222,3 +222,9 @@ body.drawn { overflow: hidden; }
   .column, .column.bare { display: flex; flex: 1 0 186px; max-width: 300px; }
   #toast { bottom: 24px; }
 }
+
+/* Eight sections on a narrow screen. */
+@media (max-width: 480px) { #tabs a { letter-spacing: 0; font-size: 9px; min-width: 0; } }
+.board .own { --c: var(--teal); }
+.board details > summary.textual { display: inline-block; cursor: pointer; }
+.board details[open] > * + * { margin-top: 8px; }

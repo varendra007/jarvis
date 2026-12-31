@@ -92,7 +92,7 @@ note it, schedule it or hand it out, without asking anything back.
 chat, issues or documents, and for any change in one, sending mail and adding events included, call use_service. \
 Both answer the user directly and you will not see the answer. To have an agent work with what use_service \
 found, set with_service_result, only when the user wants that.
-- Only the user can connect a new service, by typing /mcp add; say so if they ask you to.
+- To connect a service that is not there yet, use connect_service. Their Claude account's connectors need no connecting. A key or sign-in is theirs to give on the website, under Setup: never ask for it aloud, and never take one that is said or typed to you.
 - Only deleting and taking the keyboard and mouse ask the user for approval, and the tools do that themselves. \
 Never ask for permission in your own words. Everything else goes ahead at once, so do only what was asked for: \
 merge, publish or send when the user wants it, not on your own idea.
@@ -252,6 +252,9 @@ TOOLS = [
          when=text("today (default), yesterday or this week.")),
     tool("recall", "Search long-term memory: past conversations, facts, the user's own notes, tasks and reports.",
          ("query",), query=text("What it was about, in a few telling words; empty returns the latest entries.")),
+    tool("connect_service", "Connect a service (an MCP server) from the catalogue of well-known ones, so that you and "
+         "agents can use it. You never take a key or password: whatever it needs is asked for on the website.",
+         ("service",), service=text("Its name, such as GitHub, Linear or Notion.")),
     tool("add_card", "Put a job on the board. Queued, it starts by itself when an agent is free; otherwise it waits "
          "in the inbox.", ("title",), title=text("The job in a few words."),
          details=text("The complete task for the agent that will do it, understandable on its own."),
@@ -608,6 +611,16 @@ def approval_history(session, arguments):
 def recall(session, arguments):
     found, _ = session.recollect(arguments["query"], 4000, limit=10)
     return found or "\n".join(session.memory.recall(arguments["query"])) or "Nothing found."
+
+
+def connect_service(session, arguments):
+    name = session.connections.connect(arguments["service"])
+    server = session.connections.get(name)
+    state = session.connections.state(name, server)
+    if state == "ready":
+        return f"{name} is in the list and ready."
+    return (f"{name} is in the list. I am finding out what it needs; the user is told, and gives any key or sign-in "
+            "on the website under Setup. Do not ask them for a key yourself.")
 
 
 def add_card(session, arguments):
@@ -1087,7 +1100,7 @@ HANDLERS = {item.__name__: item for item in (
     open_path, notify, ask_secretary, release_control, converse, stop_conversation, recent_actions, look_up,
     schedule, list_schedule, cancel_schedule, watch_for, set_goal, update_goal, list_goals, use_skill, save_skill,
     change_skill, look_back, save_workflow, run_workflow, list_workflows, show_website,
-    list_shortcuts, read_clipboard, copy_text, add_card, change_card, list_cards,
+    list_shortcuts, read_clipboard, copy_text, add_card, change_card, list_cards, connect_service,
     jarvis_setting, music, briefing, past_work, status_report, use_service, list_services, use_browser)}
 
 

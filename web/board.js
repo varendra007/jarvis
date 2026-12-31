@@ -144,7 +144,7 @@ function steps(events, opened) {
   }));
 }
 
-const PAGES = { board: "Board", now: "Now", work: "Work", trail: "Trail", plans: "Plans", mind: "Mind", usage: "Usage" };
+const PAGES = { board: "Board", now: "Now", work: "Work", trail: "Trail", plans: "Plans", mind: "Mind", usage: "Usage", setup: "Setup" };
 let live = null; // The last look at what is going on.
 let page = null; // {name, detail, element, refresh, tick}
 
@@ -170,7 +170,7 @@ function nowPage() {
         : busy ? `${count(busy, "thing")} under way${now.queued ? `, ${now.queued} queued` : ""}` : "Nothing under way";
       slot(links, now.links, () => Object.entries({ microphone: "Microphone", voice: "Voice", browser: "Chrome", phone: "Phone" }).map(([name, label]) =>
         h("span", { class: now.links[name] ? "on mint" : "ash" }, h("i"), `${label} ${now.links[name] ? "on" : "off"}`)));
-      slot(waiting, [now.request, now.unlocked], () => requestPanel(now));
+      slot(waiting, [now.request, now.unlocked, now.needs], () => [requestPanel(now), needsPanel(now.needs)]);
       slot(running, [now.running.map(({ steps, ...one }) => [one, steps.map((step) => [step.what, Math.floor(step.since / 5)])]), now.idle, now.unlocked], () => [
         panel("Under way", `${busy}`, "mint", busy ? now.running.map((one) => h("a", { class: "item", href: `#work/${one.id}` },
           h("div", { class: "top" }, h("b", null, one.who), h("span", { class: "grow" }, [one.workspace, one.engine].filter(Boolean).join(" · ")),
@@ -505,7 +505,7 @@ function usagePage() {
 
 // Going round ------------------------------------------------------------------------------
 
-const BUILD = { board: boardPage, now: nowPage, work: workPage, trail: trailPage, plans: plansPage, mind: mindPage, usage: usagePage };
+const BUILD = { setup: setupPage, board: boardPage, now: nowPage, work: workPage, trail: trailPage, plans: plansPage, mind: mindPage, usage: usagePage };
 let cameFrom = "";
 
 function go() {

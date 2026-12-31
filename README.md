@@ -47,7 +47,7 @@
 - Works your own Chrome, where you are already signed in: tabs, forms, files, history and downloads, without taking your mouse.
 - Acts in Mac apps with your keyboard and mouse, and answers questions about what is on your screen.
 - Researches the web, with sources. Reads your calendar and mail.
-- Connects to any MCP server: Slack, Jira, documents and more.
+- Connects to any MCP server: ask for one from a catalogue of 175, then sign in or paste its key. Keys stay in the Keychain.
 - Reminders, routines, spoken briefings, meeting warnings and music.
 - **When a PDF lands in Downloads, file it**: acts when a file arrives, a project's tests or CI break, or another program calls its address.
 - Runs your own Shortcuts, so lights, scenes and Focus modes are a sentence away.
@@ -115,4 +115,4 @@ Jarvis runs agents that can execute commands, and it can use your keyboard and m
 
 ## License
 
-[MIT](LICENSE). Claude Code, Codex and the other products named here belong to their owners; this project is not affiliated with them.
+[MIT](LICENSE). The service catalogue is a changed copy from agentZ, under [Apache 2.0](third_party/agentZ/LICENSE). Claude Code, Codex and the other products named here belong to their owners; this project is not affiliated with them.

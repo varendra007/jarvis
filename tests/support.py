@@ -4,8 +4,30 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
+from jarvis import credentials
 from jarvis.engines import ENGINES
 from jarvis.session import Session
+
+
+class FakeKeychain(credentials.Keychain):
+    """The Keychain as `security` keeps it, held in memory: tests never touch the real one."""
+
+    security = "/nonexistent/security"
+
+    def __init__(self):
+        self.items = {}
+
+    def item(self, account):
+        return self.items.get(account)
+
+    def command(self, line):
+        words = line.split()
+        account = words[words.index("-a") + 1]
+        if words[0] == "add-generic-password":
+            self.items[account] = bytes.fromhex(words[words.index("-X") + 1]).decode()
+        else:
+            self.items.pop(account, None)
+        return True
 
 
 def folder(test):
@@ -41,6 +63,7 @@ class FakeSession(Session):
         self.sent = {}
         self.launched = []
         super().__init__(args or arguments(), None)
+        self.connections.keys = FakeKeychain()
         self.audio_messages = []
         self.audio = SimpleNamespace(send=self.audio_messages.append, close=lambda: None)
         self.voice = self.mic = True

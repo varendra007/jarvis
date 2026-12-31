@@ -6,9 +6,10 @@ in front, and what destroys work only once the page has asked you twice."""
 
 import itertools
 
-from . import commands, phone, skills
+from . import commands, mac, phone, skills
 from .conductor import Refusal
 from .engines import Questions
+from .services import LEVELS
 
 SWITCHES = ("queue", "notifications", "learning", "quiet")
 GOAL_STATES = ("active", "paused", "done", "dropped")
@@ -150,6 +151,39 @@ def skill(session, values):
     return f"Done: {change(session, str(values.get('name', '')))}"
 
 
+def connect(session, values):
+    name = session.connections.connect(str(values.get("title", "")), str(values.get("url", "")))
+    return f"Added {name}. Looking at what it needs."
+
+
+def key(session, values):
+    header, prefix = values.get("header") or "Authorization", values.get("prefix")
+    title = session.connections.set_key(str(values.get("name", "")), str(values.get("key", "")), header,
+                                        "Bearer " if prefix is None else str(prefix))
+    return f"The key for {title} is in the Keychain."
+
+
+def values(session, given):
+    title = session.connections.set_values(str(given.get("name", "")),
+                                           given.get("values") if isinstance(given.get("values"), dict) else {})
+    return f"The values for {title} are in the Keychain."
+
+
+def signin(session, values):
+    return session.connections.sign_in(str(values.get("name", "")), mac.open_url)
+
+
+def disconnect(session, values):
+    return f"Removed {session.connections.disconnect(str(values.get('name', '')))} and what was kept for it."
+
+
+def level(session, values):
+    wanted = str(values.get("level", ""))
+    if wanted not in LEVELS:
+        raise Refusal("It is full, read or off.")
+    return session.services.change(str(values.get("name", "")), wanted)
+
+
 def setting(session, values):
     name, on = values.get("name"), values.get("on") is True
     if name not in SWITCHES:
@@ -172,7 +206,8 @@ def settings(session):
             "notifications": session.config.read("config.json", {}).get("notifications", True) is not False}
 
 
-ACTIONS = {item.__name__: item for item in (answer, card, copy, agent, workflow, unschedule, goal, skill, setting)}
+ACTIONS = {item.__name__: item for item in (answer, card, copy, agent, workflow, unschedule, goal, skill, setting,
+                                             connect, key, values, signin, disconnect, level)}
 
 
 def act(session, name, values):
