@@ -335,6 +335,8 @@ class Board:
             return self.ask(lambda: self.now(unlocked))
         if path == "/api/board":
             return self.ask(self.cards)
+        if path == "/api/metrics":
+            return self.ask(lambda: self.session.metrics.report(min(max(int(number(values, "days") or 30), 1), 365)))
         if path == "/api/setup":
             return self.ask(lambda: self.setup(words))
         if path.startswith("/api/card/"):

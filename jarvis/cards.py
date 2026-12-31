@@ -178,6 +178,10 @@ class Cards:
 
     def move(self, card, state, why="", mode="", who="Jarvis"):
         if state != card["state"]:
+            now = time.time()
+            if card["state"] == "needs":
+                card["waited"] = card.get("waited", 0) + now - card.get("entered", now)
+            card["entered"] = now
             self.noted(card, f"{LABELS[state]}. {why}".strip(), who)
             card["finished"] = time.time() if state in CLOSED else 0
         card["state"], card["why"] = state, clip(redact(why), 300)

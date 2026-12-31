@@ -228,3 +228,7 @@ body.drawn { overflow: hidden; }
 .board .own { --c: var(--teal); }
 .board details > summary.textual { display: inline-block; cursor: pointer; }
 .board details[open] > * + * { margin-top: 8px; }
+
+.turn .words { font-size: 12px; }
+td.clipped { max-width: 38vw; overflow: hidden; text-overflow: ellipsis; }
+.chart .burn { fill: none; stroke: rgb(var(--azure)); stroke-width: 2; }

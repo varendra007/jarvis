@@ -18,6 +18,7 @@ from .board import Board
 from .cards import Cards
 from .browser import Browser
 from .connections import Connections
+from .metrics import Metrics
 from .conductor import Conductor, Refusal
 from .deeds import Deeds
 from .engines import ENGINES, Approval, Options, Questions, user_said
@@ -270,6 +271,7 @@ class Session:
         self.board = Board(self)
         self.cards = Cards(self)
         self.connections = Connections(self)
+        self.metrics = Metrics(self)
         self.pairs = Pairs(self)
         self.talks = Talks(self)
         self.undo = Undo(self)
@@ -2417,6 +2419,7 @@ class Session:
         self.steady.update()
         self.workflows.update()
         self.cards.update()
+        self.metrics.update()
         self.trail.update()
         self.worklog.update()
         self.mind.update()

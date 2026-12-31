@@ -1,7 +1,9 @@
 """Job cards: made and moved by what happens, and queued ones started by themselves."""
 
 import subprocess
+import time
 import unittest
+from unittest import mock
 
 from jarvis.bridge import Call
 from jarvis.engines import Approval
@@ -218,6 +220,38 @@ class Idle(Board):
         self.tick()
         self.assertEqual(self.card(2)["state"], "next")
         self.assertEqual([agent.id for agent in self.session.fleet.workers()], [atlas.id])
+
+
+class Numbers(Board):
+    def test_time_tokens_and_waiting_are_counted(self):
+        atlas = self.spawn()
+        self.tick()
+        with mock.patch("time.time", return_value=time.time() + 90):
+            self.cards.move(dict(self.card(1)), "needs", "Which region?")
+        with mock.patch("time.time", return_value=time.time() + 390):
+            self.cards.move(dict(self.card(1)), "running")
+        self.end(atlas)
+        self.session.trail.update()
+        report = self.session.metrics.report(7)
+        card, = report["cards"]
+        self.assertAlmostEqual(card["waited"], 300, delta=5)
+        self.assertEqual((report["summary"]["finished"], report["summary"]["success"], card["goes"]), (1, 100, 1))
+        self.assertEqual(self.session.metrics.measure("cards", "project", 7), [{"name": "shop", "value": 1}])
+        days = self.session.metrics.measure("runs", "day", 7)
+        self.assertEqual((len(days), days[-1]["value"]), (7, 1))
+        self.assertIn("1 cards finished", self.use())
+
+    def use(self):
+        from jarvis import brain
+        return brain.board_numbers(self.session, {"days": 7})
+
+    def test_plan_use_is_noted_when_it_changes(self):
+        metrics = self.session.metrics
+        for used in (10, 10, 25):
+            self.session.ledger.limit("claude", [{"window": "weekly", "used": used}])
+            metrics.looked = float("-inf")
+            metrics.update()
+        self.assertEqual([sample["used"] for sample in metrics.samples()], [10, 25])
 
 
 class Seen(Board):

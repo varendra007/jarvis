@@ -248,7 +248,8 @@ class Trail:
         since = time.time() - days * 86400
         return {
             "days": self.read("SELECT date(began, 'unixepoch', 'localtime') AS day, engine, count(*) AS works, "
-                              "sum(state = 'done') AS done, sum(state = 'failed') AS failed, sum(steps) AS steps, "
+                              "sum(state = 'done') AS done, sum(state = 'failed') AS failed, sum(state = 'running') AS running, "
+                              "sum(steps) AS steps, "
                               "sum(fresh) AS fresh, sum(cached) AS cached, sum(output) AS output, "
                               "sum(CASE WHEN ended > 0 THEN ended - began ELSE 0 END) AS seconds "
                               "FROM work WHERE began >= ? GROUP BY day, engine ORDER BY day", since),

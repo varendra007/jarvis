@@ -255,6 +255,8 @@ TOOLS = [
     tool("connect_service", "Connect a service (an MCP server) from the catalogue of well-known ones, so that you and "
          "agents can use it. You never take a key or password: whatever it needs is asked for on the website.",
          ("service",), service=text("Its name, such as GitHub, Linear or Notion.")),
+    tool("board_numbers", "How the work has gone: cards finished, time on them and time they waited on the user, "
+         "success, retries and tokens, and which cards took longest.", days={"type": "integer", "description": "How far back; 7 if not said."}),
     tool("add_card", "Put a job on the board. Queued, it starts by itself when an agent is free; otherwise it waits "
          "in the inbox.", ("title",), title=text("The job in a few words."),
          details=text("The complete task for the agent that will do it, understandable on its own."),
@@ -621,6 +623,26 @@ def connect_service(session, arguments):
         return f"{name} is in the list and ready."
     return (f"{name} is in the list. I am finding out what it needs; the user is told, and gives any key or sign-in "
             "on the website under Setup. Do not ask them for a key yourself.")
+
+
+def board_numbers(session, arguments):
+    days = min(max(int(arguments.get("days") or 7), 1), 365)
+    report = session.metrics.report(days)
+    total = report["summary"]
+
+    def length(seconds):
+        return f"{seconds / 3600:.1f} hours" if seconds >= 3600 else f"{seconds / 60:.0f} minutes"
+
+    lines = [f"Last {days} days: {total['finished']} cards finished of {total['cards']} touched.",
+             f"Work succeeded {total['success']}% of the time; {total['failed']} failed, {total['retries']} retried."
+             if total["success"] is not None else "No finished work to judge.",
+             f"Agents worked {length(total['worked'])}; cards waited {length(total['waited'])} for the user.",
+             f"{total['tokens']} new tokens."]
+    if total["typical"] is not None:
+        lines.append(f"A card typically took {length(total['typical'])} from being added to done.")
+    lines += [f"Card {card['number']}, {card['title']}: worked {length(card['worked'])}, waited "
+              f"{length(card['waited'])}, {card['tokens']} tokens, {card['state']}." for card in report["cards"][:5]]
+    return "\n".join(lines)
 
 
 def add_card(session, arguments):
@@ -1100,7 +1122,7 @@ HANDLERS = {item.__name__: item for item in (
     open_path, notify, ask_secretary, release_control, converse, stop_conversation, recent_actions, look_up,
     schedule, list_schedule, cancel_schedule, watch_for, set_goal, update_goal, list_goals, use_skill, save_skill,
     change_skill, look_back, save_workflow, run_workflow, list_workflows, show_website,
-    list_shortcuts, read_clipboard, copy_text, add_card, change_card, list_cards, connect_service,
+    list_shortcuts, read_clipboard, copy_text, add_card, change_card, list_cards, connect_service, board_numbers,
     jarvis_setting, music, briefing, past_work, status_report, use_service, list_services, use_browser)}
 
 

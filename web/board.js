@@ -256,12 +256,22 @@ function finder({ heading, path, name, filters, card, cursor, none, days = true 
     more, isNew: () => found.length <= 200 };
 }
 
+// One turn of the conversation with Jarvis, as it was said.
+function turn(work) {
+  return h("a", { class: "item turn", href: `#work/${work.id}` },
+    h("div", { class: "top small" }, h("span", { class: "grow" }, work.workspace), h("span", { class: "when" }, moment(work.began))),
+    work.asked ? h("p", { class: "words said-you" }, work.asked) : null,
+    work.answer ? h("p", { class: "words said-it" }, work.answer) : h("p", { class: "small" }, work.state === "running" ? "Answering…" : "No answer on record."));
+}
+
 function workPage() {
-  return finder({ heading: "Work", path: "works", name: "works", cursor: "began", none: "Nothing like that.", days: true, card: workCard,
+  let thread = false;
+  return finder({ heading: "Work", path: "works", name: "works", cursor: "began", none: "Nothing like that.", days: true,
+    card: (work) => thread ? turn(work) : workCard(work),
     filters: (chosen, load) => h("div", { class: "stack" },
       chips([["", "All"], ["running", "Running"], ["done", "Done"], ["failed", "Failed"], ["stopped", "Stopped"]], "", (value) => { chosen.state = value; load(); }),
       chips([["", "Everything"], ["work", "Agents"], ["talk", "Conversation"], ["auto", "On its own"], ["research", "Research"], ["browser", "Chrome"],
-        ["secretary,services", "Mail and services"]], "", (value) => { chosen.kind = value; load(); })) });
+        ["secretary,services", "Mail and services"]], "", (value) => { chosen.kind = value; thread = value === "talk"; load(); })) });
 }
 
 function trailPage() {
@@ -434,9 +444,42 @@ function columns(rows, series, wide, name) {
 
 const legend = (series) => h("div", { class: "legend" }, series.map((one) => h("span", null, h("i", { class: one.colour }), one.label)));
 
+function burnChart(samples) { // How used each plan window has been, as one line each.
+  const windows = new Map();
+  for (const one of samples) {
+    const name = `${one.engine === "codex" ? "Codex" : "Claude"} · ${one.window}`;
+    windows.set(name, [...(windows.get(name) || []), one]);
+  }
+  return [...windows].map(([name, points]) => {
+    const W = 520, H = 60, first = points[0].at, span = Math.max(1, Date.now() / 1000 - first);
+    const x = (at) => W * (at - first) / span, y = (used) => H - 2 - (H - 4) * Math.min(100, used) / 100;
+    let path = `M0,${y(points[0].used)}`;
+    for (const point of points.slice(1)) path += `H${x(point.at)}V${y(point.used)}`;
+    const latest = points[points.length - 1].used;
+    return h("div", { class: "stack" }, h("div", { class: "top small" }, `${name}: ${latest}% used, since ${moment(first)}`),
+      h("div", { class: "chart" }, s("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${name}: ${latest}% used` },
+        s("path", { class: "burn", d: `${path}H${W}` }))), meter(latest));
+  });
+}
+
+function cardNumbers(report) {
+  const total = report.summary;
+  return [panel("Cards", null, "mint",
+    h("div", { class: "stats" }, stat("Finished", full(total.finished), "mint"), stat("Success", total.success === null ? "–" : `${total.success}%`, "teal"),
+      stat("Typical", total.typical === null ? "–" : lasted(total.typical), "azure"), stat("Waited on you", lasted(total.waited), "amber"),
+      stat("Failed", full(total.failed), "ash"), stat("Retried", full(total.retries), "ash")),
+    report.cards.length ? h("div", { class: "scroll" }, h("table", null,
+      h("thead", null, h("tr", null, ["Card", "Goes", "Worked", "Waited", "Tokens"].map((name) => h("th", { scope: "col" }, name)))),
+      h("tbody", null, report.cards.slice(0, 15).map((card) => h("tr", null,
+        h("td", { class: "clipped" }, h("a", { href: `#board/${card.number}` }, `#${card.number} ${card.title}`)),
+        h("td", null, full(card.goes)), h("td", null, lasted(card.worked)), h("td", null, lasted(card.waited)), h("td", null, compact(card.tokens)))))))
+      : empty("No cards in this time.")),
+  report.burn.length ? panel("Plan limits", null, "azure", burnChart(report.burn)) : null];
+}
+
 function usagePage() {
-  let days = 30, table = false, data = null;
-  const body = h("div", { class: "stack" });
+  let days = 30, table = false, data = null, numbers = null;
+  const body = h("div", { class: "stack" }), cards = h("div", { class: "stack" });
   const ENGINES = [{ key: "claude", label: "Claude", colour: "one" }, { key: "codex", label: "Codex", colour: "two" }];
   const ENDS = [{ key: "good", label: "Done", colour: "fine" }, { key: "rest", label: "Failed or stopped", colour: "wrong" }];
   function weekly(rows) { // A year of days is too fine to read, so it is shown week by week.
@@ -462,7 +505,7 @@ function usagePage() {
       const parts = known.get(name) || [], sum = (key, engine) => parts.filter((part) => !engine || (part.engine === "codex") === (engine === "codex"))
         .reduce((total, part) => total + (part[key] || 0), 0);
       rows.push({ label: day.toLocaleDateString("en", { weekday: "short", day: "numeric", month: "short" }), tick: day.toLocaleDateString("en", { day: "numeric", month: "short" }),
-        works: sum("works"), good: sum("done"), rest: sum("works") - sum("done"), steps: sum("steps"), cached: sum("cached"), seconds: sum("seconds"),
+        works: sum("works"), good: sum("done"), rest: sum("works") - sum("done") - sum("running"), steps: sum("steps"), cached: sum("cached"), seconds: sum("seconds"),
         claude: sum("fresh", "claude") + sum("output", "claude"), codex: sum("fresh", "codex") + sum("output", "codex") });
     }
     if (days > 90) rows = weekly(rows);
@@ -488,8 +531,12 @@ function usagePage() {
             h("tbody", null, [...rows].reverse().filter((row) => row.works).map((row) => h("tr", null, h("td", null, row.label), [row.works, row.good, row.steps, row.claude, row.codex, row.cached].map((value) => h("td", null, full(value))), h("td", null, lasted(row.seconds)))))))) : null))];
   }
   async function load() {
-    const asked = days, answer = await ask("days", { days: asked });
-    if (asked === days) { data = answer; paint(); }
+    const asked = days, [answer, report] = await Promise.all([ask("days", { days: asked }), ask("metrics", { days: asked })]);
+    if (asked !== days) return;
+    data = answer;
+    numbers = report;
+    paint();
+    slot(cards, numbers, () => cardNumbers(numbers));
   }
   const paint = () => slot(body, [data, days, table, innerWidth >= 940], draw);
   addEventListener("resize", () => { if (data && page && page.name === "usage") paint(); });
@@ -498,7 +545,7 @@ function usagePage() {
       days = value;
       body.classList.add("stale");
       try { await load(); } catch (error) { trouble(error); } finally { body.classList.remove("stale"); }
-    }), body),
+    }), cards, body),
     refresh: load,
   };
 }
