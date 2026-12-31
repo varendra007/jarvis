@@ -1,4 +1,5 @@
-// Everything Jarvis does, on one page. It only reads: what happens is asked of the Mac again and again while you look.
+// Your board and everything Jarvis does, on one page. What happens is asked of the Mac again and again while you
+// look. Its buttons (cards.js) work in a browser that was unlocked; nothing here can talk to Jarvis.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
@@ -40,12 +41,13 @@ const store = { // Private windows can refuse to keep anything.
 let key = store.get("jarvis-key") || "";
 
 function takeKey() { // It arrives behind the #, which is never sent anywhere, and does not stay in the address.
-  const given = location.hash.slice(1);
-  if (/^[\w-]{32,}$/.test(given)) {
-    key = given;
-    store.set("jarvis-key", key);
-    history.replaceState(null, "", "#now");
-  }
+  const given = /^([\w-]{32,})(?:\.([\w-]{16,}))?$/.exec(location.hash.slice(1));
+  if (!given) return;
+  key = given[1];
+  store.set("jarvis-key", key);
+  history.replaceState(null, "", "#board");
+  // The second part works once, and makes the buttons work in this browser.
+  if (given[2]) send("unlock", { code: given[2] }).then(pressed, (error) => say(error.message, true));
 }
 
 async function ask(path, values = {}) {
@@ -87,6 +89,7 @@ const STATES = {
   missed: ["!", "amber", "Missed"], active: ["▸", "mint", "Active"], blocked: ["!", "amber", "Needs you"],
   waiting: ["!", "amber", "Needs you"], dropped: ["■", "ash", "Dropped"], learned: ["+", "mint", "Learned"], saved: ["+", "mint", "Saved"],
   good: ["✓", "teal", "Working"], off: ["–", "ash", "Off"], bad: ["✗", "bad", "Problem"],
+  inbox: ["·", "ash", "Inbox"], next: ["▸", "teal", "Up next"], review: ["◆", "azure", "Review"], paused: ["‖", "ash", "Paused"],
 };
 function state(name) {
   if (!name) return null;
@@ -129,7 +132,19 @@ function eventRow(event) {
 
 // The pages -------------------------------------------------------------------------------
 
-const PAGES = { now: "Now", work: "Work", trail: "Trail", plans: "Plans", mind: "Mind", usage: "Usage" };
+// The steps of one piece of work, down a line.
+function steps(events, opened) {
+  return h("ol", { class: "line" }, events.map((event) => {
+    const meta = h("div", { class: "meta" }, h("span", null, STEPS[event.kind] || event.kind), state(event.state), h("span", null, time(event.at)),
+      event.seconds ? h("span", null, lasted(event.seconds)) : null);
+    const detail = event.detail && event.detail.trim() !== event.title.trim() ? event.detail : "";
+    const row = detail ? h("details", { open: opened.has(event.id), ontoggle: (toggled) => opened[toggled.target.open ? "add" : "delete"](event.id) },
+      h("summary", null, event.title), h("div", { class: "code-like" }, detail)) : h("p", null, event.title);
+    return h("li", { class: colourOf(event.state) }, row, meta);
+  }));
+}
+
+const PAGES = { board: "Board", now: "Now", work: "Work", trail: "Trail", plans: "Plans", mind: "Mind", usage: "Usage" };
 let live = null; // The last look at what is going on.
 let page = null; // {name, detail, element, refresh, tick}
 
@@ -155,18 +170,18 @@ function nowPage() {
         : busy ? `${count(busy, "thing")} under way${now.queued ? `, ${now.queued} queued` : ""}` : "Nothing under way";
       slot(links, now.links, () => Object.entries({ microphone: "Microphone", voice: "Voice", browser: "Chrome", phone: "Phone" }).map(([name, label]) =>
         h("span", { class: now.links[name] ? "on mint" : "ash" }, h("i"), `${label} ${now.links[name] ? "on" : "off"}`)));
-      slot(waiting, now.waiting, () => now.waiting.length ? panel("Needs you", `${now.waiting.length}`, "amber",
-        now.waiting.map((one) => h("div", { class: "item" }, h("b", null, one.who), h("p", { class: "title" }, one.what))),
-        h("p", { class: "small" }, "Answer by voice, on the Mac or on your phone. This page only shows.")) : null);
-      slot(running, [now.running.map(({ steps, ...one }) => [one, steps.map((step) => [step.what, Math.floor(step.since / 5)])]), now.idle], () => [
+      slot(waiting, [now.request, now.unlocked], () => requestPanel(now));
+      slot(running, [now.running.map(({ steps, ...one }) => [one, steps.map((step) => [step.what, Math.floor(step.since / 5)])]), now.idle, now.unlocked], () => [
         panel("Under way", `${busy}`, "mint", busy ? now.running.map((one) => h("a", { class: "item", href: `#work/${one.id}` },
           h("div", { class: "top" }, h("b", null, one.who), h("span", { class: "grow" }, [one.workspace, one.engine].filter(Boolean).join(" · ")),
             h("span", { class: "when" }, one.state)),
           one.doing ? h("p", { class: "title" }, one.doing) : null,
-          one.steps.map((step) => h("p", { class: "code-like" }, `${step.what}\n${lasted(step.since)}${step.background ? " in the background" : ""}`))))
+          one.steps.map((step) => h("p", { class: "code-like" }, `${step.what}\n${lasted(step.since)}${step.background ? " in the background" : ""}`)),
+          one.role === "worker" ? acts(act("Stop", () => press("agent", { agent: one.agent, what: "stop" }), { colour: "amber", twice: `stop now ${one.agent}` })) : null))
           : empty("Nothing right now.")),
-        now.idle.length ? panel("Standing by", `${now.idle.length}`, "ash", h("p", { class: "small" }, now.idle.map((one) =>
-          `${one.who}${one.workspace ? ` in ${one.workspace}` : ""}`).join(" · "))) : null]);
+        now.idle.length ? panel("Standing by", `${now.idle.length}`, "ash", now.idle.map((one) => h("div", { class: "row-line" },
+          h("span", { class: "small grow" }, `${one.who}${one.workspace ? ` in ${one.workspace}` : ""}`),
+          one.role === "worker" ? acts(act("Close", () => press("agent", { agent: one.agent, what: "close" }), { colour: "ash", twice: `close now ${one.agent}` })) : null))) : null]);
       slot(plan, now.plan, () => now.plan.length ? panel("Your plans", null, "azure", now.plan.map((one) => h("div", { class: "stack-small" },
         h("div", { class: "top small" }, `${one.engine === "codex" ? "Codex" : "Claude"} · ${one.window}: ${one.used ?? "?"}% used`,
           one.resets ? ` · resets ${moment(one.resets)}` : ""), meter(one.used || 0)))) : null);
@@ -274,13 +289,8 @@ function onePage(id) {
         h("div", { class: "stats" }, stat("Took", lasted((work.ended || Date.now() / 1000) - work.began), "mint"), stat("Steps", full(work.steps), "teal"),
           stat("New tokens", compact(work.fresh + work.output), "azure"), stat("Reused", compact(work.cached), "ash")),
         h("div", { class: "wide stack" },
-          panel("Steps", work.failed ? `${work.failed} failed` : null, "teal", work.events.length ? h("ol", { class: "line" }, work.events.map((event) => {
-            const meta = h("div", { class: "meta" }, h("span", null, STEPS[event.kind] || event.kind), state(event.state), h("span", null, time(event.at)), event.seconds ? h("span", null, lasted(event.seconds)) : null);
-            const detail = event.detail && event.detail.trim() !== event.title.trim() ? event.detail : "";
-            const row = detail ? h("details", { open: opened.has(event.id), ontoggle: (toggled) => opened[toggled.target.open ? "add" : "delete"](event.id) },
-              h("summary", null, event.title), h("div", { class: "code-like" }, detail)) : h("p", null, event.title);
-            return h("li", { class: colourOf(event.state) }, row, meta);
-          })) : empty("It needed no steps.")),
+          panel("Steps", work.failed ? `${work.failed} failed` : null, "teal", work.events.length ? steps(work.events, opened)
+            : empty("It needed no steps.")),
           panel(work.state === "running" ? "So far" : "Answer", null, "mint", work.answer ? h("p", { class: "words long" }, work.answer)
             : empty(work.state === "running" ? "Still working on it." : "There is no answer on record.")))]);
     },
@@ -289,27 +299,42 @@ function onePage(id) {
 
 function plansPage() {
   const body = h("div", { class: "wide stack" });
+  const given = new Map(); // What is typed for a workflow's blanks, kept while the page is rebuilt.
+  const filling = (flow) => flow.inputs.map((name) => h("input", { class: "own", type: "text", "aria-label": name, placeholder: name,
+    value: given.get(`${flow.name}/${name}`) || null, oninput: (event) => given.set(`${flow.name}/${name}`, event.target.value) }));
+  const run = (flow) => press("workflow", { name: flow.name, what: "run",
+    values: Object.fromEntries(flow.inputs.map((name) => [name, given.get(`${flow.name}/${name}`) || ""])) });
+  const goalActs = (goal) => ["done", "dropped"].includes(goal.state) ? null : acts(
+    act(goal.state === "active" ? "Pause" : "Carry on", () => press("goal", { number: goal.number, state: goal.state === "active" ? "paused" : "active" })),
+    act("Done", () => press("goal", { number: goal.number, state: "done" })),
+    act("Drop", () => press("goal", { number: goal.number, state: "dropped" }), { colour: "ash", twice: `goal ${goal.number}` }));
+  const cancel = (item) => acts(act("Cancel", () => press("unschedule", { which: item.number }), { colour: "ash", twice: `cancel ${item.number}` }));
   return {
     element: h("div", { class: "stack" }, title("PLANS"), body),
     async refresh() {
       const plans = await ask("plans");
-      slot(body, plans, () => [
+      if (body.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
+      slot(body, [plans, unlocked()], () => [
         panel("Goals", `${plans.goals.filter((goal) => ["active", "blocked"].includes(goal.state)).length} open`, "mint", plans.goals.length ? plans.goals.map((goal) => h("div", { class: "item" },
           h("div", { class: "top" }, h("b", null, `${goal.number}`), h("span", { class: "grow" }, goal.workspace), state(goal.state)),
           h("p", { class: "title whole" }, goal.goal), h("p", { class: "small" }, `Done when: ${goal.done_when}`),
-          h("p", { class: "small" }, `Round ${goal.rounds} of ${goal.limit}`), goal.notes.length ? h("p", { class: "code-like" }, goal.notes.join("\n")) : null))
+          h("p", { class: "small" }, `Round ${goal.rounds} of ${goal.limit}`), goal.notes.length ? h("p", { class: "code-like" }, goal.notes.join("\n")) : null,
+          goalActs(goal)))
           : empty("No goals yet. Say “keep at this until…”.")),
         panel("Workflows", `${plans.workflows.length}`, "azure", plans.workflows.length ? plans.workflows.map((flow) => h("div", { class: "item" },
           h("div", { class: "top" }, h("b", null, flow.name), h("span", { class: "grow" }, flow.workspace), state(flow.at ? "running" : (flow.runs[0] || {}).state)),
           h("ol", null, flow.steps.map((step, index) => h("li", { class: flow.at === index + 1 ? "newest" : "" }, step))),
           flow.inputs.length ? h("p", { class: "small" }, `Needs ${flow.inputs.join(", ")}`) : null,
+          unlocked() ? filling(flow) : null,
+          acts(flow.at ? null : act("Run", () => run(flow), { colour: "mint" }),
+            act("Delete", () => press("workflow", { name: flow.name, what: "delete" }), { colour: "ash", twice: `flow ${flow.name}` })),
           flow.runs.slice(0, 5).map((run) => h("p", { class: "small" }, `${moment(run.began)} · ${(STATES[run.state] || [])[2] || run.state}`,
             run.ended ? ` · ${lasted(run.ended - run.began)}` : "", run.note ? ` · ${run.note}` : "")))) : empty("None yet. Say “make a workflow for our release”.")),
         panel("Coming up", `${plans.schedule.length}`, "teal", plans.schedule.length ? plans.schedule.map((item) => h("div", { class: "item" },
-          h("div", { class: "top" }, h("b", null, item.after ? `When ${item.after} finishes` : moment(item.due)), h("span", { class: "grow" }, item.repeat)), h("p", { class: "title whole" }, item.what)))
+          h("div", { class: "top" }, h("b", null, item.after ? `When ${item.after} finishes` : moment(item.due)), h("span", { class: "grow" }, item.repeat)), h("p", { class: "title whole" }, item.what), cancel(item)))
           : empty("Nothing is scheduled.")),
         panel("When this, then that", `${plans.triggers.length}`, "teal", plans.triggers.length ? plans.triggers.map((item) => h("div", { class: "item" },
-          h("p", { class: "small" }, `When ${item.when}${item.once ? ", once" : ""}`), h("p", { class: "title whole" }, item.what))) : empty("Nothing is being watched for.")),
+          h("p", { class: "small" }, `When ${item.when}${item.once ? ", once" : ""}`), h("p", { class: "title whole" }, item.what), cancel(item))) : empty("Nothing is being watched for.")),
         h("div", { class: "both" }, panel("Your tasks", `${plans.tasks.length}`, "ash", plans.tasks.length ? h("ol", null, plans.tasks.map((task) => h("li", null, `${task.text}${task.workspace ? ` · ${task.workspace}` : ""}`)))
           : empty("No open tasks.")))]);
     },
@@ -317,7 +342,8 @@ function plansPage() {
 }
 
 function mindPage() {
-  const skills = h("div"), health = h("div"), result = h("div");
+  const skills = h("div", { class: "stack" }), health = h("div"), result = h("div");
+  const change = (name, what) => press("skill", { name, what });
   let timer = 0;
   const search = h("input", { type: "search", placeholder: "search what Jarvis remembers", "aria-label": "Search memory", oninput: (event) => {
     const words = event.target.value;
@@ -333,10 +359,14 @@ function mindPage() {
     element: h("div", { class: "stack" }, title("MIND"), h("div", { class: "wide stack" }, h("div", { class: "stack" }, panel("Memory", null, "mint", h("div", { class: "filters" }, search), result), skills), health)),
     async refresh() {
       const known = await ask("known");
-      slot(skills, known, () => panel("Skills", `${known.skills.length}`, "teal", known.skills.length ? known.skills.map((skill) => h("div", { class: "item" },
+      slot(skills, [known, unlocked()], () => [panel("Switches", null, "azure", switches(known.settings)), panel("Skills", `${known.skills.length}`, "teal", known.skills.length ? known.skills.map((skill) => h("div", { class: "item" },
         h("div", { class: "top" }, h("b", null, skill.name), h("span", { class: "grow" }), h("span", { class: "when" }, skill.used ? `used ${count(skill.used, "time")}` : "")),
-        h("p", { class: "title whole" }, skill.when), skill.why ? h("p", { class: "small" }, `Learned from ${skill.why}`) : null)) : empty("None yet. Jarvis picks them up from how you work together."),
-      h("p", { class: "small" }, `${full(known.entries)} memories · learning is ${known.learning ? "on" : "off"}`)));
+        h("p", { class: "title whole" }, skill.when), skill.why ? h("p", { class: "small" }, `Learned from ${skill.why}`) : null,
+        acts(skill.why ? act("Keep as mine", () => change(skill.name, "keep")) : null,
+          act("Stop using", () => change(skill.name, "drop"), { colour: "ash", twice: `skill ${skill.name}` })))) : empty("None yet. Jarvis picks them up from how you work together."),
+      known.retired.length ? h("p", { class: "small" }, "Put away") : null,
+      known.retired.map((name) => h("div", { class: "row-line" }, h("span", { class: "small grow" }, name), acts(act("Restore", () => change(name, "restore"))))),
+      h("p", { class: "small" }, `${full(known.entries)} memories`))]);
       if (Date.now() - checked < 60000) return;
       checked = Date.now();
       const { found } = await ask("doctor");
@@ -475,24 +505,27 @@ function usagePage() {
 
 // Going round ------------------------------------------------------------------------------
 
-const BUILD = { now: nowPage, work: workPage, trail: trailPage, plans: plansPage, mind: mindPage, usage: usagePage };
+const BUILD = { board: boardPage, now: nowPage, work: workPage, trail: trailPage, plans: plansPage, mind: mindPage, usage: usagePage };
 let cameFrom = "";
 
 function go() {
   takeKey();
   const [name, detail] = location.hash.slice(1).split("/");
-  const wanted = BUILD[name] ? name : "now";
+  const wanted = BUILD[name] ? name : "board";
+  if (page && page.name === wanted && page.made.open) { page.made.open(detail); return; } // A card opens over the board.
   if (page && page.name === wanted && page.detail === detail) return;
   cameFrom = page ? page.name : "";
-  if (page) kept[page.detail ? "" : page.name] = { made: page.made, top: scrollY };
-  const back = !detail && kept[wanted];
+  if (page && page.made.leave) page.made.leave();
+  if (page) kept[page.detail && !page.made.open ? "" : page.name] = { made: page.made, top: scrollY };
+  const back = (!detail || wanted === "board") && kept[wanted];
   const made = back ? back.made : wanted === "work" && detail ? onePage(detail) : BUILD[wanted]();
-  page = { name: wanted, detail, made };
+  page = { name: wanted, detail: made.open ? undefined : detail, made };
   slotTabs(wanted);
   $("page").replaceChildren(notice, made.element);
   scrollTo(0, back && detail === undefined ? back.top : 0);
   if (live && made.show) made.show(live);
   else refresh();
+  if (made.open) made.open(detail);
 }
 const kept = {}; // The pages you were on, as you left them.
 const notice = h("p", { class: "notice", role: "status", hidden: true });
@@ -509,6 +542,14 @@ function trouble(error) {
   notice.hidden = false;
   const link = $("link");
   if (link) { link.className = "link amber"; link.lastChild.textContent = "away"; }
+}
+
+// After a button: whatever it changed is shown at once.
+async function pressed() {
+  seen = -1;
+  last = 0;
+  await look();
+  await refresh();
 }
 
 async function refresh() {
@@ -547,6 +588,7 @@ function frame(at) {
 }
 
 addEventListener("hashchange", go);
+addEventListener("keydown", (event) => { if (event.key === "Escape" && page.made.open && location.hash.includes("/")) location.hash = "#board"; });
 document.addEventListener("visibilitychange", look);
 go();
 look();

@@ -213,6 +213,15 @@ def drop(session, name):
     return skill["name"]
 
 
+def retired(session):
+    """The skills that were put away and can be brought back, by the names restore takes."""
+    if not session.vault:
+        return []
+    root = folder(session)
+    names = {path.stem.rpartition("-")[0] for path in (root / ".retired").glob("*.md")}
+    return sorted(name for name in names if name and not (root / f"{name}.md").exists())
+
+
 def restore(session, name):
     """Bring back the last version that was put away, as yours."""
     root, key = folder(session), slug(name)

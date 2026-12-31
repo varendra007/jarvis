@@ -142,8 +142,9 @@ The terminal shows the counts under the agents, and the phone lists what needs y
 
 ## Everything it does, on one page
 
-**Show me your website**, or `/board`, opens a page with the look of the phone app that shows what Jarvis does and has done:
+**Show me your website**, or `/board`, opens a page with the look of the phone app that shows what Jarvis does and has done, with buttons for what you would rather click:
 
+- **Board**: the cards in their columns, with search, a filter by project and a lane per project or agent. Open a card for its conversation and every command and edit behind it. Drag it to another column, set its priority or what it starts after, start, stop, drop, merge or delete its copy.
 - **Now**: what runs, the command it is on, what waits for you, today's totals.
 - **Work**: every request and job, with its state, time and tokens. Open one for its steps in order, what each printed, what you approved and the answer.
 - **Trail**: every command, edit, approval, page read and automation, with search and filters.
@@ -151,8 +152,9 @@ The terminal shows the counts under the agents, and the phone lists what needs y
 - **Mind**: search its memory, see its skills, and whether everything it needs works.
 - **Usage**: tokens and work by day, by engine and by project.
 
-It only shows. Nothing on it can tell Jarvis to do anything, which is what separates it from the phone page.
+**Buttons, and no talking.** The page answers approvals and questions, stops agents, runs or deletes workflows, cancels what is scheduled or watched for, pauses goals, manages learned skills and flips switches. It has no box to write to Jarvis and no microphone: for that, use the Mac or your phone. What destroys work asks to be pressed twice, and every press is on the trail.
 
+- **Who can press.** The link carries the key to read, and a code that works once and unlocks the buttons in the browser that opens it, for 30 days. Agents can read the key, so it alone presses nothing, and Jarvis is kept from clicking them. `/board lock` locks every browser again.
 - **Where it is.** Jarvis serves it at `127.0.0.1:47623`, on this Mac only, while Jarvis runs. The link carries a key (kept in `~/.jarvis/board.key`, readable only by you); without it the page stays empty. `/board share` offers it to your own devices over Tailscale, never the open internet, and prints the link to use there; `/board private` takes that back. `"board": false` in `config.json` switches it off.
 - **The record** behind it is `~/.jarvis/trail.db`, from the day you update. It is never trimmed, uses no tokens, and stays on your Mac. What looks like a key or password is hidden, which will not catch every one, and long outputs are cut. What your mail, calendar, services and browser sessions answered is not kept, only that they were asked.
 

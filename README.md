@@ -39,7 +39,7 @@
 **Stay in control**
 - Destroying work is approved in writing or by a tap, never by voice.
 - Keyboard and mouse control is asked for, shown on screen as **HANDS ON**, gated and logged.
-- **Show me your website**: one page with every task, step, approval, automation and token, live and searchable.
+- **Show me your website**: a live board of every job, with each step, approval, automation and token. Approve, stop, reorder and merge from there; talking stays with you and Jarvis.
 - When a session crashes, the line drops or a plan runs out, it picks your request up again by itself.
 - Token and plan usage per agent, and a record of what you approved.
 

@@ -28,7 +28,7 @@ HTTPS_PORT = 8444  # Where Tailscale offers it to your own devices.
 WEB = Path(__file__).resolve().parent.parent / "web"
 FILES = {"/": ("board.html", "text/html"), "/board.js": ("board.js", "text/javascript"),
          "/board.css": ("board.css", "text/css"), "/style.css": ("style.css", "text/css"),
-         "/orb.js": ("orb.js", "text/javascript"), "/icon.png": ("icon.png", "image/png"),
+         "/orb.js": ("orb.js", "text/javascript"), "/cards.js": ("cards.js", "text/javascript"), "/icon.png": ("icon.png", "image/png"),
          "/board.webmanifest": ("board.webmanifest", "application/manifest+json")}
 POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
           "manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -298,7 +298,8 @@ class Board:
         session = self.session
         return {"skills": [{"name": skill["name"], "when": skill["when"], "used": (skill["learned"] or {}).get("used", 0),
                             "why": (skill["learned"] or {}).get("why", "")} for skill in skills.every(session)],
-                "learning": session.learning.on(), "entries": session.vault.size() if session.vault else 0,
+                "retired": skills.retired(session), "settings": controls.settings(session),
+                "entries": session.vault.size() if session.vault else 0,
                 "workspaces": sorted(session.workspaces.all())}
 
     def remembered(self, words):

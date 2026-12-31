@@ -155,3 +155,70 @@ th:first-child, td:first-child { text-align: left; padding-left: 0; }
   .board .panel .scroll, .board .panel .words.long { max-height: 60vh; }
 }
 @media (prefers-reduced-motion: reduce) { .state.live i { animation: none; } }
+
+/* Buttons */
+.acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.act {
+  min-height: 36px;
+  padding: 7px 14px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: rgb(var(--c));
+  background: rgba(var(--c), 0.08);
+  border: 1px solid rgba(var(--c), 0.6);
+  cursor: pointer;
+}
+.act:hover { background: rgba(var(--c), 0.18); }
+.act.filled, .act[aria-pressed="true"] { color: rgb(var(--void)); background: rgb(var(--c)); }
+.act.armed { color: rgb(var(--void)); background: rgb(var(--amber)); border-color: rgb(var(--amber)); }
+.act:disabled, .chip:disabled { cursor: default; opacity: 0.75; }
+.wide-act { display: flex; flex-direction: column; gap: 3px; text-align: left; text-transform: none; letter-spacing: 0; font-size: 13px; }
+.wide-act[aria-pressed="true"] .small { color: rgb(var(--void)); }
+.chip { font-family: inherit; cursor: pointer; }
+.row-line { display: flex; align-items: center; gap: 10px; }
+.row-line .grow { flex: 1; min-width: 0; }
+.notice-line { color: rgb(var(--amber)); }
+#toast { position: fixed; z-index: 9; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 68px); transform: translateX(-50%); width: max-content; max-width: min(520px, calc(100% - 24px)); padding: 10px 16px; font-size: 12px; color: rgb(var(--core)); background: rgb(3, 16, 18); border: 1px solid rgb(var(--c)); overflow-wrap: anywhere; }
+.bad#toast { --c: 255, 112, 102; }
+
+/* The board: columns side by side on a wide screen, one under another on a narrow one. */
+.columns { display: flex; flex-direction: column; gap: 12px; }
+.column { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 10px; border: 1px solid rgba(var(--c), 0.14); background: rgba(var(--c), 0.03); }
+.column.bare { display: none; }
+.column.over { border-color: rgb(var(--c)); background: rgba(var(--c), 0.12); }
+.column .panel-head .caption { color: rgb(var(--c)); }
+.tile { display: flex; flex-direction: column; gap: 5px; padding: 9px 10px; border-left: 2px solid rgb(var(--c)); background: rgba(var(--c), 0.07); }
+.tile:hover { background: rgba(var(--c), 0.14); }
+.tile .top { display: flex; align-items: baseline; gap: 8px; }
+.tile .top b { color: rgb(var(--c)); }
+.tile .top .grow { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: rgb(var(--ash)); }
+.tile .title { font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.rank { font-size: 10px; text-transform: uppercase; letter-spacing: 1px; color: rgb(var(--c)); }
+.lane { font-size: 12px; letter-spacing: 2px; text-transform: uppercase; color: rgb(var(--teal)); }
+
+/* A card, opened over the board. */
+.shade { position: fixed; inset: 0; z-index: 6; background: rgba(var(--void), 0.6); }
+.drawer { position: fixed; z-index: 7; top: 0; right: 0; bottom: 0; width: min(620px, 100%); display: flex; flex-direction: column; gap: 12px; overflow-y: auto; overscroll-behavior: contain; padding: calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 40px); background: rgb(3, 14, 16); border-left: 1px solid rgba(var(--teal), 0.4); }
+.drawer[hidden], .shade[hidden] { display: none; }
+.drawer > * { flex: none; }
+.drawer-head { display: flex; align-items: center; gap: 10px; }
+.drawer-head h1 { flex: 1; }
+.drawer .words.small { font-size: 12px; }
+body.drawn { overflow: hidden; }
+.run { border-top: 1px solid rgba(var(--teal), 0.14); padding: 8px 0; }
+.run > summary { display: flex; align-items: baseline; gap: 8px; cursor: pointer; font-size: 11px; }
+.run > summary .grow { flex: 1; min-width: 0; color: rgb(var(--ash)); }
+.run > * + * { margin-top: 8px; }
+.said-you { padding-left: 9px; border-left: 2px solid rgb(var(--azure)); }
+.said-it { padding-left: 9px; border-left: 2px solid rgb(var(--mint)); max-height: 40vh; overflow: auto; }
+
+@media (min-width: 940px) {
+  .board main:has(.columns) { max-width: none; }
+  .columns { flex-direction: row; align-items: flex-start; overflow-x: auto; padding-bottom: 6px; }
+  .column, .column.bare { display: flex; flex: 1 0 186px; max-width: 300px; }
+  #toast { bottom: 24px; }
+}
