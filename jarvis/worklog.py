@@ -200,14 +200,18 @@ class Worklog:
 
     def start(self, agent, task):
         """A request of yours is about to be worked on. Its undo mark has just been made."""
-        mark = self.session.undo.marks.get(agent.id)
         work = Work(agent, " ".join(str(task).split())[:300], agent.workspace or agent.cwd.name, time.time())
-        if mark:
-            work.root, work.before, work.head = mark.root, mark.before, mark.head
         if agent.worktree:
             work.repo = agent.worktree.repo
         self.past.pop(agent.id, None)
         self.live[agent.id] = work
+        self.marked(agent)
+
+    def marked(self, agent):
+        """How its folder was before is known, at once or a little after it began."""
+        work, mark = self.live.get(agent.id), self.session.undo.marks.get(agent.id)
+        if work and mark:
+            work.root, work.before, work.head = mark.root, mark.before, mark.head
         self.due = 0.0
 
     def finish(self, agent, outcome="done", report="", said="", told=False):
@@ -226,10 +230,9 @@ class Worklog:
         told_below = next((at for at, line in enumerate(report.splitlines()) if LABEL.match(line)), None)
         opening = headline(said) or headline(from_report("\n".join(report.splitlines()[:told_below])))
         mark = session.undo.marks.get(agent.id)
-        after = mark.after if mark and mark.before == work.before else ""
 
         def run():
-            sight = work.look(after)
+            sight = work.look(mark.after if mark and mark.before == work.before else "")
             session.events.put(("later", None, "worklog", lambda: self.settle(work, sight, opening, told)))
 
         session.in_background(run)

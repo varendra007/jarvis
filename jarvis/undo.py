@@ -3,9 +3,17 @@
 Ignored files and folders outside git are not covered, and nothing that left the Mac can be taken back.
 """
 
+import threading
+import time
+
 from . import snapshots
 from .conductor import Refusal
 from .workspaces import GitError, git, repository
+
+
+# Seconds Jarvis stands still for a copy of a folder. That does for most. In a very large one the request waits for it
+# on the side instead, and everything else goes on.
+PATIENCE = 0.08
 
 
 def head(root):
@@ -19,24 +27,98 @@ class Mark:
     def __init__(self, root, before):
         self.root, self.before = root, before
         self.head = head(root)
-        self.after = ""  # The folder as the agent left it.
+        self.left = ""
+        self.looking = None  # Finds out what it is, on the side.
+
+    def settle(self, wait=0):
+        def look():
+            try:
+                self.left = snapshots.take(self.root)
+            except (GitError, OSError):
+                pass
+
+        self.looking = threading.Thread(target=look, daemon=True)
+        self.looking.start()
+        self.looking.join(wait)
+
+    @property
+    def after(self):
+        """The folder as the agent left it, or "" while it works. Waits for a look that is still going on."""
+        if self.looking:
+            self.looking.join()
+        return self.left
+
+
+class Keeping(threading.Thread):
+    """Makes the mark of one request on the side."""
+
+    def __init__(self, folder, earlier=None):
+        super().__init__(daemon=True)
+        self.folder, self.earlier = folder, earlier
+        self.mark, self.problem = None, ""
+
+    def run(self):
+        if self.earlier and self.earlier.looking:  # How the last request left things comes first.
+            self.earlier.looking.join()
+        root = repository(self.folder)
+        if not root:
+            return
+        try:
+            self.mark = Mark(root, snapshots.take(root))
+        except (GitError, OSError) as error:
+            self.problem = str(error)
 
 
 class Undo:
     def __init__(self, session):
         self.session = session
         self.marks = {}  # The last request of each agent, by agent id.
+        self.keeping = {}  # Marks still being made, by agent id.
+        self.patience, self.linger = PATIENCE, 0  # Seconds to wait for the copy before a request, and after it.
 
     def start(self, agent):
-        """Called before an agent is given a request of yours."""
-        self.marks.pop(agent.id, None)
-        root = repository(agent.cwd)
-        if not root:
+        """Called before an agent is given a request of yours. ``then`` says when it may have it."""
+        self.keeping.pop(agent.id, None)
+        keeping = Keeping(agent.cwd, self.marks.pop(agent.id, None))
+        keeping.start()
+        keeping.join(self.patience)
+        if keeping.is_alive():
+            self.keeping[agent.id] = keeping
+        else:
+            self.kept(agent, keeping)
+
+    def kept(self, agent, keeping):
+        if keeping.mark:
+            self.marks[agent.id] = keeping.mark
+        elif keeping.problem:
+            agent.log("System", f"This request can't be undone later: {keeping.problem}")
+
+    def then(self, agent, give):
+        """Give the request once its folder is kept as it was: until then the agent must not change anything."""
+        keeping, engine = self.keeping.get(agent.id), agent.engine
+        if not keeping:
+            give()
             return
-        try:
-            self.mark(agent, root, snapshots.take(root))
-        except (GitError, OSError) as error:
-            agent.log("System", f"This request can't be undone later: {error}")
+
+        def carry_on():
+            if self.keeping.get(agent.id) is not keeping:
+                return
+            del self.keeping[agent.id]
+            if agent.engine is not engine or not agent.busy:  # Closed or started again meanwhile.
+                return
+            self.kept(agent, keeping)
+            self.session.worklog.marked(agent)
+            agent.turn_at = agent.heard_at = time.monotonic()
+            if agent.silence_output:  # Stopped before it had begun.
+                self.session.on_engine("done", None, agent)
+            else:
+                give()
+
+        def wait():
+            keeping.join()
+            self.session.events.put(("later", None, "undo", carry_on))
+
+        threading.Thread(target=wait, daemon=True).start()
 
     def mark(self, agent, root, before):
         self.marks[agent.id] = Mark(root, before)
@@ -45,10 +127,7 @@ class Undo:
         """The agent finished: remember how it left the folder, to notice what changes afterwards."""
         mark = self.marks.get(agent.id)
         if mark:
-            try:
-                mark.after = snapshots.take(mark.root)
-            except (GitError, OSError):
-                pass
+            mark.settle(self.linger)
 
     def target(self, name):
         session = self.session

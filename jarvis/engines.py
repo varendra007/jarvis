@@ -231,6 +231,7 @@ class Options:
     session_id: str = ""  # Claude: id to give a new session.
     resume: str = ""  # Session or thread id to continue.
     fork: bool = False  # Continue ``resume`` as a new session.
+    own_prompt: bool = False  # Claude: ``instructions`` stand alone, without Claude Code's own for writing software.
     model: str = ""
     instructions: str = ""  # Appended to the engine's own system prompt.
     mcp_config: str = ""
@@ -248,6 +249,14 @@ class Options:
     effort: str = ""  # How hard to think: one of EFFORTS, or the CLI's own default.
 
 
+# Claude Code tools an agent does without, because they go around Jarvis: it would never hear of what they set up, they
+# write to sessions of its own such as the one that reads your mail, or they show something nobody sees. It is also
+# spared reading what they are for at every step.
+AROUND = (
+    "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "EnterPlanMode", "ExitPlanMode", "EnterWorktree",
+    "ExitWorktree", "ListAgents", "SendMessage", "Workflow", "PushNotification", "ReadNotifications", "ReportFindings",
+    "SendUserFile", "ListConnectors", "SuggestConnectors", "SearchMcpRegistry", "ListPlugins", "SearchPlugins",
+    "SuggestPluginInstall", "SavePlugin", "ListSkills", "SearchSkills", "SuggestSkills", "ShowOnboardingRolePicker")
 EFFORTS = ("low", "medium", "high")
 CLAUDE_WINDOWS = {"five_hour": "five-hour window", "seven_day": "week"}
 
@@ -298,9 +307,15 @@ class Engine:
     def environment(self):
         return {**os.environ, **self.options.env} if self.options.env else None
 
-    def close(self):
+    def close(self, wait=True):
         if self.transport:
-            self.transport.close()
+            self.transport.close(wait)
+
+    def retire(self):
+        """Close it because another takes its place, so that its end is no news."""
+        if self.transport:
+            self.transport.emit = lambda *_: None
+        self.close(wait=False)
 
     def send(self, message):
         self.transport.send(message)
@@ -371,10 +386,10 @@ class Codex(Engine):
         self.emit("error", f"I didn't start Codex, because I couldn't make it ask before it deletes. {why}")
         self.emit("done", None)
 
-    def close(self):
+    def close(self, wait=True):
         if self.desk:
             self.desk.close()
-        super().close()
+        super().close(wait)
 
     def guarded(self, request):
         """The hook is holding something destructive until you answer."""
@@ -681,7 +696,7 @@ class Claude(Engine):
         if options.compact_at:
             argv += ["--autocompact", str(max(options.compact_at, 100_000))]  # Claude takes nothing lower.
         if options.instructions:
-            argv += ["--append-system-prompt", options.instructions]
+            argv += ["--system-prompt" if options.own_prompt else "--append-system-prompt", options.instructions]
         if options.tools is not None:
             argv += ["--tools", options.tools]
         if options.setting_sources is not None:
@@ -769,7 +784,8 @@ class Claude(Engine):
             streamed = [self.streamed[index] for index in sorted(self.streamed)]
             for block in message.get("message", {}).get("content", []):
                 if block["type"] == "tool_use":
-                    self.emit("activity", block["name"])
+                    given = block.get("input") or {}  # Jarvis's own do is known by what it does.
+                    self.emit("activity", str(given.get("name") or "do") if block["name"] == "mcp__jarvis__do" else block["name"])
                     step = claude_step(block)
                     if step:
                         self.emit("step", step)

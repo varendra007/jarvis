@@ -27,6 +27,12 @@ class Tiers(unittest.TestCase):
         self.assertEqual(level("debug it", "worker", "low"), "low")
         self.assertEqual(level("debug it", "worker", ""), "")
 
+    def test_jarvis_hands_work_out_quickly_and_thinks_when_asked_to(self):
+        self.assertEqual(level("add a dark mode switch to the settings page and remember the choice", "brain"), "low")
+        self.assertEqual(level("debug the login", "brain"), "medium")
+        self.assertEqual(level("think hard about whether to raise the price", "brain"), "high")
+        self.assertEqual(level("think it over, then take your time and go through it carefully", "brain"), "high")
+
 
 class Routing(unittest.TestCase):
     def setUp(self):
@@ -45,7 +51,7 @@ class Routing(unittest.TestCase):
     def test_the_running_brain_is_told_only_when_the_level_changes(self):
         for text in ("how are you", "is it raining", "design a cache for the shop", "go ahead", "thanks"):
             self.ask(text)
-        self.assertEqual(self.levels(self.brain), ["low", "high", "low"])
+        self.assertEqual(self.levels(self.brain), ["low", "medium", "low"])
         last = self.session.sent[self.brain.id][-1]
         self.assertEqual(last["type"], "user")  # The level goes ahead of the request it is for.
 

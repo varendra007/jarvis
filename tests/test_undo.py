@@ -1,7 +1,10 @@
 import subprocess
+import threading
+import time
 import unittest
+from unittest import mock
 
-from jarvis import commands, snapshots
+from jarvis import commands, snapshots, undo
 from tests.support import FakeSession, folder
 
 
@@ -138,6 +141,62 @@ class Checking(Base):
         self.work(lambda: None)
         commands.route(self.session, "have codex check it", voice=False)
         self.assertNotIn("partner", [item.role for item in self.session.fleet])
+
+
+class LargeFolders(Base):
+    """Copying a very large folder takes a while. The agent waits for it, and nobody else does."""
+
+    def setUp(self):
+        super().setUp()
+        self.session.undo.patience = self.session.undo.linger = 0
+        self.go, real = threading.Event(), snapshots.take
+        patch = mock.patch.object(undo.snapshots, "take", lambda root: self.go.wait(10) and real(root))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(self.go.set)
+        self.agent = self.session.conductor.spawn(self.where, "change it")
+
+    def requests(self, agent=None):
+        return [message for message in self.session.sent[(agent or self.agent).id] if message.get("type") == "user"]
+
+    def until(self, ready):
+        deadline = time.monotonic() + 10
+        while not ready() and time.monotonic() < deadline:
+            self.session.update()
+            time.sleep(0.005)
+        self.assertTrue(ready())
+
+    def test_the_agent_starts_once_its_folder_is_kept(self):
+        self.assertTrue(self.agent.busy)
+        self.assertEqual(self.requests(), [])
+        self.go.set()
+        self.until(self.requests)
+        self.assertEqual(len(self.requests()), 1)
+        self.assertEqual(self.session.worklog.live[self.agent.id].root, self.where)
+        (self.where / "app.py").write_text("value = 2\n")
+        self.go.clear()
+        self.session.on_engine("delta", "Done.", self.agent)
+        self.session.on_engine("done", None, self.agent)  # Not held up by the look at how it was left.
+        self.assertFalse(self.agent.busy)
+        self.go.set()
+        self.session.undo.ask()
+        self.assertIn("app.py", self.session.requests[0].details)
+
+    def test_a_request_stopped_before_it_began_never_reaches_the_agent(self):
+        self.session.conductor.interrupt(self.agent)
+        self.go.set()
+        self.until(lambda: not self.agent.busy)
+        self.assertEqual(self.requests(), [])
+        self.session.dispatch(self.agent, "something else")
+        self.until(self.requests)
+        self.assertIn("something else", str(self.requests()))
+
+    def test_an_agent_closed_meanwhile_is_not_written_to(self):
+        self.session.conductor.stop(self.agent)
+        self.go.set()
+        time.sleep(0.2)
+        self.session.update()
+        self.assertEqual(self.requests(), [])
 
 
 if __name__ == "__main__":

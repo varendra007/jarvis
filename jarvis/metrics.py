@@ -96,10 +96,14 @@ class Metrics:
                        "state": row["state"], "priority": row["priority"]}.get(by)
                 add(key, {"waiting": row["waited"] / 3600, "retries": row["retries"]}.get(measure, 1))
         elif measure == "commands":
+            # Counted where they are kept, as a year of them is a lot to carry over: by the quarter of an hour for days,
+            # since every time zone begins its day on one.
+            column = {"day": "CAST(at / 900 AS INT)", "project": "workspace", "agent": "who",
+                      "state": "state"}.get(by, "''")
             for event in self.session.trail.read(
-                    "SELECT at, who, workspace, state FROM event WHERE kind = 'command' AND at >= ?", since):
-                add({"day": day(event["at"]), "project": event["workspace"], "agent": event["who"],
-                     "state": event["state"]}.get(by), 1)
+                    f"SELECT MIN(at) AS at, {column} AS name, COUNT(*) AS number FROM event "
+                    "WHERE kind = 'command' AND at >= ? GROUP BY name", since):
+                add(day(event["at"]) if by == "day" else event["name"], event["number"])
         else:
             for run in self.runs(since):
                 if measure == "failed" and run["state"] != "failed":

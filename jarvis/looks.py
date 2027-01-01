@@ -1,6 +1,8 @@
 """How the board looks: its colours, the views you keep and the charts on it. Jarvis sets them when you ask in words,
 and the page has buttons for the same."""
 
+import time
+
 from .conductor import Refusal
 from .metrics import BY, MEASURES
 
@@ -9,6 +11,7 @@ THEMES = ("lagoon", "ocean", "forest")  # Blue-green, blue and green.
 LAYOUTS = ("board", "list", "timeline")
 LANES = ("", "workspace", "agent")
 VIEWS, CHARTS = 20, 12
+WORTH = 50  # Times as long as a chart took to count, its figures are kept.
 
 
 def words(text, most):
@@ -18,6 +21,7 @@ def words(text, most):
 class Looks:
     def __init__(self, session):
         self.session = session
+        self.counted = {}  # Figures of charts, and until when they hold.
 
     def get(self):
         found = self.session.config.read(FILE, {})
@@ -77,6 +81,15 @@ class Looks:
         raise Refusal(f"No one view or chart matches “{name}”.")
 
     def charts(self):
-        """The charts with their figures."""
-        return [{**chart, "points": self.session.metrics.measure(chart["measure"], chart["by"], chart["days"])}
+        """The charts with their figures. Those that take a while to count are kept for a while."""
+        return [{**chart, "points": self.points(chart["measure"], chart["by"], chart["days"])}
                 for chart in self.get()["charts"]]
+
+    def points(self, *which):
+        points, until = self.counted.get(which, (None, 0))
+        began = time.monotonic()
+        if began >= until:
+            points = self.session.metrics.measure(*which)
+            now = time.monotonic()
+            self.counted[which] = points, now + (now - began) * WORTH
+        return points

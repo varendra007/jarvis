@@ -64,6 +64,7 @@ class FakeSession(Session):
         self.launched = []
         super().__init__(args or arguments(), None)
         self.connections.keys = FakeKeychain()
+        self.undo.patience = self.undo.linger = 30  # Folders are kept in step unless a test is about the wait.
         self.audio_messages = []
         self.audio = SimpleNamespace(send=self.audio_messages.append, close=lambda: None)
         self.voice = self.mic = True

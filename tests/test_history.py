@@ -56,6 +56,16 @@ class Kept(unittest.TestCase):
                 self.assertNotIn("abc123def", hidden)
                 self.assertNotIn("a" * 36, hidden)
         self.assertEqual(redact("git push -u origin main"), "git push -u origin main")
+        for said, secret in (("my password is swordfish.", "swordfish"), ("log in with password swordfish", "swordfish"),
+                             ("mysql --password swordfish", "swordfish"), ("use the token Ab3kd9", "Ab3kd9"),
+                             ('{"secretKey": "swordfish"}', "swordfish"), ("login me password 1234", "1234")):
+            self.assertNotIn(secret, redact(said), said)
+
+    def test_words_about_credentials_are_left_alone(self):
+        for said in ("tokens refresh automatically", "The secretary reads the mail.", "Used tokens: 48213 today",
+                     "the password is wrong", "Reset the password, then log in", "add a password reset page",
+                     "the authorization header is missing", "bearer tokens are short", "tokenizer tests pass"):
+            self.assertEqual(redact(said), said)
 
     def test_the_record_is_private_short_and_short_lived(self):
         root = folder(self)

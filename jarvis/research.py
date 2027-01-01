@@ -54,7 +54,7 @@ conflicts. Do not mention that there were two.
 def options(engine_key):
     """Search and read the web; touch nothing on this Mac."""
     if engine_key == "claude":
-        return Options(instructions=PERSONA, tools="WebSearch,WebFetch", allowed=("WebSearch", "WebFetch"),
+        return Options(instructions=PERSONA, own_prompt=True, tools="WebSearch,WebFetch", allowed=("WebSearch", "WebFetch"),
                        setting_sources="", prompts="none", permission_mode="manual", strict_mcp=True)
     return Options(instructions=PERSONA, read_only=True, web_search=True)
 

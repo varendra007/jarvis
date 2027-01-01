@@ -22,7 +22,7 @@ from .looks import Looks
 from .metrics import Metrics
 from .conductor import Conductor, Refusal
 from .deeds import Deeds
-from .engines import ENGINES, Approval, Options, Questions, user_said
+from .engines import AROUND, ENGINES, Approval, Options, Questions, user_said
 from .gate import Gate
 from .goals import Goals
 from .hands import Hands
@@ -45,6 +45,7 @@ from .speech import SpokenReply, gist, plain
 from .talks import Question, Talks
 from .triggers import Triggers
 from .trail import Trail
+from .transport import see_out
 from .undo import Undo
 from .usage import Ledger
 from .workflows import Workflows
@@ -993,6 +994,8 @@ class Session:
                     self.services.equip(agent)
                 except OSError as error:
                     agent.log("System", f"Your servers were not given to {agent.label}: {error}")
+                if agent.engine_key == "claude":
+                    agent.options.disallowed = tuple(dict.fromkeys((*agent.options.disallowed, *AROUND)))
         if agent.engine_key == "claude" and agent.options and not agent.options.model:
             agent.options.model = self.model()
         engine = ENGINES[agent.engine_key][1](
@@ -1144,6 +1147,8 @@ class Session:
             self.log("You", "Queued follow-up: " + text if focused else f"Queued for {agent.label}: {text}")
             self.listening = False
             self.capture()
+        elif self.conductor.worn(agent):
+            self.conductor.begin_again(agent, text)
         else:
             self.send_prompt(agent, text, voice=voice)
 
@@ -1210,7 +1215,7 @@ class Session:
                 and (self.voice or self.phone.connected or agent.role == "worker") and voiced):
             agent.spoken_reply = SpokenReply()
             text = agent.spoken_reply.prompt(text)
-        self.try_engine(lambda: agent.engine.prompt(text), agent)
+        self.undo.then(agent, lambda: self.try_engine(lambda: agent.engine.prompt(text), agent))
 
     def brief_later(self, line):
         """News of finished work. While you have asked for quiet it waits until you ask for it."""
@@ -2140,7 +2145,7 @@ class Session:
     def finish_turn(self, agent):
         if self.steady.keeps(agent):  # It is about to be sent again.
             return
-        agent.busy = False
+        agent.busy, agent.rested_at = False, time.time()
         agent.progress = ""
         if agent is self.fleet.focused:
             self.drop_narration()  # The answer replaces it.
@@ -2419,6 +2424,7 @@ class Session:
         self.learning.update()
         self.progress.update()
         self.steady.update()
+        self.brain.update()
         self.workflows.update()
         self.cards.update()
         self.metrics.update()
@@ -2473,7 +2479,8 @@ class Session:
         self.services.close()
         self.browser.close()
         for agent in self.fleet:
-            agent.close()
+            agent.close(wait=False)
+        see_out()  # Together, so that leaving takes as long as one of them.
         if self.audio:
             self.audio.close()
         self.board.close()

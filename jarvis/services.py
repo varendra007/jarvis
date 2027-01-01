@@ -255,7 +255,7 @@ class Services:
     def options(self):
         servers = {name: server for name, server in self.registry()["mcpServers"].items() if self.level(name) != "off"}
         return Options(
-            instructions=PERSONA, tools="ToolSearch", setting_sources="", permission_mode="manual",
+            instructions=PERSONA, own_prompt=True, tools="ToolSearch", setting_sources="", permission_mode="manual",
             mcp_config=self.config("services.json", servers), disallowed=self.off())
 
     def signature(self):
@@ -288,7 +288,8 @@ class Services:
 
     def agent(self):
         existing = self.running()
-        if existing and not existing.failed and (existing.busy or existing.signature == self.signature()):
+        if existing and not existing.failed and (
+                existing.busy or (existing.signature == self.signature() and not existing.rested())):
             return existing
         if existing:
             self.session.remove_requests(existing)

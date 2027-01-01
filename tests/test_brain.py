@@ -8,6 +8,7 @@ import time
 import unittest
 from pathlib import Path
 
+from jarvis import brain
 from jarvis.bridge import SERVER
 from jarvis.engines import Claude
 
@@ -43,18 +44,52 @@ class BrainSession(unittest.TestCase):
                     return json.loads(stream.readline())
         return self.serve(work)
 
-    def call(self, name, **tool_arguments):
-        reply = self.request(token=self.session.brain.bridge.token, method="call", name=name,
+    def call(self, tool, **tool_arguments):
+        reply = self.request(token=self.session.brain.bridge.token, method="call", name=tool,
                              arguments=tool_arguments)
         return reply["content"][0]["text"], reply["isError"]
 
     def test_the_brain_is_limited_to_jarvis_tools(self):
         argv = self.brain.engine.arguments()
-        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob,AskUserQuestion")
+        self.assertEqual(argv[argv.index("--tools") + 1], "Read,AskUserQuestion")
         self.assertEqual(argv[argv.index("--setting-sources") + 1], "")
         self.assertIn("--strict-mcp-config", argv)
         self.assertIn("--allowedTools=mcp__jarvis", argv)
         self.assertNotIn(self.session.brain.bridge.token, " ".join(argv))
+
+    def test_every_tool_is_described_once_with_all_its_arguments(self):
+        offered = [item["name"] for item in self.request(token=self.session.brain.bridge.token, method="list")["tools"]]
+        argv = self.brain.engine.arguments()
+        told = argv[argv.index("--system-prompt") + 1]
+        self.assertNotIn("--append-system-prompt", argv)
+        for item in brain.TOOLS:
+            line = next((line for line in told.splitlines() if line.startswith(f"- {item['name']}(")), "")
+            self.assertEqual(bool(line), item["name"] not in offered, item["name"])
+            for name in item["inputSchema"]["properties"] if line else ():
+                self.assertIn(name, line)
+        self.assertEqual(set(brain.SELDOM) - {item["name"] for item in brain.TOOLS}, set())
+
+    def test_the_other_things_are_done_by_name(self):
+        text, error = self.call("do", name="add_workspace", arguments={"name": "shop", "path": str(self.project)})
+        self.assertFalse(error, text)
+        self.assertEqual(self.session.workspaces.find("shop")[1], self.project)
+        self.assertFalse(self.call("do", name="list_workspaces")[1])
+        self.assertFalse(self.call("do", name="save_skill", arguments={
+            "name": "notes", "when": "Release notes are to be written.", "steps": "Keep them short."})[1])
+
+    def test_a_wrong_call_says_how_it_goes(self):
+        for given, said in (({"name": "fly"}, "nothing called 'fly'"),
+                            ({"name": "board_chart", "arguments": {"measure": "smiles"}}, "measure: cards|finished"),
+                            ({"name": "board_chart", "arguments": {}}, "board_chart(measure"),
+                            ({"name": "merge_agent", "arguments": {"agent": "Atlas", "force": True}}, "check force")):
+            text, error = self.call("do", **given)
+            self.assertTrue(error, given)
+            self.assertIn(said, text)
+
+    def test_the_screen_shows_what_was_done_not_the_way(self):
+        self.brain.engine.receive({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "1", "name": "mcp__jarvis__do", "input": {"name": "merge_agent"}}]}})
+        self.assertEqual(self.brain.activity[-1], "merge_agent")
 
     def test_a_check_reads_at_once_and_does_nothing_else(self):
         (self.project / "notes.txt").write_text("the answer is 42\n")

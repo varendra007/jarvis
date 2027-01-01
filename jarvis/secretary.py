@@ -38,5 +38,5 @@ connected to this Claude account."""
 
 
 def options():
-    return Options(instructions=PERSONA, tools="ToolSearch", setting_sources="", prompts="none", permission_mode="manual",
-                   allowed=READ_TOOLS, disallowed=BLOCKED)
+    return Options(instructions=PERSONA, own_prompt=True, tools="ToolSearch", setting_sources="", prompts="none",
+                   permission_mode="manual", allowed=READ_TOOLS, disallowed=BLOCKED)

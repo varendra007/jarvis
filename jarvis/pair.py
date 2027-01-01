@@ -148,7 +148,7 @@ def options(engine, session):
     effort = session.config.read("config.json", {}).get("reviewer_effort", "")
     built.effort = effort if effort in EFFORTS else ""
     if engine == "claude":  # Codex is held by its sandbox instead; see engines.Codex.
-        built.session_id = str(uuid4())
+        built.session_id, built.own_prompt = str(uuid4()), True
         built.tools, built.strict_mcp, built.setting_sources = "Read,Grep,Glob", True, ""
         built.prompts, built.permission_mode = "none", "manual"
     return built

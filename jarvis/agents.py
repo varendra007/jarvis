@@ -6,6 +6,7 @@ from collections import deque
 from uuid import uuid4
 
 from .speech import SpeechText
+from .usage import spent
 
 # Short names that are easy to say and hard to confuse with each other.
 NAMES = ("Atlas", "Nova", "Orion", "Vega", "Juno", "Titan", "Sage", "Comet")
@@ -30,6 +31,7 @@ class Agent:
         self.mode = ""
         self.task = ""
         self.options = None
+        self.carried = ""  # What it is told of an earlier conversation of its own.
         self.asked = ""  # Your last request, until it is kept with its answer.
         self.asked_effort = ""  # Named for the next request, over what its words suggest.
         self.session_id = ""
@@ -49,6 +51,7 @@ class Agent:
         self.in_tool = False  # It waits for a tool, which may take a while without a word.
         self.turn_at = self.heard_at = time.monotonic()  # When this turn began, and its last sign of life.
         self.context = 0  # Tokens in the conversation at the last model call.
+        self.rested_at = 0.0  # When its last turn ended, by the clock: a Mac that sleeps counts too.
         self.notes = deque(maxlen=500)
         self.activity = deque(maxlen=10)
         self.partial = ""
@@ -73,9 +76,14 @@ class Agent:
         if text:
             self.notes.append((role, text))
 
-    def close(self):
+    def rested(self):
+        """Whether it has paused so long that a new conversation costs less than going on with this one."""
+        return bool(self.rested_at and not (self.busy or self.pending_prompts)
+                    and spent(self.context, time.time() - self.rested_at))
+
+    def close(self, wait=True):
         if self.engine:
-            self.engine.close()
+            self.engine.close(wait)
             self.engine = None
         self.ready = self.busy = False
         self.demo_at = 0.0
@@ -111,7 +119,7 @@ class Fleet:
         """Replace the conversation Jarvis itself speaks for, keeping the workers."""
         previous = self.agents.pop(self.primary_id, None)
         if previous:
-            previous.close()
+            previous.close(wait=False)
         self.agents = {agent.id: agent, **self.agents}
         if self.focus_id in (None, self.primary_id):
             self.focus_id = agent.id
@@ -124,7 +132,7 @@ class Fleet:
         if agent.id == self.primary_id:
             return
         self.agents.pop(agent.id, None)
-        agent.close()
+        agent.close(wait=bool(agent.worktree))  # Its folder may be removed next.
         if self.focus_id == agent.id:
             self.focus_id = self.primary_id
 

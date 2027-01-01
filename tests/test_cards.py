@@ -113,6 +113,16 @@ class Moving(Board):
 
 
 class Queue(Board):
+    def test_waiting_cards_do_not_start_programs_all_the_time(self):
+        self.spawn()
+        for number in range(4):
+            self.cards.add(f"card {number}", workspace="shop", queue=True)
+        self.tick()
+        with mock.patch("jarvis.workspaces.subprocess.run", side_effect=AssertionError("git was run")):
+            for _ in range(5):
+                self.tick()
+        self.assertEqual(len(self.workers()), 1)
+
     def test_a_queued_card_starts_by_itself(self):
         self.cards.add("add a health check", workspace="shop", queue=True)
         self.tick()
@@ -241,6 +251,37 @@ class Numbers(Board):
         days = self.session.metrics.measure("runs", "day", 7)
         self.assertEqual((len(days), days[-1]["value"]), (7, 1))
         self.assertIn("1 cards finished", self.use())
+
+    def test_a_long_record_is_counted_by_day_and_by_who(self):
+        trail, metrics = self.session.trail, self.session.metrics
+        for back, who in ((0, "Atlas"), (0, "Nova"), (1, "Atlas"), (3, "Atlas"), (30, "Atlas")):
+            with mock.patch("time.time", return_value=time.time() - back * 86400):
+                trail.add("command", "ls", agent=mock.Mock(id="x", label=who, workspace="shop", mode=""))
+        trail.update()
+        self.assertEqual([one["value"] for one in metrics.measure("commands", "day", 7)], [0, 0, 0, 1, 0, 1, 2])
+        self.assertEqual(metrics.measure("commands", "agent", 7), [{"name": "Atlas", "value": 3}, {"name": "Nova", "value": 1}])
+        self.assertEqual(metrics.measure("commands", "engine", 7), [{"name": "none", "value": 4}])
+
+    def test_figures_that_take_a_while_are_kept_for_a_while(self):
+        asked = []
+
+        def measure(*which):
+            asked.append(which)
+            clock[0] += took[0]
+            return [{"name": "a", "value": len(asked)}]
+
+        clock, took = [100.0], [0.5]
+        self.session.looks.keep(charts=[{"measure": "tokens", "by": "project", "days": 30}])
+        with mock.patch.object(self.session.metrics, "measure", measure), \
+                mock.patch("jarvis.looks.time.monotonic", lambda: clock[0]):
+            for _ in range(5):
+                self.session.looks.charts()
+            self.assertEqual(len(asked), 1)
+            clock[0], took[0] = clock[0] + 26, 0
+            self.assertEqual(self.session.looks.charts()[0]["points"][0]["value"], 2)
+            clock[0] += 0.1
+            self.session.looks.charts()
+        self.assertEqual(len(asked), 3)
 
     def use(self):
         from jarvis import brain

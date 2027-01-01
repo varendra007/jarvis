@@ -54,6 +54,7 @@ class Bridge:
         value = {"mcpServers": {"jarvis": {
             "command": sys.executable, "args": [str(SERVER)],
             "env": {"JARVIS_SOCKET": self.path, "JARVIS_TOKEN": self.token},
+            "alwaysLoad": True,  # Never by name only, to be looked up first: that takes a second.
         }}}
         descriptor = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:

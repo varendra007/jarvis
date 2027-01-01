@@ -258,8 +258,8 @@ class Steady:
                 self.told[agent.id] = now
                 session.speak("One moment.")
         elif HELPERS.get(agent.role) and not agent.silence_output:
-            last = self.told.get(agent.id, 0)
-            last = last if last > agent.turn_at else 0
+            last = self.told.get(agent.id, float("-inf"))  # Not 0: on a Mac that has just started that is a moment ago.
+            last = last if last > agent.turn_at else float("-inf")
             if since > STILL[0] and now - last > STILL[1]:
                 self.told[agent.id] = now
                 if not session.mind.hushed():

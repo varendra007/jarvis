@@ -16,6 +16,7 @@ from .visuals import Orb, waveform
 
 KEYS = (("F2", "Mic"), ("F3", "Voice"), ("F4", "Listen"), ("F5", "Approve"),
         ("F6", "Decline"), ("F7", "Review"), ("F8", "Mic check"))
+AWAKE = 5  # Seconds after a key in which every picture counts.
 
 # Per state: six shades for the orb, then two glow hues of four shades each.
 SPECTRUM = {
@@ -28,19 +29,27 @@ SPECTRUM = {
 
 
 def safe(text):
+    if text.isprintable():  # Nearly always, and several hundred times for every picture of the screen.
+        return text
     return "".join(char if char.isprintable() else " " for char in text)
 
 
+@lru_cache(maxsize=4096)
+def width_of(char):
+    return 0 if unicodedata.combining(char) else 2 if unicodedata.east_asian_width(char) in {"W", "F"} else 1
+
+
 def cells(text):
-    return sum(0 if unicodedata.combining(char) else 2 if unicodedata.east_asian_width(char) in {"W", "F"} else 1
-               for char in text)
+    return len(text) if text.isascii() else sum(map(width_of, text))
 
 
 def clip(text, width):
+    if text.isascii():
+        return text[:max(0, width)]
     result = ""
     length = 0
     for char in text:
-        length += cells(char)
+        length += width_of(char)
         if length > width:
             break
         result += char
@@ -68,6 +77,7 @@ class Terminal:
         self.image = None  # Screen area (top, left, columns, rows) holding a picture.
         self.session = session
         self.orb = Orb()
+        self.typed_at = time.monotonic()
         self.buffer = ""
         # Reuse recent finished messages while the orb animates. Streaming text changes every frame.
         self.wrap_note = lru_cache(maxsize=8)(wrap)
@@ -663,13 +673,23 @@ class Terminal:
             self.buffer += key
         return True
 
+    def quiet(self):
+        """Nobody talks, types or waits for anything, so the picture needn't be drawn as often."""
+        state = self.session
+        return not (state.requests or state.listening or state.talking or state.transcribing
+                    or any(agent.busy for agent in state.fleet)) and time.monotonic() - self.typed_at > AWAKE
+
     def run(self):
+        waiting = False
         while True:
             self.session.update()
-            self.draw()
+            waiting = not waiting and self.quiet()  # Every other time, then. What is said or typed is seen at once.
+            if not waiting:
+                self.draw()
             try:
                 key = self.window.get_wch()
             except curses.error:
                 continue
+            self.typed_at, waiting = time.monotonic(), True
             if not self.key(key):
                 return

@@ -1,5 +1,6 @@
 """Start, stop and report on agents. Typed commands and the brain both come here."""
 
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -7,12 +8,22 @@ from . import secretary
 from .agents import Agent
 from .engines import EFFORTS, ENGINES, Approval, Options
 from .pair import Step
+from .usage import WORN
 from .workspaces import GitError, Worktree, create_worktree, has_commit, overlaps, repository, uncommitted
 
 
 HANDOFF = ("After work that changes or tests something, end your final reply with three short lines so that "
            "whoever picks it up next can: “Changed:” the files you changed, or none; “Checked:” each check you ran "
            "and its result, or none; and “Open:” what is unfinished, unsure or for the user to do, or nothing.")
+
+
+CARRIED = """\
+You did the work below in an earlier conversation, which is not repeated here. The user may refer to it. Look at the \
+folder for anything you need that is not said.
+Your task was: {task}
+You reported: {report}"""
+REPORT = 6000  # Characters of it.
+ROOT_FOR = 30  # Seconds the top of an agent's checkout is remembered: finding it starts a program.
 
 
 class Refusal(Exception):
@@ -22,6 +33,7 @@ class Refusal(Exception):
 class Conductor:
     def __init__(self, session):
         self.session = session
+        self.roots = {}  # An agent's folder → (the top of its checkout, when it was looked up)
 
     @property
     def fleet(self):
@@ -67,7 +79,11 @@ class Conductor:
     def checkout(self, agent):
         if agent.worktree:
             return Path(agent.worktree.path)
-        return repository(agent.cwd) or agent.cwd
+        root, at = self.roots.get(agent.cwd, (None, float("-inf")))
+        if time.monotonic() - at > ROOT_FOR:
+            root = repository(agent.cwd) or agent.cwd
+            self.roots[agent.cwd] = (root, time.monotonic())
+        return root
 
     def writer_in(self, folder):
         for agent in self.fleet:
@@ -243,7 +259,7 @@ class Conductor:
 
     def start(self, agent, task):
         agent.mode = self.session.mode
-        agent.options.instructions = "\n\n".join(filter(None, (HANDOFF, self.memory.briefing_for(
+        agent.options.instructions = "\n\n".join(filter(None, (HANDOFF, agent.carried, self.memory.briefing_for(
             agent.workspace, self.session.background_for(task or agent.task, agent.workspace)))))
         agent.options.env = self.session.engine_environment(agent.engine_key)
         agent.options.compact_at = self.session.compact_at(agent.role)
@@ -266,10 +282,22 @@ class Conductor:
         self.session.capture(force=True)  # The recognizer learns the new name.
         return agent
 
-    def swap(self, agent, engine, task):
+    def worn(self, agent):
+        """Whether an agent has been idle so long, after so much, that reading its conversation again costs more than
+        letting it look at its work afresh."""
+        idle, size = WORN
+        return (agent.role == "worker" and bool(agent.report and agent.rested_at) and agent.context > size
+                and time.time() - agent.rested_at > idle and not self.session.pairs.of(agent))
+
+    def begin_again(self, agent, task):
+        """More of the same work in a new conversation, which knows the task and what the agent reported."""
+        self.session.log("System", f"{agent.label} goes on in a new conversation: the last one had grown long.")
+        return self.swap(agent, agent.engine_key, task, CARRIED.format(task=agent.task, report=agent.report[:REPORT]))
+
+    def swap(self, agent, engine, task, carried=""):
         """The same work on the other engine: same name, folder, copy and record, and whatever waits for it."""
         fresh = Agent(engine, agent.cwd, role="worker", name=agent.name, workspace=agent.workspace)
-        fresh.worktree, fresh.record, fresh.task = agent.worktree, agent.record, agent.task
+        fresh.worktree, fresh.record, fresh.task, fresh.carried = agent.worktree, agent.record, agent.task, carried
         fresh.options = Options(session_id=str(uuid4()) if engine == "claude" else "",
                                 effort=self.session.effort_for(agent.task or str(task), "worker"))
         focused = agent is self.fleet.focused
@@ -291,7 +319,7 @@ class Conductor:
     def secretary(self):
         """The calendar and mail session, started the first time it is needed."""
         existing = next((agent for agent in self.fleet if agent.role == "secretary"), None)
-        if existing and not existing.failed:
+        if existing and not existing.failed and not existing.rested():
             return existing
         if existing:
             self.fleet.remove(existing)

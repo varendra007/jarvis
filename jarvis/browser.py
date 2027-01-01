@@ -267,8 +267,8 @@ class Browser:
     def options(self):
         if not self.bridge:
             self.bridge = Bridge(lambda call: self.later(lambda: self.handle(call)), TOOLS)
-        return Options(instructions=PERSONA, model=self.model(), effort="low", tools="", setting_sources="",
-                       strict_mcp=True, mcp_config=self.bridge.config(), allowed=("mcp__jarvis",),
+        return Options(instructions=PERSONA, own_prompt=True, model=self.model(), effort="low", tools="",
+                       setting_sources="", strict_mcp=True, mcp_config=self.bridge.config(), allowed=("mcp__jarvis",),
                        permission_mode="manual")
 
     def running(self):

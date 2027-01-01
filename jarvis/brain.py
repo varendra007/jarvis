@@ -19,6 +19,7 @@ from .goals import OPEN, STATES
 from .memory import redact
 from .toolkit import clip, text, tool
 from .triggers import EVENTS
+from .usage import spent
 
 # Told to the agents that do the work, on top of their engine's own instructions.
 AGENT_RULES = """\
@@ -72,7 +73,7 @@ Work with no project of its own goes in the closest known folder, or a new one f
 - Run independent pieces of work as separate agents in parallel. When their work touches, tell each the others' \
 names and what they do, so that they can ask one another. Agents can also ask a colleague on their own.
 - Be quick when the job is small. To look something up in a project, such as its branch, changes, recent commits \
-or what a file says, use run_check, Read, Grep or Glob yourself and answer at once: an agent is for changing \
+or what a file says, use run_check or Read yourself and answer at once: an agent is for changing \
 things or for long digging.
 - Claude leads unless the user asks for Codex. Jarvis fits the effort to each request by itself, so leave effort \
 out unless the job is plainly harder or simpler than its words suggest. Most work takes one agent with pair off, \
@@ -414,6 +415,55 @@ TOOLS = [
          title=text("Part of its title, enough to match one.")),
     tool("recent_actions", "What you have done with the keyboard and mouse, newest last."),
 ]
+
+# Jarvis reads the description of every tool again at each step, and most of that is punctuation. These are asked for
+# now and then, so they share one tool, do, and are listed in its instructions with a line each.
+SELDOM = {
+    "add_workspace", "approval_history", "board_chart", "board_look", "board_numbers", "briefing", "cancel_schedule",
+    "change_skill", "check_work", "click", "connect_service", "converse", "copy_text", "discard_agent", "focus_agent",
+    "fork_agent", "list_goals", "list_schedule", "list_services", "list_shortcuts", "list_workflows", "list_workspaces",
+    "look_back", "merge_agent", "notify", "open_path", "past_work", "press_keys", "raise_window", "read_clipboard",
+    "recent_actions", "relay_report", "release_control", "resume_agent", "run_workflow", "save_skill", "save_workflow",
+    "screen_elements", "scroll", "set_goal", "show_website", "stop_conversation", "switch_mode", "system_status",
+    "take_control", "type_text", "undo_agent", "update_goal", "watch_for"}
+DO = tool("do", "Do one of the other things you can do, which your instructions list at the end, by its name and with its "
+          "arguments.", ("name",), name=text("Its name in that list."),
+          arguments={"type": "object", "description": "Its arguments by name."})
+OFFERED = [item for item in TOOLS if item["name"] not in SELDOM] + [DO]
+KINDS = {"integer": "number", "number": "number", "boolean": "true or false", "array": "list", "object": "object"}
+
+
+def described(item):
+    """A tool in one line, with everything its schema says."""
+    schema, parts = item["inputSchema"], []
+    for name, value in schema["properties"].items():
+        kind = "|".join(value["enum"]) if value.get("enum") else KINDS.get(value.get("type"), "")
+        about = value.get("description", "").rstrip(".")
+        parts.append(name + ("" if name in schema["required"] else "?") + (f": {kind}" if kind else "")
+                     + (f" ({about})" if about else ""))
+    return f"- {item['name']}({', '.join(parts)}): {item['description']}"
+
+
+INSTRUCTIONS = f"""{PERSONA}
+
+The other things you can do, each with the tool do. A ? marks what can be left out. Use them as readily as the rest, \
+and never say you can't do something listed here.
+""" + "\n".join(described(item) for item in TOOLS if item["name"] in SELDOM)
+
+
+def unfit(name, arguments):
+    """What is wrong with a call of ``do``, in words Jarvis can put right, or ""."""
+    item = next((item for item in TOOLS if item["name"] == name), None)
+    if not item:
+        return f"There is nothing called {name!r}. Use a name from the list in your instructions."
+    schema = item["inputSchema"]
+    missing = [one for one in schema["required"] if arguments.get(one) in (None, "")]
+    unknown = [one for one in arguments if one not in schema["properties"]]
+    wrong = [one for one, value in arguments.items()
+             if value not in schema["properties"].get(one, {}).get("enum", [value])]
+    if missing or unknown or wrong:
+        return f"{name} was not done: check {', '.join(missing + unknown + wrong)}. It is used like this:\n{described(item)}"
+    return ""
 
 
 def worker(session, name):
@@ -1157,6 +1207,9 @@ HANDLERS = {item.__name__: item for item in (
 
 
 FRESH_AT = 50_000  # Tokens past which a saved conversation is not reopened: every request would read them all again.
+EXCHANGES = 6  # The last ones a new conversation is told about.
+LAST, EARLIER = 1500, 400  # Characters of the very last request and answer, and of each before it.
+LOOK = 5  # Seconds between looks whether to begin a new conversation.
 
 
 class Brain:
@@ -1164,6 +1217,7 @@ class Brain:
         self.session = session
         self.bridge = None
         self.told = {}  # The state this conversation has been given.
+        self.look_at = 0.0
         self.handoff = ""
         self.asked = ""
         self.recent = deque(maxlen=3)  # Your last requests, which say whether sending was asked for.
@@ -1173,10 +1227,11 @@ class Brain:
 
     def options(self, resume=""):
         if not self.bridge:
-            self.bridge = Bridge(lambda call: self.session.events.put(("tool", None, "call", call)), TOOLS)
+            self.bridge = Bridge(lambda call: self.session.events.put(("tool", None, "call", call)), OFFERED)
         return Options(
-            resume=resume, instructions=PERSONA, model=getattr(self.session.args, "brain_model", "") or self.session.model(),
-            mcp_config=self.bridge.config(), strict_mcp=True, tools="Read,Grep,Glob,AskUserQuestion",
+            resume=resume, instructions=INSTRUCTIONS, own_prompt=True,
+            model=getattr(self.session.args, "brain_model", "") or self.session.model(),
+            mcp_config=self.bridge.config(), strict_mcp=True, tools="Read,AskUserQuestion",
             allowed=("mcp__jarvis",), setting_sources="", compact_at=self.session.compact_at("brain"),
         )
 
@@ -1303,8 +1358,9 @@ class Brain:
         limit = self.session.compact_at("brain")
         if self.session.vault:  # What was said can be found again, so a long conversation need not be carried.
             limit = min(limit, FRESH_AT) if limit else FRESH_AT
-        stale = bool(hours and saved.get("used") and time.time() - saved["used"] > hours * 3600)
-        large = bool(limit and saved.get("context", 0) > limit)
+        idle, size = time.time() - saved["used"] if saved.get("used") else 0, saved.get("context", 0)
+        stale = bool(hours and idle > hours * 3600) or bool(self.session.vault and spent(size, idle))
+        large = bool(limit and size > limit)
         if session and not (stale or large):
             self.since = saved.get("opened", 0.0)
             return session
@@ -1315,8 +1371,37 @@ class Brain:
         self.since = time.time()
         exchanges = self.session.memory.read("brain.json", {}).get("handoff", [])
         if exchanges:
-            self.handoff = ("The last exchanges of your previous conversation, for continuity:\n"
-                            + "\n".join(f"User: {asked}\nYou: {replied}" for asked, replied in exchanges) + "\n\n")
+            lines = [f"User: {clip(asked, size)}\nYou: {clip(replied, size)}" for (asked, replied), size in
+                     zip(exchanges, [EARLIER] * (len(exchanges) - 1) + [LAST])]
+            self.handoff = ("The last exchanges of your previous conversation, for continuity. The user may go on from "
+                            "them as if nothing happened in between:\n" + "\n".join(lines) + "\n\n")
+
+    def update(self):
+        """After a pause a long conversation is left for a new one, while nobody waits for it."""
+        if time.monotonic() < self.look_at:
+            return
+        self.look_at = time.monotonic() + LOOK
+        session, agent = self.session, self.session.fleet.primary
+        if (agent.role == "brain" and agent.ready and agent.engine and agent.options and agent.rested() and session.vault
+                and not (session.requests or session.args.demo or session.talking or session.transcribing
+                         or session.hands.granted or session.chat.active or agent.id in session.steady.held)):
+            self.renew(agent)
+
+    def renew(self, agent):
+        """A new conversation behind the same Jarvis. It knows the last exchanges, and the rest can be recalled."""
+        engine, agent.engine = agent.engine, None
+        engine.retire()
+        self.told.clear()
+        self.recalled.clear()
+        self.hand_over()
+        environment, agent.options = agent.options.env, self.options()
+        agent.options.env = environment
+        agent.ready = agent.alive = False
+        agent.session_id, agent.context, agent.rested_at = "", 0, 0.0
+        self.session.trail.add("system", "Began a new conversation after a pause, which costs less than going on with the "
+                               "long one", agent=agent)
+        if not self.session.launch(agent):
+            self.session.steady.lost(agent)
 
     def saved(self, memory, **fields):
         memory.write("brain.json", {**memory.read("brain.json", {}), **fields, "used": time.time(), "opened": self.since})
@@ -1324,9 +1409,17 @@ class Brain:
     def finished(self, memory, reply):
         """Keep the last few exchanges, in case the next conversation starts fresh."""
         exchanges = memory.read("brain.json", {}).get("handoff", [])
-        self.saved(memory, handoff=[*exchanges, [clip(self.asked, 300), clip(reply, 300)]][-3:])
+        self.saved(memory, handoff=[*exchanges, [clip(self.asked, LAST), clip(reply, LAST)]][-EXCHANGES:])
 
     def handle(self, call):
+        if call.tool == DO["name"]:
+            rest = {key: value for key, value in call.arguments.items() if key not in ("name", "arguments")}
+            given, call.tool = call.arguments.get("arguments"), str(call.arguments.get("name", ""))
+            call.arguments = {**rest, **given} if isinstance(given, dict) else rest
+            problem = unfit(call.tool, call.arguments)
+            if problem:
+                call.reply(problem, error=True)
+                return
         if call.tool in DEFERRED:
             try:
                 DEFERRED[call.tool](self.session, call.arguments, call)

@@ -8,6 +8,15 @@ import threading
 from contextlib import suppress
 
 
+LEAVING = []  # Processes being ended on the side.
+
+
+def see_out():
+    """Before Jarvis itself ends: nothing it started may stay behind."""
+    while LEAVING:
+        LEAVING.pop().join(timeout=2)
+
+
 class JsonProcess:
     def __init__(self, argv, cwd, emit, env=None):
         self.emit = emit
@@ -41,14 +50,24 @@ class JsonProcess:
         self.child.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
         self.child.stdin.flush()
 
-    def close(self):
+    def close(self, wait=True):
+        """End it. Without ``wait`` it is seen to on the side, so that nothing stands still for it."""
         if self.closed:
             return
         self.closed = True
+        # The audio helper uses EOF to stop playback and remove its temporary files.
+        with suppress(OSError):
+            self.child.stdin.close()
+        if wait:
+            self._finish()
+        else:
+            leaving = threading.Thread(target=self._finish, daemon=True)
+            LEAVING[:] = [thread for thread in LEAVING if thread.is_alive()]
+            leaving.start()
+            LEAVING.append(leaving)
+
+    def _finish(self):
         try:
-            # The audio helper uses EOF to stop playback and remove its temporary files.
-            with suppress(OSError):
-                self.child.stdin.close()
             try:
                 self.child.wait(timeout=0.25)
             except subprocess.TimeoutExpired:

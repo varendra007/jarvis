@@ -10,6 +10,15 @@ from dataclasses import dataclass
 NEARLY = 80  # Percent of a window at which new work comes with a warning.
 UNDATED = 3600  # A figure without a reset time is trusted this long.
 NAMES = {"claude": "Claude", "codex": "Codex"}
+# A conversation is read whole at every step, cheaply only while the service still holds it, which is an hour at most.
+# So after a pause a long one is not worth going on with: seconds of pause, and tokens past which that holds.
+PAUSES = ((900, 50_000), (3600, 30_000))
+WORN = (3600, 100_000)  # The same for an agent, which has more to lose: it has to look at the project again.
+
+
+def spent(context, idle):
+    """Whether beginning again costs less than going on with a conversation of this size after this pause."""
+    return any(idle >= pause and context > size for pause, size in PAUSES)
 
 
 @dataclass

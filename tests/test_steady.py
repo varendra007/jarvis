@@ -123,7 +123,7 @@ class Dropped(Base):
     def test_one_that_gives_no_sign_of_life_is_started_again(self):
         self.session.input("Hello?")
         closed = []
-        self.brain.engine.close = lambda: closed.append(True)
+        self.brain.engine.close = lambda *_: closed.append(True)
         self.session.steady.watch(self.brain, time.monotonic() + 60)
         self.assertFalse(closed)
         self.brain.in_tool = True
@@ -249,6 +249,14 @@ class Silence(Base):
             self.session.steady.watch(secretary, time.monotonic() + seconds)
             secretary.heard_at = time.monotonic() + seconds
         self.assertEqual(self.heard().count("calendar and mail"), 2)
+
+    def test_it_also_says_so_on_a_mac_that_has_just_started(self):
+        secretary = self.session.conductor.secretary()
+        self.session.send_prompt(secretary, "What is on today?")
+        secretary.turn_at = secretary.heard_at = 5.0
+        self.session.steady.watch(secretary, 37.0)
+        secretary.turn_at = secretary.heard_at = time.monotonic()  # The clock of this computer again.
+        self.assertEqual(self.heard().count("calendar and mail"), 1)
 
     def test_what_you_type_while_it_works_waits_its_turn(self):
         self.session.input("First.")

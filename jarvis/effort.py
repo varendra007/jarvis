@@ -30,8 +30,12 @@ LONG_WORDS = 70
 CARRY_ON = re.compile(r"^\W*(?:(?:yes|yeah|yep|sure|ok(?:ay)?|go ahead|do (?:it|that)|carry on|continue|proceed|"
                       r"try again|same)\b\W*){1,3}$", re.I)
 
-# Jarvis itself mostly talks and routes, so it sits a step below the agents for ordinary requests.
-LEVELS = {"brain": {QUICK: "low", NORMAL: "medium", DEEP: "high"},
+# You ask Jarvis itself to think. Anything else that is hard it hands to an agent, which does the thinking.
+COUNSEL = re.compile(r"\bthink (?:hard|harder|carefully|deeply)|\b(?:thoroughly?|carefully)\b", re.I)
+
+# Jarvis itself mostly talks and hands out work. Thinking longer about that keeps you waiting and does not word the
+# task any better.
+LEVELS = {"brain": {QUICK: "low", NORMAL: "low", DEEP: "medium"},
           "worker": {QUICK: "low", NORMAL: "medium", DEEP: "high"}}
 
 
@@ -51,4 +55,6 @@ def level(text, role, setting="auto", last=""):
         return setting if setting in EFFORTS else ""
     if last and CARRY_ON.match(str(text)):
         return last
+    if role == "brain" and COUNSEL.search(str(text)):
+        return "high"
     return LEVELS["brain" if role == "brain" else "worker"][tier(text)]

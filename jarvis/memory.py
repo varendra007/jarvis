@@ -11,13 +11,35 @@ JOURNAL_LIMIT = 300
 NOTE_LIMIT = 4000  # Characters of each kind of note handed to an agent.
 APPROVAL_LIMIT, APPROVAL_DAYS = 200, 7  # The record of what you approved is short and short-lived.
 # Commands can carry keys and passwords, which have no place in that record.
+LABELLED = r"(?:authorization|token|passw(?:or)?d|passphrase|secret|api[-_]?key)"
 CREDENTIALS = re.compile(
-    r"(?i)((?:authorization|token|passw(?:or)?d|secret|api[-_]?key)[\w-]*[\"']?\s*[=:\s]\s*[\"']?(?:(?:bearer|basic)\s+)?"
-    r"|bearer\s+|(?:^|\s)(?:-u|--user)\s+[^\s:]+:|://[^\s/:@]*:)([^\s\"'@]+)")
+    rf"(?i)({LABELLED}(?!s\b|ar[iy]|i[sz])[\w-]*[\"']?\s*[=:]\s*[\"']?(?:(?:bearer|basic)\s+)?"
+    rf"|(?:^|\s)--?[\w-]*{LABELLED}[\w-]*\s+[\"']?"
+    r"|bearer\s+(?!tokens?\b|auth)|(?:^|\s)(?:-u|--user)\s+[^\s:]+:|://[^\s/:@]*:)([^\s\"'@]+)")
+# In a sentence most words after one of these are just words: “tokens refresh by themselves”, “the password is wrong”.
+MENTIONED = re.compile(rf"(?i)({LABELLED}[\w-]*[\"']?(?:\s*[=:]\s*|\s+(?:(?:is|was)\s+)?)[\"']?)([^\s\"'@]+)")
 KEYS = re.compile(r"\b(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|xox[abpr]-[\w-]{10,}|AKIA[0-9A-Z]{16})\b")
 
 
+# What follows “password” in a sentence without being one. Any other word there is taken for one.
+PLAIN = frozenset(
+    "a an and are as at be before but by can changed check checks correct did does each every expired field fields file "
+    "for form from gets has hash hashes hashing have if in input into is it link login manager managers missing must not "
+    "of on or page policy prompt protected protection required requirements reset resets rule rules screen set shown so "
+    "still storage strength that the then to too was were when which will with without wrong you".split())
+
+
+def looks_secret(word, label=""):
+    """Letters with digits, capitals in the middle, or longer than words are. After “password”, nearly any word."""
+    word = word.strip(".,;:!?()[]")
+    if re.search(r"(?i)pass(?:w(?:or)?d|phrase)\W*(?:(?:is|was)\W*)?$", label):
+        return bool(word) and word.lower() not in PLAIN
+    return (bool(re.search(r"\d", word) and (re.search(r"[A-Za-z]", word) or len(word) > 7))
+            or bool(re.search(r"[a-z][A-Z]", word)) or bool(re.fullmatch(r"[\w+/=-]{24,}", word)))
+
+
 def redact(text):
+    text = MENTIONED.sub(lambda found: found[1] + ("[hidden]" if looks_secret(found[2], found[1]) else found[2]), text)
     return KEYS.sub("[hidden]", CREDENTIALS.sub(r"\1[hidden]", text))
 
 
